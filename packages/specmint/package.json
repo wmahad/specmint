@@ -45,9 +45,9 @@
     "postinstall": "node scripts/postinstall.mjs"
   },
   "devDependencies": {
-    "@napi-rs/cli": "^3.10.8",
+    "@napi-rs/cli": "^3.11.1",
     "crate-specmint-napi": "workspace:*",
-    "oxlint": "^1.93.0"
+    "oxlint": "^1.95.0"
   },
   "napi": {
     "binaryName": "specmint"
