@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{PARITY, TINY, config, run, run_default, spec};
+use common::{PARITY, TINY, config, one_file, one_file_with_defaults, spec};
 use serde_json::json;
 use specmint::plugin::run_plugin;
 use specmint::plugins::FactoriesPlugin;
@@ -17,7 +17,7 @@ fn factory_body<'a>(factories: &'a str, name: &str) -> &'a str {
 
 #[test]
 fn writes_a_seeded_factory_per_schema() {
-    let factories = run(
+    let factories = one_file(
         "factories",
         &spec(TINY),
         &config(json!({ "plugins": { "factories": { "seed": 2 } } })),
@@ -44,7 +44,7 @@ fn writes_a_seeded_factory_per_schema() {
     );
     assert!(factories.contains("arrayOf(() =>"));
     assert!(factories.contains("min: 1, max: 3"));
-    // Kubb v5 ignores nullable for mock values — no maybeNull helper.
+    // Kubb v5 ignores nullable for factory values — no maybeNull helper.
     assert!(!factories.contains("function maybeNull"));
     assert!(!factories.contains("maybeNull("));
     assert!(!factories.contains("depthStub<"));
@@ -63,7 +63,7 @@ fn writes_a_seeded_factory_per_schema() {
 
 #[test]
 fn cycles_and_all_of_merges_from_the_parity_fixture() {
-    let factories = run(
+    let factories = one_file(
         "factories",
         &spec(PARITY),
         &config(json!({ "plugins": {
@@ -91,7 +91,7 @@ fn cycles_and_all_of_merges_from_the_parity_fixture() {
 #[test]
 fn enum_factories_match_the_enum_style_the_types_plugin_writes() {
     let factories_for = |types: serde_json::Value| {
-        run(
+        one_file(
             "factories",
             &spec(TINY),
             &config(json!({ "plugins": { "types": types } })),
@@ -133,7 +133,7 @@ fn enum_factories_match_the_enum_style_the_types_plugin_writes() {
 
 #[test]
 fn string_list_property_names_only_fill_string_arrays_with_strings() {
-    let factories = run_default(
+    let factories = one_file_with_defaults(
         "factories",
         r##"
 openapi: 3.0.3
@@ -173,7 +173,7 @@ components:
 
 #[test]
 fn factories_pass_their_own_type_to_apply_overrides_so_narrowed_defaults_still_accept_overrides() {
-    let factories = run_default(
+    let factories = one_file_with_defaults(
         "factories",
         r#"
 openapi: 3.0.3
@@ -208,7 +208,7 @@ components:
 
 #[test]
 fn response_factories_leave_out_write_only_properties_and_request_factories_keep_them() {
-    let factories = run_default(
+    let factories = one_file_with_defaults(
         "factories",
         r#"
 openapi: 3.0.3

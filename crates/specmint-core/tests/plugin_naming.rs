@@ -8,10 +8,8 @@ use specmint::plugins::{
 };
 
 fn config(plugins_json: &str) -> Config {
-    Config::from_json_str(&format!(
-        r#"{{ "source": {{ "input": "spec.yaml" }}, "output": {{ "path": "out" }}, "plugins": {plugins_json} }}"#
-    ))
-    .unwrap()
+    let plugins: serde_json::Value = serde_json::from_str(plugins_json).unwrap();
+    Config::for_plugins(serde_json::json!({ "plugins": plugins })).unwrap()
 }
 
 #[test]

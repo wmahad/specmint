@@ -2,13 +2,12 @@
 
 mod common;
 
-use common::{PARITY, TINY, config, run, spec};
+use common::{PARITY, TINY, config, one_file, spec};
 use serde_json::json;
-use specmint::plugins::{EnumStyle, ObjectSyntax, TypesOptions};
 
 #[test]
 fn writes_enums_schemas_and_operation_types() {
-    let types = run(
+    let types = one_file(
         "types",
         &spec(TINY),
         &config(json!({
@@ -38,7 +37,7 @@ fn writes_enums_schemas_and_operation_types() {
 
 #[test]
 fn writes_interfaces_when_syntax_is_interface() {
-    let types = run(
+    let types = one_file(
         "types",
         &spec(TINY),
         &config(json!({ "plugins": { "types": {
@@ -50,21 +49,11 @@ fn writes_interfaces_when_syntax_is_interface() {
     assert!(types.contains("export enum AccountTypeEnum"));
 }
 
-#[test]
-fn reads_enum_style_and_syntax_from_its_section() {
-    let cfg = config(json!({ "plugins": { "types": {
-        "enum_style": "literal", "syntax": "interface"
-    } } }));
-    let types = TypesOptions::from_config(&cfg).unwrap();
-    assert_eq!(types.enum_style, EnumStyle::Literal);
-    assert_eq!(types.syntax, ObjectSyntax::Interface);
-}
-
 /// High-value Kubb-parity contracts: const literals, strip_readonly on requests,
 /// freeform `{}` → `any`, array-of-union parens.
 #[test]
 fn parity_fixture_covers_kubb_critical_behaviors() {
-    let types = run(
+    let types = one_file(
         "types",
         &spec(PARITY),
         &config(json!({ "plugins": { "types": {
@@ -218,6 +207,6 @@ fn parity_fixture_covers_kubb_critical_behaviors() {
 #[test]
 fn a_custom_file_name_is_the_file_it_writes() {
     let cfg = config(json!({ "plugins": { "types": { "file": "api-types.ts" } } }));
-    let files = common::run_all(&["types"], &spec(TINY), &cfg);
+    let files = common::files(&["types"], &spec(TINY), &cfg);
     assert_eq!(files.keys().collect::<Vec<_>>(), ["api-types.ts"]);
 }

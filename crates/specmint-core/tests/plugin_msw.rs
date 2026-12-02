@@ -2,12 +2,12 @@
 
 mod common;
 
-use common::{TINY, config, run, run_default, spec};
+use common::{TINY, config, one_file, one_file_with_defaults, spec};
 use serde_json::json;
 
 #[test]
 fn writes_a_handler_per_operation() {
-    let handlers = run(
+    let handlers = one_file(
         "msw",
         &spec(TINY),
         &config(json!({ "plugins": { "msw": { "parser": "faker", "base_url": "*" } } })),
@@ -19,7 +19,7 @@ fn writes_a_handler_per_operation() {
     assert!(handlers.contains("export const listPetsHandlerResponse200"));
     assert!(handlers.contains("switch (status)"));
     assert!(handlers.contains("isResolver("));
-    // No footprint-doubling registry by default — consumers import the handlers they need.
+    // No handlers barrel by default — consumers import the handlers they need.
     assert!(!handlers.contains("export const handlers ="));
     assert!(!handlers.contains("generatedHandlers"));
     assert!(!handlers.contains("ResponseBuilders"));
@@ -35,7 +35,7 @@ fn writes_a_handler_per_operation() {
 
 #[test]
 fn the_handlers_barrel_is_opt_in() {
-    let handlers = run(
+    let handlers = one_file(
         "msw",
         &spec(TINY),
         &config(json!({ "plugins": { "msw": { "parser": "data", "handlers_barrel": true } } })),
@@ -49,7 +49,7 @@ fn the_handlers_barrel_is_opt_in() {
 
 #[test]
 fn the_data_parser_imports_types_and_not_factories() {
-    let handlers = run(
+    let handlers = one_file(
         "msw",
         &spec(TINY),
         &config(json!({ "plugins": { "msw": { "parser": "data" } } })),
@@ -60,7 +60,7 @@ fn the_data_parser_imports_types_and_not_factories() {
 
 #[test]
 fn handlers_for_a_default_response_are_valid_typescript() {
-    let handlers = run_default(
+    let handlers = one_file_with_defaults(
         "msw",
         r#"
 openapi: 3.0.3
@@ -104,7 +104,7 @@ paths:
 
 #[test]
 fn handlers_without_a_default_response_keep_their_exact_status_type() {
-    let handlers = run_default("msw", TINY);
+    let handlers = one_file_with_defaults("msw", TINY);
     assert!(
         handlers.contains("input?: HandlerInput<ListPetsQueryResponse, 200 | 400>,"),
         "{handlers}"

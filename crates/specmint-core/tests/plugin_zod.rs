@@ -2,12 +2,12 @@
 
 mod common;
 
-use common::{FORMATS, TINY, config, run, run_default, spec};
+use common::{FORMATS, TINY, config, one_file, one_file_with_defaults, spec};
 use serde_json::json;
 
 #[test]
 fn writes_a_schema_per_component_and_inferred_types() {
-    let zod = run(
+    let zod = one_file(
         "zod",
         &spec(TINY),
         &config(json!({ "plugins": { "zod": { "inferred": true } } })),
@@ -19,13 +19,13 @@ fn writes_a_schema_per_component_and_inferred_types() {
 
 #[test]
 fn imports_nothing_from_types_so_it_runs_with_types_off() {
-    let zod = run_default("zod", TINY);
+    let zod = one_file_with_defaults("zod", TINY);
     assert!(!zod.contains("./types"), "{zod}");
 }
 
 #[test]
 fn date_time_strings_use_a_valid_options_object() {
-    let zod = run_default("zod", FORMATS);
+    let zod = one_file_with_defaults("zod", FORMATS);
     assert!(
         zod.contains("startsAt: z.string().datetime({ offset: true })"),
         "date-time should use a single-brace options object:\n{zod}"
@@ -38,7 +38,7 @@ fn date_time_strings_use_a_valid_options_object() {
 
 #[test]
 fn recursive_zod_schemas_reach_their_cycle_through_getters_so_types_are_inferred() {
-    let zod = run_default(
+    let zod = one_file_with_defaults(
         "zod",
         r##"
 openapi: 3.0.3

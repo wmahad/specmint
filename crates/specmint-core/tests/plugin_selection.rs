@@ -82,7 +82,7 @@ fn each_plugin_reports_the_file_it_writes() {
 }
 
 #[test]
-fn a_config_section_for_an_unknown_plugin_is_an_error() {
+fn a_config_section_for_an_unknown_builtin_plugin_is_an_error() {
     let err = error(json!({ "plugins": { "mws": { "enabled": true } } }));
     assert!(err.contains("unknown plugin `mws`"), "{err}");
     assert!(err.contains("msw"), "{err}");

@@ -24,10 +24,13 @@ pub fn config(json: serde_json::Value) -> Config {
 }
 
 /// The files the named plugins write, keyed by path.
-pub fn run_all(names: &[&str], spec: &ParsedSpec, config: &Config) -> BTreeMap<String, String> {
+pub fn files(names: &[&str], spec: &ParsedSpec, config: &Config) -> BTreeMap<String, String> {
     let mut files = BTreeMap::new();
     for name in names {
-        let plugin = plugins::find(name).unwrap_or_else(|| panic!("no plugin `{name}`"));
+        let plugin = plugins::builtin()
+            .into_iter()
+            .find(|p| p.name() == *name)
+            .unwrap_or_else(|| panic!("no plugin `{name}`"));
         for file in run_plugin(plugin.as_ref(), config, spec).unwrap() {
             files.insert(
                 file.relative_path.to_string_lossy().replace('\\', "/"),
@@ -39,15 +42,15 @@ pub fn run_all(names: &[&str], spec: &ParsedSpec, config: &Config) -> BTreeMap<S
 }
 
 /// The one file the named plugin writes.
-pub fn run(name: &str, spec: &ParsedSpec, config: &Config) -> String {
-    let files = run_all(&[name], spec, config);
+pub fn one_file(name: &str, spec: &ParsedSpec, config: &Config) -> String {
+    let files = files(&[name], spec, config);
     assert_eq!(files.len(), 1, "{name} wrote {:?}", files.keys());
     files.into_values().next().unwrap()
 }
 
 /// The one file the named plugin writes for `yaml` with no options set.
-pub fn run_default(name: &str, yaml: &str) -> String {
-    run(name, &spec(yaml), &config(serde_json::json!({})))
+pub fn one_file_with_defaults(name: &str, yaml: &str) -> String {
+    one_file(name, &spec(yaml), &config(serde_json::json!({})))
 }
 
 /// Every relative import in `importers` points at one of `files` that exports
