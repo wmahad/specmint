@@ -33,3 +33,8 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(ZodPlugin),
     ]
 }
+
+/// The built-in plugin called `name`.
+pub fn find(name: &str) -> Option<Box<dyn Plugin>> {
+    builtin().into_iter().find(|p| p.name() == name)
+}

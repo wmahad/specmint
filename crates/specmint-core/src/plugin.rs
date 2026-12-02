@@ -77,6 +77,22 @@ pub trait Plugin: Send + Sync {
     fn generate(&self, ctx: &PluginContext<'_>) -> Result<Vec<OutputFile>>;
 }
 
+/// Runs one plugin on a parsed spec and returns its files, without reading or
+/// writing anything. The plugin runs whatever its on/off switch says and
+/// without its dependencies, so this is the surface for testing a plugin.
+pub fn run_plugin(
+    plugin: &dyn Plugin,
+    config: &Config,
+    spec: &ParsedSpec,
+) -> Result<Vec<OutputFile>> {
+    let naming = Naming::new(config.naming.clone())?;
+    plugin.generate(&PluginContext {
+        config,
+        naming: &naming,
+        spec,
+    })
+}
+
 /// Every available plugin, in dependency order.
 pub struct PluginRegistry {
     plugins: Vec<Box<dyn Plugin>>,
