@@ -138,6 +138,19 @@ impl<'a> Cycles<'a> {
         }
     }
 
+    /// Whether component `name` sits on a ref cycle.
+    pub fn is_circular(&self, name: &str) -> bool {
+        self.circular.contains(resolve_ref_name(name, self.schemas))
+    }
+
+    /// Component `name`, after following alias refs.
+    pub fn schema(&self, name: &str) -> Option<(&'a str, &'a SchemaNode)> {
+        let resolved = resolve_ref_name(name, self.schemas);
+        self.schemas
+            .get_key_value(resolved)
+            .map(|(k, v)| (k.as_str(), v))
+    }
+
     /// Whether `prop_schema`, a property of component `root`, leads back to `root`.
     pub fn property_kind(&self, root: &str, prop_schema: &SchemaNode) -> CycleKind {
         property_cycle_kind(root, prop_schema, self.schemas, &self.graph, &self.circular)
