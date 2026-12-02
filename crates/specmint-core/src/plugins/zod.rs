@@ -131,15 +131,15 @@ struct ZodCtx<'a> {
     /// Inside a getter, refs need no `z.lazy`: the getter already defers them.
     direct_refs: bool,
     /// Components being written out inline, innermost first.
-    inlined: Option<&'a Inlined<'a>>,
+    inlined: Option<&'a InlineStack<'a>>,
 }
 
-struct Inlined<'a> {
+struct InlineStack<'a> {
     name: &'a str,
-    outer: Option<&'a Inlined<'a>>,
+    outer: Option<&'a InlineStack<'a>>,
 }
 
-impl Inlined<'_> {
+impl InlineStack<'_> {
     fn contains(&self, name: &str) -> bool {
         self.name == name || self.outer.is_some_and(|o| o.contains(name))
     }
@@ -158,7 +158,7 @@ fn inline_target<'s>(name: &str, ctx: &ZodCtx<'s>) -> Option<(&'s str, &'s Schem
     if ctx.inlined.is_some_and(|i| i.contains(name)) {
         return None;
     }
-    let (name, schema) = ctx.cycles.schema(name)?;
+    let (name, schema) = ctx.cycles.resolved_schema(name)?;
     match schema {
         SchemaNode::Array { .. } | SchemaNode::OneOf { .. } | SchemaNode::AnyOf { .. } => {
             Some((name, schema))
@@ -171,7 +171,7 @@ fn schema_to_zod(schema: &SchemaNode, ctx: ZodCtx<'_>) -> Result<String> {
     let base = match schema {
         SchemaNode::Ref { name } => {
             if let Some((target, target_schema)) = inline_target(name, &ctx) {
-                let inlined = Inlined {
+                let inlined = InlineStack {
                     name: target,
                     outer: ctx.inlined,
                 };

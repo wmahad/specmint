@@ -1549,10 +1549,17 @@ components:
         forest: { $ref: "#/components/schemas/Forest" }
     Forest:
       type: array
+      items: { $ref: "#/components/schemas/Tree" }
+    Park:
+      type: object
+      properties:
+        groves: { $ref: "#/components/schemas/Groves" }
+    Groves:
+      type: array
       items: { $ref: "#/components/schemas/Grove" }
     Grove:
       type: array
-      items: { $ref: "#/components/schemas/Tree" }
+      items: { $ref: "#/components/schemas/Park" }
     Shape:
       oneOf:
         - { $ref: "#/components/schemas/Circle" }
@@ -1570,12 +1577,18 @@ components:
     );
     let zod = std::fs::read_to_string(dir.path().join("generated/zod.ts")).unwrap();
 
+    // The spec from #112.
     assert!(
-        zod.contains("  get forest() { return z.array(z.array(treeSchema)).optional(); }"),
+        zod.contains("  get forest() { return z.array(treeSchema).optional(); }"),
         "{zod}"
     );
     assert!(
-        zod.contains("export const forestSchema = z.array(z.lazy(() => groveSchema));"),
+        zod.contains("export const forestSchema = z.array(z.lazy(() => treeSchema));"),
+        "{zod}"
+    );
+    // Two array components in a row.
+    assert!(
+        zod.contains("  get groves() { return z.array(z.array(parkSchema)).optional(); }"),
         "{zod}"
     );
     assert!(

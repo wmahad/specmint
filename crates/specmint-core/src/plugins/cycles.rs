@@ -143,8 +143,8 @@ impl<'a> Cycles<'a> {
         self.circular.contains(resolve_ref_name(name, self.schemas))
     }
 
-    /// Component `name`, after following alias refs.
-    pub fn schema(&self, name: &str) -> Option<(&'a str, &'a SchemaNode)> {
+    /// Component `name` and its schema, after following alias refs.
+    pub fn resolved_schema(&self, name: &str) -> Option<(&'a str, &'a SchemaNode)> {
         let resolved = resolve_ref_name(name, self.schemas);
         self.schemas
             .get_key_value(resolved)
