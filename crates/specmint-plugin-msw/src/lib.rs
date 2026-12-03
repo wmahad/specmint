@@ -195,8 +195,9 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
         let names = OperationTypeNames::new(naming, op);
         let method = op.method.to_ascii_lowercase();
         let http_method = msw_http_method(&method);
-        let url = msw_url(&msw_cfg.base_url, &op.path);
-        let runtime_url = runtime_msw_url(&msw_cfg.base_url, &op.path);
+        let url = HandlerUrl::new(&msw_cfg.base_url, &op.path);
+        let runtime_url = url.runtime_template();
+        let configured_url = url.configured_literal();
         let primary = names
             .success_status()
             .map(|code| (code, &op.responses[code]));
@@ -345,7 +346,7 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
                 "export const {handler}Response{code} = {handler}.response{access};"
             );
         }
-        let _ = writeln!(out, "{handler}.path = '{url}';");
+        let _ = writeln!(out, "{handler}.path = {configured_url};");
         let _ = writeln!(out, "{handler}.method = '{method}' as const;");
         out.push('\n');
     }
@@ -434,25 +435,69 @@ fn msw_http_method(method: &str) -> &str {
     }
 }
 
-fn msw_url(base_url: &str, path: &str) -> String {
-    let path = openapi_path_to_msw(path);
-    if base_url.is_empty() {
-        path
-    } else if base_url == "*" {
-        format!("*{path}")
-    } else {
-        let base = base_url.trim_end_matches('/');
-        format!("{base}{path}")
+struct HandlerUrl {
+    configured_base: String,
+    path: String,
+}
+
+impl HandlerUrl {
+    fn new(base_url: &str, openapi_path: &str) -> Self {
+        let configured_base = match base_url {
+            "*" => "*",
+            base => base.trim_end_matches('/'),
+        };
+        Self {
+            configured_base: configured_base.to_string(),
+            path: openapi_path_to_msw(openapi_path),
+        }
+    }
+
+    fn configured(&self) -> String {
+        format!("{}{}", self.configured_base, self.path)
+    }
+
+    fn configured_literal(&self) -> String {
+        single_quoted(&self.configured())
+    }
+
+    fn runtime_template(&self) -> String {
+        format!(
+            "`${{options?.baseURL ?? {}}}{}`",
+            single_quoted(&self.configured_base),
+            template_text(&self.path)
+        )
     }
 }
 
-fn runtime_msw_url(base_url: &str, path: &str) -> String {
-    let path = openapi_path_to_msw(path);
-    let configured_base = match base_url {
-        "*" => "*",
-        base => base.trim_end_matches('/'),
-    };
-    format!("`${{options?.baseURL ?? '{configured_base}'}}{path}`")
+fn single_quoted(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('\'');
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\'' => out.push_str("\\'"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\u{2028}' => out.push_str("\\u2028"),
+            '\u{2029}' => out.push_str("\\u2029"),
+            c => out.push(c),
+        }
+    }
+    out.push('\'');
+    out
+}
+
+fn template_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '`' => out.push_str("\\`"),
+            '$' => out.push_str("\\$"),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 fn openapi_path_to_msw(path: &str) -> String {
@@ -481,7 +526,7 @@ fn openapi_path_to_msw(path: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{msw_url, openapi_path_to_msw};
+    use super::{HandlerUrl, openapi_path_to_msw};
 
     #[test]
     fn converts_openapi_braces_to_colon_params() {
@@ -496,8 +541,23 @@ mod tests {
     #[test]
     fn prefixes_wildcard_base_url() {
         assert_eq!(
-            msw_url("*", "/pet-stores/sub-stores/{parent_path}/"),
+            HandlerUrl::new("*", "/pet-stores/sub-stores/{parent_path}/").configured(),
             "*/pet-stores/sub-stores/:parent_path/"
+        );
+    }
+
+    #[test]
+    fn an_empty_base_url_leaves_the_relative_path() {
+        assert_eq!(HandlerUrl::new("", "/pets").configured(), "/pets");
+    }
+
+    #[test]
+    fn a_configured_base_url_loses_its_trailing_slash() {
+        let url = HandlerUrl::new("https://api.example.com/", "/pets");
+        assert_eq!(url.configured(), "https://api.example.com/pets");
+        assert_eq!(
+            url.runtime_template(),
+            "`${options?.baseURL ?? 'https://api.example.com'}/pets`"
         );
     }
 }

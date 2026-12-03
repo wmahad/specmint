@@ -54,7 +54,7 @@ The msw plugin's `parser` picks where a handler's response body comes from:
 - `"data"` (default): the handler returns the data you pass it, typed with the ts plugin's types. It imports no factories, so faker can stay off.
 - `"faker"`: when you pass no data, the handler falls back to the faker plugin's factory for the success response. faker must be on.
 
-`baseURL` (default `"*"`, any host) is the base URL each handler matches. Every handler also takes `{ baseURL }` as its second argument to set it at runtime. With `handlers: true`, `handlers.ts` also exports `handlers`, every handler, and `createHandlers({ baseURL })`, which builds the same list with a runtime base URL:
+`baseURL` (default `"*"`, any host) is the base URL each handler matches. Every handler also takes `{ baseURL }` as its second argument to set it at runtime. A handler's `.path` always shows the configured `baseURL`, not one passed at runtime. With `handlers: true`, `handlers.ts` also exports two more names: `handlers`, an array of every handler, and `createHandlers({ baseURL })`, which builds that array with a runtime base URL:
 
 ```ts
 import { setupServer } from "msw/node";

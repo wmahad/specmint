@@ -92,6 +92,46 @@ fn an_empty_base_url_matches_the_relative_path() {
 }
 
 #[test]
+fn quotes_backticks_and_template_markers_in_the_base_url_are_escaped() {
+    let handlers = one_file(
+        &MswPlugin,
+        &spec(TINY),
+        &config(json!({ "plugins": { "msw": { "baseURL": "https://a.test/it's/\\`${x}" } } })),
+    );
+    assert!(
+        handlers.contains(
+            r"http.get(`${options?.baseURL ?? 'https://a.test/it\'s/\\`${x}'}/pets/:petId`"
+        ),
+        "{handlers}"
+    );
+    assert!(
+        handlers.contains(r"getPetHandler.path = 'https://a.test/it\'s/\\`${x}/pets/:petId';"),
+        "{handlers}"
+    );
+}
+
+#[test]
+fn template_markers_in_a_path_are_escaped() {
+    let handlers = one_file_with_defaults(
+        &MswPlugin,
+        r#"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths:
+  /price/${amount}/`raw`:
+    get:
+      operationId: getPrice
+      responses:
+        "200": { description: ok, content: { application/json: { schema: { type: string } } } }
+"#,
+    );
+    assert!(
+        handlers.contains(r"http.get(`${options?.baseURL ?? '*'}/price/\$:amount/\`raw\``"),
+        "{handlers}"
+    );
+}
+
+#[test]
 fn without_a_parser_handlers_return_data_and_import_no_factories() {
     let handlers = one_file(
         &MswPlugin,
