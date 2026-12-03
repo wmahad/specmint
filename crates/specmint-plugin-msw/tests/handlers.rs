@@ -26,7 +26,7 @@ fn writes_a_handler_per_operation() {
     assert!(handlers.contains("HttpResponse.json"));
     assert!(handlers.contains("createPetHandler("));
     assert!(
-        handlers.contains("http.get('*/pets/:petId'"),
+        handlers.contains("http.get(`${options?.baseURL ?? '*'}/pets/:petId`"),
         "OpenAPI `{{petId}}` must become MSW `:petId` or parameterized routes never match:\n{handlers}"
     );
     assert!(!handlers.contains("{petId}"));
@@ -37,28 +37,84 @@ fn writes_a_handler_per_operation() {
 }
 
 #[test]
-fn the_handlers_barrel_is_opt_in() {
+fn the_handlers_option_exports_every_handler_and_create_handlers() {
     let handlers = one_file(
         &MswPlugin,
         &spec(TINY),
-        &config(json!({ "plugins": { "msw": { "parser": "data", "handlers": true } } })),
+        &config(json!({ "plugins": { "msw": { "handlers": true } } })),
     );
     assert!(
-        handlers.contains("export const handlers = ["),
-        "handlers: true should emit a kubb-style handlers array:\n{handlers}"
+        handlers.contains(
+            "export function createHandlers(options?: HandlerUrlOptions) {\n  return [\n    listPetsHandler(undefined, options),\n    createPetHandler(undefined, options),\n    getPetHandler(undefined, options),\n  ] as const;\n}"
+        ),
+        "{handlers}"
     );
-    assert!(handlers.contains("listPetsHandler(),"));
+    assert!(
+        handlers.contains("export const handlers = createHandlers();"),
+        "{handlers}"
+    );
 }
 
 #[test]
-fn the_data_parser_imports_types_and_not_factories() {
+fn a_base_url_passed_at_runtime_replaces_the_configured_one() {
     let handlers = one_file(
         &MswPlugin,
         &spec(TINY),
-        &config(json!({ "plugins": { "msw": { "parser": "data" } } })),
+        &config(json!({ "plugins": { "msw": { "baseURL": "https://staging.example.com/" } } })),
+    );
+    assert!(
+        handlers.contains("  options?: HandlerUrlOptions,\n): HttpHandler {"),
+        "{handlers}"
+    );
+    assert!(
+        handlers.contains(
+            "http.get(`${options?.baseURL ?? 'https://staging.example.com'}/pets/:petId`"
+        ),
+        "{handlers}"
+    );
+    assert!(
+        handlers.contains("getPetHandler.path = 'https://staging.example.com/pets/:petId';"),
+        "{handlers}"
+    );
+}
+
+#[test]
+fn an_empty_base_url_matches_the_relative_path() {
+    let handlers = one_file(
+        &MswPlugin,
+        &spec(TINY),
+        &config(json!({ "plugins": { "msw": { "baseURL": "" } } })),
+    );
+    assert!(
+        handlers.contains("http.get(`${options?.baseURL ?? ''}/pets/:petId`"),
+        "{handlers}"
+    );
+}
+
+#[test]
+fn without_a_parser_handlers_return_data_and_import_no_factories() {
+    let handlers = one_file(
+        &MswPlugin,
+        &spec(TINY),
+        &config(json!({ "plugins": { "msw": true } })),
     );
     assert!(!handlers.contains("./factories"), "{handlers}");
+    assert!(
+        !handlers.contains("createListPetsQueryResponse"),
+        "{handlers}"
+    );
     assert!(handlers.contains("from './types'"), "{handlers}");
+}
+
+#[test]
+fn the_faker_parser_falls_back_to_factories() {
+    let handlers = one_file(
+        &MswPlugin,
+        &spec(TINY),
+        &config(json!({ "plugins": { "msw": { "parser": "faker" } } })),
+    );
+    assert!(handlers.contains("} from './factories';"), "{handlers}");
+    assert!(handlers.contains("normalized.data ?? create"), "{handlers}");
 }
 
 #[test]

@@ -57,8 +57,8 @@ fn default_output() -> PluginOutput {
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum MswParser {
-    #[default]
     Faker,
+    #[default]
     Data,
 }
 
@@ -196,6 +196,7 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
         let method = op.method.to_ascii_lowercase();
         let http_method = msw_http_method(&method);
         let url = msw_url(&msw_cfg.base_url, &op.path);
+        let runtime_url = runtime_msw_url(&msw_cfg.base_url, &op.path);
         let primary = names
             .success_status()
             .map(|code| (code, &op.responses[code]));
@@ -228,11 +229,11 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
 
         let _ = writeln!(
             out,
-            "export function {handler}(\n  input?: HandlerInput<{success_ty}, {status_lit}>,\n): HttpHandler {{"
+            "export function {handler}(\n  input?: HandlerInput<{success_ty}, {status_lit}>,\n  options?: HandlerUrlOptions,\n): HttpHandler {{"
         );
         let _ = writeln!(
             out,
-            "  return http.{http_method}('{url}', async (info) => {{"
+            "  return http.{http_method}({runtime_url}, async (info) => {{"
         );
         let _ = writeln!(out, "    const normalized = normalizeHandlerInput(input);");
         let _ = writeln!(
@@ -350,11 +351,18 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
     }
 
     if msw_cfg.handlers && !handler_names.is_empty() {
-        let _ = writeln!(out, "export const handlers = [");
+        let _ = writeln!(
+            out,
+            "export function createHandlers(options?: HandlerUrlOptions) {{"
+        );
+        let _ = writeln!(out, "  return [");
         for name in &handler_names {
-            let _ = writeln!(out, "  {name}(),");
+            let _ = writeln!(out, "    {name}(undefined, options),");
         }
-        let _ = writeln!(out, "] as const;");
+        let _ = writeln!(out, "  ] as const;");
+        let _ = writeln!(out, "}}");
+        out.push('\n');
+        let _ = writeln!(out, "export const handlers = createHandlers();");
         out.push('\n');
     }
 
@@ -369,6 +377,10 @@ type HandlerOptions<TBody, TStatus extends number | string = number> = {
   status?: TStatus;
   data?: TBody | Resolver;
   delayMs?: number;
+};
+
+type HandlerUrlOptions = {
+  baseURL?: string;
 };
 
 type HandlerInput<TBody, TStatus extends number | string = number> =
@@ -432,6 +444,15 @@ fn msw_url(base_url: &str, path: &str) -> String {
         let base = base_url.trim_end_matches('/');
         format!("{base}{path}")
     }
+}
+
+fn runtime_msw_url(base_url: &str, path: &str) -> String {
+    let path = openapi_path_to_msw(path);
+    let configured_base = match base_url {
+        "*" => "*",
+        base => base.trim_end_matches('/'),
+    };
+    format!("`${{options?.baseURL ?? '{configured_base}'}}{path}`")
 }
 
 fn openapi_path_to_msw(path: &str) -> String {
