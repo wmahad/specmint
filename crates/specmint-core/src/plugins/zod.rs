@@ -105,6 +105,7 @@ fn render_zod(spec: &ParsedSpec, naming: &Naming, zod: &ZodOptions) -> Result<St
             cycles: &cycles,
             component: name,
             direct_refs: false,
+            inlined: None,
         };
         let expr = schema_to_zod(schema, ctx)?;
         let _ = writeln!(out, "export const {zod_name} = {expr};");
@@ -129,11 +130,59 @@ struct ZodCtx<'a> {
     component: &'a str,
     /// Inside a getter, refs need no `z.lazy`: the getter already defers them.
     direct_refs: bool,
+    /// Components being written out inline, innermost first.
+    inlined: Option<&'a InlineStack<'a>>,
+}
+
+struct InlineStack<'a> {
+    name: &'a str,
+    outer: Option<&'a InlineStack<'a>>,
+}
+
+impl InlineStack<'_> {
+    fn contains(&self, name: &str) -> bool {
+        self.name == name || self.outer.is_some_and(|o| o.contains(name))
+    }
+}
+
+/// The component a getter should write out in place of a ref to it.
+///
+/// An array or union component on a cycle has no property to turn into a
+/// getter, so naming its schema inside a getter leaves TypeScript inferring
+/// `any` (TS7022). Written out inline, the getter recurses through an object
+/// schema, which TypeScript can type.
+fn inline_target<'s>(name: &str, ctx: &ZodCtx<'s>) -> Option<(&'s str, &'s SchemaNode)> {
+    if !ctx.direct_refs || !ctx.cycles.is_circular(name) {
+        return None;
+    }
+    if ctx.inlined.is_some_and(|i| i.contains(name)) {
+        return None;
+    }
+    let (name, schema) = ctx.cycles.resolved_schema(name)?;
+    match schema {
+        SchemaNode::Array { .. } | SchemaNode::OneOf { .. } | SchemaNode::AnyOf { .. } => {
+            Some((name, schema))
+        }
+        _ => None,
+    }
 }
 
 fn schema_to_zod(schema: &SchemaNode, ctx: ZodCtx<'_>) -> Result<String> {
     let base = match schema {
         SchemaNode::Ref { name } => {
+            if let Some((target, target_schema)) = inline_target(name, &ctx) {
+                let inlined = InlineStack {
+                    name: target,
+                    outer: ctx.inlined,
+                };
+                return schema_to_zod(
+                    target_schema,
+                    ZodCtx {
+                        inlined: Some(&inlined),
+                        ..ctx
+                    },
+                );
+            }
             let zod_name = ctx.zod.schema_name(&ctx.naming.schema_type_name(name));
             if ctx.direct_refs {
                 zod_name

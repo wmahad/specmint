@@ -1533,3 +1533,66 @@ components:
         "{zod}"
     );
 }
+
+#[test]
+fn a_cycle_through_an_array_or_union_component_is_written_out_in_the_getter() {
+    let dir = generate_inline(
+        r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:
+    Tree:
+      type: object
+      properties:
+        forest: { $ref: "#/components/schemas/Forest" }
+    Forest:
+      type: array
+      items: { $ref: "#/components/schemas/Tree" }
+    Park:
+      type: object
+      properties:
+        groves: { $ref: "#/components/schemas/Groves" }
+    Groves:
+      type: array
+      items: { $ref: "#/components/schemas/Grove" }
+    Grove:
+      type: array
+      items: { $ref: "#/components/schemas/Park" }
+    Shape:
+      oneOf:
+        - { $ref: "#/components/schemas/Circle" }
+        - { $ref: "#/components/schemas/Group" }
+    Circle:
+      type: object
+      properties:
+        r: { type: number }
+    Group:
+      type: object
+      properties:
+        shape: { $ref: "#/components/schemas/Shape" }
+"##,
+        "[plugins.zod]\nenabled = true\n",
+    );
+    let zod = std::fs::read_to_string(dir.path().join("generated/zod.ts")).unwrap();
+
+    // The spec from #112.
+    assert!(
+        zod.contains("  get forest() { return z.array(treeSchema).optional(); }"),
+        "{zod}"
+    );
+    assert!(
+        zod.contains("export const forestSchema = z.array(z.lazy(() => treeSchema));"),
+        "{zod}"
+    );
+    // Two array components in a row.
+    assert!(
+        zod.contains("  get groves() { return z.array(z.array(parkSchema)).optional(); }"),
+        "{zod}"
+    );
+    assert!(
+        zod.contains("  get shape() { return z.union([circleSchema, groupSchema]).optional(); }"),
+        "{zod}"
+    );
+}
