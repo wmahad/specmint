@@ -5,6 +5,7 @@ target/
 packages/specmint/*.node
 packages/specmint/index.js
 packages/specmint/index.d.ts
+packages/specmint/dist/
 
 # Copied into the package by prepack
 packages/specmint/README.md
@@ -17,3 +18,6 @@ node_modules/
 # Spec fetch cache and generated output
 .cache/
 .generated/
+
+# Claude Code agent worktrees
+.claude/worktrees/

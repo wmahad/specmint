@@ -292,6 +292,7 @@ fn generate_runs_a_plugin_core_has_never_heard_of() {
     let log = RunLog::default();
     let report = generate(GenerateOptions {
         config: ConfigSource::Json(config_json.to_string()),
+        input: None,
         plugins: vec![
             Box::new(FakePlugin {
                 dependencies: &["base"],
@@ -329,6 +330,7 @@ fn generate_fails_when_no_plugin_is_on() {
     let log = RunLog::default();
     let err = generate(GenerateOptions {
         config: ConfigSource::Json(config_json.to_string()),
+        input: None,
         plugins: vec![Box::new(FakePlugin::new("alpha", &log))],
         mode: None,
         plugin_filter: None,
@@ -358,6 +360,7 @@ fn core_writes_the_banner_and_header_above_each_plugins_content() {
     let log = RunLog::default();
     generate(GenerateOptions {
         config: ConfigSource::Json(config_json.to_string()),
+        input: None,
         plugins: vec![
             Box::new(FakePlugin::new("alpha", &log)),
             Box::new(FakePlugin::new("beta", &log)),

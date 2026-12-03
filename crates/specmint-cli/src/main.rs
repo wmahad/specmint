@@ -4,7 +4,7 @@ use std::time::Instant;
 use clap::{Parser, Subcommand, ValueEnum};
 use tracing_subscriber::EnvFilter;
 
-use specmint::generate::{ConfigSource, GenerateOptions, generate};
+use specmint::generate::{ConfigSource, GenerateOptions, LogLevel, generate};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -23,6 +23,9 @@ enum Commands {
         about = "Load the spec, build the parsed spec, run the enabled plugins, write their files"
     )]
     Generate {
+        #[arg(help = "Spec file or URL to read instead of the config's `input`")]
+        input: Option<String>,
+
         #[arg(
             long,
             short = 'c',
@@ -53,6 +56,15 @@ enum Commands {
 
         #[arg(
             long,
+            short = 'l',
+            default_value = "info",
+            value_parser = ["silent", "info", "debug"],
+            help = "silent prints only errors, info also prints the files written, debug also prints each stage"
+        )]
+        log_level: String,
+
+        #[arg(
+            long,
             help = "Also write the resolved schema bytes to this path (debug)"
         )]
         write_schema: Option<std::path::PathBuf>,
@@ -66,13 +78,6 @@ enum ModeArg {
 }
 
 fn main() -> ExitCode {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::from_default_env().add_directive("specmint=info".parse().unwrap()),
-        )
-        .with_writer(std::io::stderr)
-        .init();
-
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
@@ -86,16 +91,27 @@ fn run() -> anyhow::Result<()> {
     let cli = Cli::parse();
     match cli.command {
         Commands::Generate {
+            input,
             config,
             mode,
             plugins,
             force,
             timings,
+            log_level,
             write_schema,
         } => {
+            let level = LogLevel::parse(&log_level).map_err(anyhow::Error::msg)?;
+            let filter = EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| EnvFilter::new(level.filter()));
+            tracing_subscriber::fmt()
+                .with_env_filter(filter)
+                .with_writer(std::io::stderr)
+                .init();
+
             let started = Instant::now();
             let report = generate(GenerateOptions {
                 config: ConfigSource::Path(config),
+                input,
                 mode: mode.map(|m| match m {
                     ModeArg::Full => specmint::config::GenerateMode::Full,
                     ModeArg::Types => specmint::config::GenerateMode::Types,
@@ -106,33 +122,14 @@ fn run() -> anyhow::Result<()> {
                 write_schema,
             })?;
 
-            if timings || report.skipped {
-                let cache = if !report.source_is_url {
-                    "file"
-                } else if report.from_cache {
-                    "hit"
-                } else {
-                    "miss"
-                };
-                eprintln!(
-                    "specmint: fetch={:?} parse={:?} emit={:?} write={:?} total={:?} schema={} KiB cache={}{}",
-                    report.timings.fetch,
-                    report.timings.parse,
-                    report.timings.emit,
-                    report.timings.write,
-                    started.elapsed(),
-                    report.schema_bytes.div_ceil(1024),
-                    cache,
-                    if report.skipped {
-                        " (unchanged, skipped emit)"
-                    } else {
-                        ""
-                    }
-                );
+            if timings || (report.skipped && level.prints_files()) {
+                eprintln!("{}", report.summary(started.elapsed()));
             }
 
-            for path in &report.written {
-                println!("{}", path.display());
+            if level.prints_files() {
+                for path in &report.written {
+                    println!("{}", path.display());
+                }
             }
             Ok(())
         }

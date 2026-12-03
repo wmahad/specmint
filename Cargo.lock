@@ -1343,6 +1343,7 @@ dependencies = [
  "napi-derive",
  "specmint",
  "specmint-plugins",
+ "tracing-subscriber",
 ]
 
 [[package]]

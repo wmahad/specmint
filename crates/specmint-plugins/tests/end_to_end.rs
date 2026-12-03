@@ -26,6 +26,7 @@ fn generates_every_plugins_file_from_a_json_config_and_skips_an_unchanged_spec()
     let run = |force| {
         generate(GenerateOptions {
             config: ConfigSource::Path(config_path.clone()),
+            input: None,
             plugins: specmint_plugins::builtin(),
             mode: None,
             plugin_filter: None,

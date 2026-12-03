@@ -18,6 +18,7 @@ pub enum ConfigSource {
 
 pub struct GenerateOptions {
     pub config: ConfigSource,
+    pub input: Option<String>,
     pub plugins: Vec<Box<dyn Plugin>>,
     pub mode: Option<GenerateMode>,
     pub plugin_filter: Option<Vec<String>>,
@@ -45,10 +46,16 @@ pub struct GenerateReport {
 }
 
 pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
-    let config = match &opts.config {
+    let mut config = match &opts.config {
         ConfigSource::Path(path) => Config::load(path)?,
         ConfigSource::Json(json) => Config::from_json_str(json)?,
     };
+    if let Some(input) = opts.input {
+        if input.trim().is_empty() {
+            return Err(Error::config("the input argument must not be empty"));
+        }
+        config.input = input;
+    }
     let registry = PluginRegistry::new(opts.plugins)?;
     let selection = registry.select(&config, opts.mode, opts.plugin_filter.as_deref())?;
     if selection.is_empty() {
@@ -147,4 +154,64 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
         source_is_url,
         schema_bytes: schema.bytes.len(),
     })
+}
+
+impl GenerateReport {
+    pub fn summary(&self, total: Duration) -> String {
+        let cache = if !self.source_is_url {
+            "file"
+        } else if self.from_cache {
+            "hit"
+        } else {
+            "miss"
+        };
+        let ms = |d: Duration| format!("{:.1}ms", d.as_secs_f64() * 1000.0);
+        format!(
+            "specmint: fetch={} parse={} emit={} write={} total={} schema={} KiB cache={cache}{}",
+            ms(self.timings.fetch),
+            ms(self.timings.parse),
+            ms(self.timings.emit),
+            ms(self.timings.write),
+            ms(total),
+            self.schema_bytes.div_ceil(1024),
+            if self.skipped {
+                " (unchanged, skipped emit)"
+            } else {
+                ""
+            }
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LogLevel {
+    Silent,
+    #[default]
+    Info,
+    Debug,
+}
+
+impl LogLevel {
+    pub fn parse(value: &str) -> std::result::Result<Self, String> {
+        match value {
+            "silent" => Ok(Self::Silent),
+            "info" => Ok(Self::Info),
+            "debug" => Ok(Self::Debug),
+            other => Err(format!(
+                "unknown log level `{other}` (expected silent, info or debug)"
+            )),
+        }
+    }
+
+    pub fn filter(self) -> &'static str {
+        match self {
+            Self::Silent => "off",
+            Self::Info => "warn",
+            Self::Debug => "warn,specmint=debug",
+        }
+    }
+
+    pub fn prints_files(self) -> bool {
+        self != Self::Silent
+    }
 }
