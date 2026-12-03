@@ -15,13 +15,13 @@ use specmint::cycles::Cycles;
 use specmint::error::Result;
 use specmint::naming::{AffixNames, AffixOverride, Naming};
 use specmint::plugin::{OutputFile, Plugin, PluginContext};
-use specmint_plugin_ts::{EnumStyle, OperationTypeNames, TypeStyles, TypesOptions};
+use specmint_plugin_ts::{EnumStyle, OperationTypeNames, TsOptions, TypeStyles};
 
-pub struct FactoriesPlugin;
+pub struct FakerPlugin;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct FactoriesOptions {
+pub struct FakerOptions {
     #[serde(default = "default_output")]
     pub output: PluginOutput,
     #[serde(default = "default_seed")]
@@ -51,14 +51,14 @@ fn default_naming() -> AffixNamingRule {
 }
 
 fn default_output() -> PluginOutput {
-    PluginOutput::file("factories.ts")
+    PluginOutput::new("factories.ts")
 }
 
 fn default_seed() -> u64 {
     2
 }
 
-impl Default for FactoriesOptions {
+impl Default for FakerOptions {
     fn default() -> Self {
         Self {
             output: default_output(),
@@ -69,9 +69,9 @@ impl Default for FactoriesOptions {
     }
 }
 
-impl FactoriesOptions {
+impl FakerOptions {
     pub fn from_config(config: &Config) -> Result<Self> {
-        config.plugins.section_or_default(FactoriesPlugin.name())
+        config.plugins.section_or_default(FakerPlugin.name())
     }
 
     pub fn import_path(&self) -> String {
@@ -88,7 +88,7 @@ impl FactoriesOptions {
     }
 }
 
-impl Plugin for FactoriesPlugin {
+impl Plugin for FakerPlugin {
     fn name(&self) -> &'static str {
         "faker"
     }
@@ -97,9 +97,8 @@ impl Plugin for FactoriesPlugin {
         &["ts"]
     }
 
-    fn enabled(&self, config: &Config) -> Result<bool> {
-        FactoriesOptions::from_config(config)?;
-        Ok(config.plugins.is_on(self.name()))
+    fn check_options(&self, config: &Config) -> Result<()> {
+        FakerOptions::from_config(config).map(|_| ())
     }
 
     fn writes_test_data(&self) -> bool {
@@ -108,12 +107,12 @@ impl Plugin for FactoriesPlugin {
 
     fn output_files(&self, config: &Config) -> Result<Vec<PathBuf>> {
         Ok(vec![PathBuf::from(
-            FactoriesOptions::from_config(config)?.output.path,
+            FakerOptions::from_config(config)?.output.path,
         )])
     }
 
     fn generate(&self, ctx: &PluginContext<'_>) -> Result<Vec<OutputFile>> {
-        let options = FactoriesOptions::from_config(ctx.config)?;
+        let options = FakerOptions::from_config(ctx.config)?;
         let body = render_factories(ctx, &options)?;
         Ok(vec![OutputFile {
             relative_path: PathBuf::from(options.output.path),
@@ -122,10 +121,10 @@ impl Plugin for FactoriesPlugin {
     }
 }
 
-fn render_factories(ctx: &PluginContext<'_>, cfg: &FactoriesOptions) -> Result<String> {
+fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<String> {
     let spec = ctx.spec;
     let naming = ctx.naming;
-    let types = TypesOptions::from_config(ctx.config)?;
+    let types = TsOptions::from_config(ctx.config)?;
     let types_file = types.import_path();
     let type_styles = types.styles()?;
     let schemas: &SchemaMap = &spec.schemas;

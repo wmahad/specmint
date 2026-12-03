@@ -1,7 +1,7 @@
 use specmint::config::Config;
-use specmint_plugin_faker::FactoriesOptions;
+use specmint_plugin_faker::FakerOptions;
 use specmint_plugin_msw::MswOptions;
-use specmint_plugin_ts::{EnumStyle, ObjectSyntax, TypesOptions};
+use specmint_plugin_ts::{EnumStyle, ObjectSyntax, TsOptions};
 use specmint_plugin_zod::ZodOptions;
 
 fn config(plugins_json: &str) -> Config {
@@ -12,7 +12,7 @@ fn config(plugins_json: &str) -> Config {
 #[test]
 fn default_plugin_names_are_unchanged() {
     assert_eq!(
-        FactoriesOptions::default().names().unwrap().name("Pet"),
+        FakerOptions::default().names().unwrap().name("Pet"),
         "createPet"
     );
     assert_eq!(
@@ -38,10 +38,7 @@ fn the_factories_plugin_reads_its_naming_rule_and_overrides() {
             ]
         } }"#,
     );
-    let names = FactoriesOptions::from_config(&cfg)
-        .unwrap()
-        .names()
-        .unwrap();
+    let names = FakerOptions::from_config(&cfg).unwrap().names().unwrap();
 
     assert_eq!(names.name("Pet"), "buildPetFake");
     assert_eq!(names.name("Error"), "makeErrorFake");
@@ -89,7 +86,7 @@ fn the_types_plugin_reads_its_enum_style_and_syntax_overrides() {
             ]
         } }"#,
     );
-    let styles = TypesOptions::from_config(&cfg).unwrap().styles().unwrap();
+    let styles = TsOptions::from_config(&cfg).unwrap().styles().unwrap();
 
     assert_eq!(
         styles.enum_style("CardTypeDiscriminator"),
@@ -107,7 +104,7 @@ fn a_bad_override_pattern_names_the_plugin() {
             { "match": { "kind": "schemaName", "pattern": "(" }, "naming": { "prefix": "x" } }
         ] } }"#,
     );
-    let err = FactoriesOptions::from_config(&cfg)
+    let err = FakerOptions::from_config(&cfg)
         .unwrap()
         .names()
         .err()
@@ -128,7 +125,7 @@ fn a_partial_naming_rule_keeps_the_plugins_other_defaults() {
     );
 
     assert_eq!(
-        FactoriesOptions::from_config(&cfg)
+        FakerOptions::from_config(&cfg)
             .unwrap()
             .names()
             .unwrap()
@@ -158,7 +155,7 @@ fn an_override_with_a_kind_the_plugin_never_matches_is_an_error() {
             { "match": { "kind": "operationId", "pattern": "^getPet$" }, "naming": { "prefix": "x" } }
         ] } }"#,
     );
-    let err = FactoriesOptions::from_config(&factories)
+    let err = FakerOptions::from_config(&factories)
         .unwrap()
         .names()
         .err()
@@ -191,7 +188,7 @@ fn an_override_with_a_kind_the_plugin_never_matches_is_an_error() {
             { "match": { "kind": "operationId", "pattern": "." }, "enum": { "type": "literal" } }
         ] } }"#,
     );
-    let err = TypesOptions::from_config(&types)
+    let err = TsOptions::from_config(&types)
         .unwrap()
         .styles()
         .err()

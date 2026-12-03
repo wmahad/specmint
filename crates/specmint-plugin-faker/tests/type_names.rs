@@ -1,8 +1,8 @@
 use specmint::adapter::{ParameterLocation, ParsedSpec, parse_openapi};
 use specmint::config::NamingConfig;
 use specmint::naming::Naming;
-use specmint_plugin_faker::FactoriesOptions;
-use specmint_plugin_ts::{OperationTypeNames, TypesOptions};
+use specmint_plugin_faker::FakerOptions;
+use specmint_plugin_ts::{OperationTypeNames, TsOptions};
 
 const SPEC: &str = r#"
 openapi: 3.0.3
@@ -129,19 +129,19 @@ fn an_operation_rename_changes_every_name() {
 
 #[test]
 fn plugins_expose_the_import_path_of_their_file() {
-    let types = TypesOptions {
-        output: specmint::config::PluginOutput::file("models/api.ts"),
-        ..TypesOptions::default()
+    let types = TsOptions {
+        output: specmint::config::PluginOutput::new("models/api.ts"),
+        ..TsOptions::default()
     };
     assert_eq!(types.import_path(), "./models/api");
-    assert_eq!(TypesOptions::default().import_path(), "./types");
-    assert_eq!(FactoriesOptions::default().import_path(), "./factories");
+    assert_eq!(TsOptions::default().import_path(), "./types");
+    assert_eq!(FakerOptions::default().import_path(), "./factories");
 }
 
 #[test]
 fn the_factories_plugin_names_the_factory_for_a_type() {
     assert_eq!(
-        FactoriesOptions::default()
+        FakerOptions::default()
             .names()
             .unwrap()
             .name("GetPetQueryResponse"),

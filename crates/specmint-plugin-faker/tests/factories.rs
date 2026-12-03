@@ -1,7 +1,7 @@
 use serde_json::json;
 use specmint::plugin::run_plugin;
 use specmint::testing::{PARITY, TINY, config, one_file, one_file_with_defaults, spec};
-use specmint_plugin_faker::FactoriesPlugin;
+use specmint_plugin_faker::FakerPlugin;
 
 fn factory_body<'a>(factories: &'a str, name: &str) -> &'a str {
     let start = factories
@@ -14,7 +14,7 @@ fn factory_body<'a>(factories: &'a str, name: &str) -> &'a str {
 #[test]
 fn writes_a_seeded_factory_per_schema() {
     let factories = one_file(
-        &FactoriesPlugin,
+        &FakerPlugin,
         &spec(TINY),
         &config(json!({ "plugins": { "faker": { "seed": 2 } } })),
     );
@@ -65,7 +65,7 @@ fn writes_a_seeded_factory_per_schema() {
 #[test]
 fn cycles_and_all_of_merges_from_the_parity_fixture() {
     let factories = one_file(
-        &FactoriesPlugin,
+        &FakerPlugin,
         &spec(PARITY),
         &config(json!({ "plugins": {
             "ts": { "enum": { "type": "enum" }, "stripReadonly": true, "compact": true },
@@ -90,7 +90,7 @@ fn cycles_and_all_of_merges_from_the_parity_fixture() {
 fn enum_factories_match_the_enum_style_the_types_plugin_writes() {
     let factories_for = |types: serde_json::Value| {
         one_file(
-            &FactoriesPlugin,
+            &FakerPlugin,
             &spec(TINY),
             &config(json!({ "plugins": { "ts": types } })),
         )
@@ -129,7 +129,7 @@ fn enum_factories_match_the_enum_style_the_types_plugin_writes() {
 #[test]
 fn string_list_property_names_only_fill_string_arrays_with_strings() {
     let factories = one_file_with_defaults(
-        &FactoriesPlugin,
+        &FakerPlugin,
         r##"
 openapi: 3.0.3
 info: { title: t, version: "1" }
@@ -169,7 +169,7 @@ components:
 #[test]
 fn factories_pass_their_own_type_to_apply_overrides_so_narrowed_defaults_still_accept_overrides() {
     let factories = one_file_with_defaults(
-        &FactoriesPlugin,
+        &FakerPlugin,
         r#"
 openapi: 3.0.3
 info: { title: t, version: "1" }
@@ -202,7 +202,7 @@ components:
 #[test]
 fn response_factories_leave_out_write_only_properties_and_request_factories_keep_them() {
     let factories = one_file_with_defaults(
-        &FactoriesPlugin,
+        &FakerPlugin,
         r#"
 openapi: 3.0.3
 info: { title: t, version: "1" }
@@ -247,7 +247,7 @@ fn an_override_with_the_wrong_kind_is_an_error() {
             "naming": { "prefix": "make" }
         }]
     } } }));
-    let err = run_plugin(&FactoriesPlugin, &cfg, &spec(TINY))
+    let err = run_plugin(&FakerPlugin, &cfg, &spec(TINY))
         .err()
         .unwrap()
         .to_string();

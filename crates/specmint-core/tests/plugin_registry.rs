@@ -12,8 +12,6 @@ use specmint::plugin::{ActiveDependency, OutputFile, Plugin, PluginContext, Plug
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FakeOptions {
-    #[serde(default)]
-    enabled: Option<bool>,
     file: Option<String>,
     #[serde(default)]
     standalone: bool,
@@ -24,7 +22,6 @@ type RunLog = Arc<Mutex<Vec<&'static str>>>;
 struct FakePlugin {
     name: &'static str,
     dependencies: &'static [&'static str],
-    on_by_default: bool,
     test_data: bool,
     log: RunLog,
 }
@@ -34,7 +31,6 @@ impl FakePlugin {
         Self {
             name,
             dependencies: &[],
-            on_by_default: false,
             test_data: false,
             log: Arc::clone(log),
         }
@@ -61,11 +57,8 @@ impl Plugin for FakePlugin {
         self.dependencies
     }
 
-    fn enabled(&self, config: &Config) -> Result<bool> {
-        Ok(self
-            .options(config)?
-            .map(|o| o.enabled.unwrap_or(true))
-            .unwrap_or(self.on_by_default))
+    fn check_options(&self, config: &Config) -> Result<()> {
+        self.options(config).map(|_| ())
     }
 
     fn writes_test_data(&self) -> bool {
@@ -118,19 +111,17 @@ fn names(
 }
 
 #[test]
-fn a_plugin_reads_its_own_config_section_to_decide_whether_it_is_on() {
+fn a_plugin_is_on_when_its_section_is_true_or_options_and_off_when_false_or_missing() {
     let log = RunLog::default();
     let registry = PluginRegistry::new(vec![
         Box::new(FakePlugin::new("alpha", &log)),
         Box::new(FakePlugin::new("beta", &log)),
-        Box::new(FakePlugin {
-            on_by_default: true,
-            ..FakePlugin::new("gamma", &log)
-        }),
+        Box::new(FakePlugin::new("gamma", &log)),
+        Box::new(FakePlugin::new("delta", &log)),
     ])
     .unwrap();
 
-    let cfg = config(r#"{ "alpha": {}, "beta": { "enabled": false } }"#);
+    let cfg = config(r#"{ "alpha": {}, "beta": false, "gamma": true }"#);
 
     assert_eq!(names(&registry, &cfg, None, None), ["alpha", "gamma"]);
 }
@@ -348,7 +339,7 @@ fn generate_fails_when_no_plugin_is_on() {
     .unwrap()
     .to_string();
 
-    assert!(err.contains("no plugins enabled"), "{err}");
+    assert!(err.contains("no plugins are on"), "{err}");
 }
 
 #[test]
@@ -426,9 +417,6 @@ fn a_dependency_without_another_fix_only_suggests_switching_it_on() {
         fn dependencies(&self) -> &'static [&'static str] {
             &["base"]
         }
-        fn enabled(&self, _: &Config) -> Result<bool> {
-            Ok(true)
-        }
         fn output_files(&self, _: &Config) -> Result<Vec<PathBuf>> {
             Ok(vec![])
         }
@@ -444,7 +432,7 @@ fn a_dependency_without_another_fix_only_suggests_switching_it_on() {
     .unwrap();
 
     let err = registry
-        .select(&config("{}"), None, None)
+        .select(&config(r#"{ "plain": true }"#), None, None)
         .err()
         .unwrap()
         .to_string();
@@ -521,9 +509,6 @@ fn an_active_dependency_must_be_a_declared_dependency() {
         fn name(&self) -> &'static str {
             "sneaky"
         }
-        fn enabled(&self, _: &Config) -> Result<bool> {
-            Ok(true)
-        }
         fn active_dependencies(&self, _: &Config) -> Result<Vec<ActiveDependency>> {
             Ok(vec![ActiveDependency {
                 plugin: "base",
@@ -545,7 +530,7 @@ fn an_active_dependency_must_be_a_declared_dependency() {
     .unwrap();
 
     let err = registry
-        .select(&config(r#"{ "base": {} }"#), None, None)
+        .select(&config(r#"{ "base": {}, "sneaky": true }"#), None, None)
         .err()
         .unwrap()
         .to_string();

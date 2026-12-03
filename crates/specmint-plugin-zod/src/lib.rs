@@ -32,7 +32,7 @@ fn default_naming() -> AffixNamingRule {
 }
 
 fn default_output() -> PluginOutput {
-    PluginOutput::file("zod.ts")
+    PluginOutput::new("zod.ts")
 }
 
 fn default_true() -> bool {
@@ -64,9 +64,8 @@ impl Plugin for ZodPlugin {
         "zod"
     }
 
-    fn enabled(&self, config: &Config) -> Result<bool> {
-        ZodOptions::from_config(config)?;
-        Ok(config.plugins.is_on(self.name()))
+    fn check_options(&self, config: &Config) -> Result<()> {
+        ZodOptions::from_config(config).map(|_| ())
     }
 
     fn output_files(&self, config: &Config) -> Result<Vec<PathBuf>> {

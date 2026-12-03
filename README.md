@@ -87,7 +87,7 @@ A pnpm workspace with Turborepo on top, and a Cargo workspace for the Rust code.
 ```
 crates/
 ├── specmint-core/          # pipeline: config → source → adapter → naming → plugins → write
-├── specmint-plugin-ts/     # types plugin
+├── specmint-plugin-ts/     # ts plugin (types)
 ├── specmint-plugin-faker/  # faker plugin (factories)
 ├── specmint-plugin-msw/    # msw plugin
 ├── specmint-plugin-zod/    # zod plugin

@@ -229,3 +229,11 @@ fn the_old_source_section_is_rejected() {
     .to_string();
     assert!(err.contains("unknown field `source`"), "{err}");
 }
+
+#[test]
+fn a_plugin_value_that_is_not_a_switch_or_options_says_what_is_accepted() {
+    assert_eq!(
+        error(json!({ "plugins": { "ts": "yes" } })),
+        "config: plugins.ts: expected true, false or an options object, got \"yes\""
+    );
+}

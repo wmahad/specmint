@@ -45,7 +45,7 @@ fn the_handlers_barrel_is_opt_in() {
     );
     assert!(
         handlers.contains("export const handlers = ["),
-        "handlers_barrel should emit Kubb-style array:\n{handlers}"
+        "handlers: true should emit a kubb-style handlers array:\n{handlers}"
     );
     assert!(handlers.contains("listPetsHandler(),"));
 }

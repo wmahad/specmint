@@ -14,27 +14,27 @@ use specmint::error::Result;
 use specmint::naming::{Naming, Override, OverrideSet, to_case};
 use specmint::plugin::{OutputFile, Plugin, PluginContext};
 
-pub struct TypesPlugin;
+pub struct TsPlugin;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct TypesOptions {
+pub struct TsOptions {
     #[serde(default = "default_output")]
     pub output: PluginOutput,
     #[serde(rename = "enum", default)]
     pub enum_options: EnumOptions,
-    #[serde(rename = "syntaxType", default)]
-    pub syntax: ObjectSyntax,
+    #[serde(default)]
+    pub syntax_type: ObjectSyntax,
     #[serde(default = "default_true")]
     pub strip_readonly: bool,
     #[serde(default = "default_true")]
     pub compact: bool,
     #[serde(default)]
-    pub overrides: Vec<TypesOverride>,
+    pub overrides: Vec<TsOverride>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct EnumOptions {
     #[serde(rename = "type", default = "default_enum_style")]
     pub style: EnumStyle,
@@ -46,6 +46,13 @@ impl Default for EnumOptions {
             style: default_enum_style(),
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct EnumOverride {
+    #[serde(rename = "type", default)]
+    pub style: Option<EnumStyle>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -65,17 +72,17 @@ pub enum ObjectSyntax {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct TypesOverride {
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct TsOverride {
     #[serde(rename = "match")]
     pub target: OverrideMatch,
     #[serde(rename = "enum", default)]
-    pub enum_options: Option<EnumOptions>,
-    #[serde(rename = "syntaxType", default)]
-    pub syntax: Option<ObjectSyntax>,
+    pub enum_options: Option<EnumOverride>,
+    #[serde(default)]
+    pub syntax_type: Option<ObjectSyntax>,
 }
 
-impl Override for TypesOverride {
+impl Override for TsOverride {
     fn target(&self) -> &OverrideMatch {
         &self.target
     }
@@ -85,21 +92,21 @@ impl Override for TypesOverride {
 pub struct TypeStyles {
     enum_style: EnumStyle,
     syntax: ObjectSyntax,
-    overrides: OverrideSet<TypesOverride>,
+    overrides: OverrideSet<TsOverride>,
 }
 
 impl TypeStyles {
     pub fn enum_style(&self, schema_name: &str) -> EnumStyle {
         self.overrides
             .matching(OverrideKind::SchemaName, schema_name)
-            .find_map(|ovr| ovr.enum_options.map(|e| e.style))
+            .find_map(|ovr| ovr.enum_options.and_then(|e| e.style))
             .unwrap_or(self.enum_style)
     }
 
     pub fn syntax(&self, schema_name: &str) -> ObjectSyntax {
         self.overrides
             .matching(OverrideKind::SchemaName, schema_name)
-            .find_map(|ovr| ovr.syntax)
+            .find_map(|ovr| ovr.syntax_type)
             .unwrap_or(self.syntax)
     }
 }
@@ -109,19 +116,19 @@ fn default_true() -> bool {
 }
 
 fn default_output() -> PluginOutput {
-    PluginOutput::file("types.ts")
+    PluginOutput::new("types.ts")
 }
 
 fn default_enum_style() -> EnumStyle {
     EnumStyle::Enum
 }
 
-impl Default for TypesOptions {
+impl Default for TsOptions {
     fn default() -> Self {
         Self {
             output: default_output(),
             enum_options: EnumOptions::default(),
-            syntax: ObjectSyntax::Type,
+            syntax_type: ObjectSyntax::Type,
             strip_readonly: true,
             compact: true,
             overrides: Vec::new(),
@@ -129,15 +136,15 @@ impl Default for TypesOptions {
     }
 }
 
-impl TypesOptions {
+impl TsOptions {
     pub fn from_config(config: &Config) -> Result<Self> {
-        config.plugins.section_or_default(TypesPlugin.name())
+        config.plugins.section_or_default(TsPlugin.name())
     }
 
     pub fn styles(&self) -> Result<TypeStyles> {
         Ok(TypeStyles {
             enum_style: self.enum_options.style,
-            syntax: self.syntax,
+            syntax: self.syntax_type,
             overrides: OverrideSet::for_kind(
                 self.overrides.clone(),
                 OverrideKind::SchemaName,
@@ -211,24 +218,23 @@ impl<'a> OperationTypeNames<'a> {
     }
 }
 
-impl Plugin for TypesPlugin {
+impl Plugin for TsPlugin {
     fn name(&self) -> &'static str {
         "ts"
     }
 
-    fn enabled(&self, config: &Config) -> Result<bool> {
-        TypesOptions::from_config(config)?;
-        Ok(config.plugins.is_on(self.name()))
+    fn check_options(&self, config: &Config) -> Result<()> {
+        TsOptions::from_config(config).map(|_| ())
     }
 
     fn output_files(&self, config: &Config) -> Result<Vec<PathBuf>> {
         Ok(vec![PathBuf::from(
-            TypesOptions::from_config(config)?.output.path,
+            TsOptions::from_config(config)?.output.path,
         )])
     }
 
     fn generate(&self, ctx: &PluginContext<'_>) -> Result<Vec<OutputFile>> {
-        let options = TypesOptions::from_config(ctx.config)?;
+        let options = TsOptions::from_config(ctx.config)?;
         let body = render_types(ctx.spec, ctx.naming, &options)?;
         let contents = if options.compact {
             compact_blank_lines(&body)
@@ -243,7 +249,7 @@ impl Plugin for TypesPlugin {
     }
 }
 
-fn render_types(spec: &ParsedSpec, naming: &Naming, types_cfg: &TypesOptions) -> Result<String> {
+fn render_types(spec: &ParsedSpec, naming: &Naming, types_cfg: &TsOptions) -> Result<String> {
     let mut out = String::new();
     let styles = types_cfg.styles()?;
 

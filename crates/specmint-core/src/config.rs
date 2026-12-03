@@ -333,13 +333,13 @@ impl OverrideKind {
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct PluginOutput {
     pub path: String,
 }
 
 impl PluginOutput {
-    pub fn file(path: &str) -> Self {
+    pub fn new(path: &str) -> Self {
         Self { path: path.into() }
     }
 }
@@ -367,7 +367,12 @@ impl PluginsConfig {
         let raw = match self.0.get(name) {
             None | Some(serde_json::Value::Bool(false)) => return Ok(None),
             Some(serde_json::Value::Bool(true)) => serde_json::json!({}),
-            Some(raw) => raw.clone(),
+            Some(raw @ serde_json::Value::Object(_)) => raw.clone(),
+            Some(other) => {
+                return Err(Error::config(format!(
+                    "plugins.{name}: expected true, false or an options object, got {other}"
+                )));
+            }
         };
         serde_path_to_error::deserialize(raw)
             .map(Some)

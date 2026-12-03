@@ -53,7 +53,7 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
     let selection = registry.select(&config, opts.mode, opts.plugin_filter.as_deref())?;
     if selection.is_empty() {
         return Err(Error::config(
-            "no plugins enabled (check config / --mode / --plugins)",
+            "no plugins are on (check the config, --mode and --plugins)",
         ));
     }
 

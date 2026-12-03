@@ -41,8 +41,8 @@ pub trait Plugin: Send + Sync {
             .collect())
     }
 
-    fn enabled(&self, config: &Config) -> Result<bool> {
-        Ok(config.plugins.is_on(self.name()))
+    fn check_options(&self, _config: &Config) -> Result<()> {
+        Ok(())
     }
 
     fn writes_test_data(&self) -> bool {
@@ -104,7 +104,8 @@ impl PluginRegistry {
         let mut selected = Vec::new();
         let mut off = HashMap::new();
         for plugin in &self.plugins {
-            let on_in_config = plugin.enabled(config)?;
+            plugin.check_options(config)?;
+            let on_in_config = config.plugins.is_on(plugin.name());
             let reason = match &filter {
                 Some(names) if !names.contains(plugin.name()) => Some(OffBecause::NotInFilter),
                 Some(_) => None,
