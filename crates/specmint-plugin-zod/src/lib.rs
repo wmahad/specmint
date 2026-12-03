@@ -37,8 +37,14 @@ fn default_output() -> PluginOutput {
     PluginOutput::new("zod.ts")
 }
 
+const ZOD_PACKAGE_PATHS: [&str; 2] = ["zod", "zod/mini"];
+
 fn default_import_path() -> String {
-    "zod".into()
+    ZOD_PACKAGE_PATHS[0].into()
+}
+
+fn inferred_type_name(type_name: &str) -> String {
+    format!("{type_name}SchemaType")
 }
 
 impl Default for ZodOptions {
@@ -61,15 +67,12 @@ impl ZodOptions {
         apply_affix_rule(type_name, &default_naming().apply_patch(&self.naming))
     }
 
-    pub fn inferred_type_name(&self, type_name: &str) -> String {
-        format!("{type_name}SchemaType")
-    }
-
     fn import_line(&self) -> String {
         let path = &self.import_path;
-        match path.as_str() {
-            "zod" | "zod/mini" => format!("import * as z from '{path}';"),
-            _ => format!("import {{ z }} from '{path}';"),
+        if ZOD_PACKAGE_PATHS.contains(&path.as_str()) {
+            format!("import * as z from '{path}';")
+        } else {
+            format!("import {{ z }} from '{path}';")
         }
     }
 }
@@ -118,7 +121,7 @@ fn render_zod(spec: &ParsedSpec, naming: &Naming, zod: &ZodOptions) -> Result<St
         let expr = schema_to_zod(schema, ctx)?;
         let _ = writeln!(out, "export const {zod_name} = {expr};");
         if zod.inferred {
-            let type_name = zod.inferred_type_name(&naming.schema_type_name(name));
+            let type_name = inferred_type_name(&naming.schema_type_name(name));
             let _ = writeln!(out, "export type {type_name} = z.infer<typeof {zod_name}>;");
         }
         out.push('\n');

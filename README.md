@@ -45,7 +45,7 @@ export default defineConfig({
 });
 ```
 
-A plugin is off when it's missing or `false`, on with its defaults when `true`, and on with options when an object. Option names follow kubb v5 in camelCase (`syntaxType`, `baseURL`, `enum: { type }`, `importPath`); `output.clean` defaults to `false`. The zod plugin writes Zod v4 (`z.uuid()`, `z.iso.datetime()`) and exports `PetSchemaType` types only with `inferred: true`. Full field reference: [`specmint.config.example.mts`](specmint.config.example.mts).
+A plugin is off when it's missing or `false`, on with its defaults when `true`, and on with options when an object. Option names follow kubb v5 in camelCase (`syntaxType`, `baseURL`, `enum: { type }`, `importPath`); `output.clean` defaults to `false`. The zod plugin writes Zod v4 (`z.uuid()`, `z.iso.datetime({ offset: true })`) and exports `PetSchemaType` types only with `inferred: true`. Full field reference: [`specmint.config.example.mts`](specmint.config.example.mts).
 
 URL inputs use ETag caching under `.cache/openapi/`. Auth via
 `SPECMINT_BASIC_AUTH='user:password'`. Generation is skipped when the parsed spec

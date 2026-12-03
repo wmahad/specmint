@@ -1,5 +1,5 @@
 use serde_json::json;
-use specmint::testing::{FORMATS, TINY, config, one_file, one_file_with_defaults, spec};
+use specmint::testing::{TINY, config, one_file, one_file_with_defaults, spec};
 use specmint_plugin_zod::ZodPlugin;
 
 const EVERY_FORMAT: &str = r##"
@@ -102,6 +102,7 @@ fn string_formats_use_zod_v4_top_level_validators() {
         );
     }
     assert!(!zod.contains("z.string()."), "{zod}");
+    assert!(!zod.contains("{{"), "{zod}");
 }
 
 #[test]
@@ -116,19 +117,6 @@ fn integers_use_zod_v4_z_int() {
     let zod = one_file_with_defaults(&ZodPlugin, EVERY_FORMAT);
     assert!(zod.contains("  count: z.int(),"), "{zod}");
     assert!(!zod.contains("z.number().int()"), "{zod}");
-}
-
-#[test]
-fn date_time_strings_use_a_valid_options_object() {
-    let zod = one_file_with_defaults(&ZodPlugin, FORMATS);
-    assert!(
-        zod.contains("startsAt: z.iso.datetime({ offset: true })"),
-        "date-time should use a single-brace options object:\n{zod}"
-    );
-    assert!(
-        !zod.contains("{{"),
-        "zod output must not contain doubled braces:\n{zod}"
-    );
 }
 
 #[test]
