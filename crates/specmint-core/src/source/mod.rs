@@ -7,7 +7,7 @@ use std::time::Duration;
 use sha2::{Digest, Sha256};
 use tracing::{debug, info};
 
-use crate::config::{CacheConfig, SourceConfig};
+use crate::config::{CacheConfig, is_http_url};
 use crate::error::{Error, Result};
 
 pub use cache::{CacheMeta, SchemaCache};
@@ -47,11 +47,11 @@ impl SourceLoader {
         })
     }
 
-    pub fn load(&self, source: &SourceConfig, force: bool) -> Result<LoadedSchema> {
-        if source.is_url() {
-            self.load_url(source.input.trim(), force)
+    pub fn load(&self, input: &str, force: bool) -> Result<LoadedSchema> {
+        if is_http_url(input) {
+            self.load_url(input.trim(), force)
         } else {
-            self.load_path(Path::new(source.input.trim()))
+            self.load_path(Path::new(input.trim()))
         }
     }
 

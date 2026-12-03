@@ -7,7 +7,7 @@ fn writes_a_handler_per_operation() {
     let handlers = one_file(
         &MswPlugin,
         &spec(TINY),
-        &config(json!({ "plugins": { "msw": { "parser": "faker", "base_url": "*" } } })),
+        &config(json!({ "plugins": { "msw": { "parser": "faker", "baseURL": "*" } } })),
     );
 
     assert!(handlers.contains("export function listPetsHandler("));
@@ -41,7 +41,7 @@ fn the_handlers_barrel_is_opt_in() {
     let handlers = one_file(
         &MswPlugin,
         &spec(TINY),
-        &config(json!({ "plugins": { "msw": { "parser": "data", "handlers_barrel": true } } })),
+        &config(json!({ "plugins": { "msw": { "parser": "data", "handlers": true } } })),
     );
     assert!(
         handlers.contains("export const handlers = ["),

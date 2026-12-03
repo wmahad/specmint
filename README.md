@@ -29,24 +29,23 @@ API rate limit, set `GITHUB_TOKEN` (also read: `GH_TOKEN`, `GH_PACKAGES_TOKEN`,
 
 ## Config
 
-Looks for, in order: `specmint.config.mts` → `.ts` → `.js` / `.mjs` → `specmint.toml`.
+Looks for, in order: `specmint.config.mts` → `.ts` → `.js` / `.mjs` → `specmint.config.json`.
 
 ```ts
 import { defineConfig } from "specmint/config";
 
 export default defineConfig({
-  source: { input: "https://example.com/openapi.json" }, // or a local file path
-  output: { path: "./.generated", clean: true },
+  input: "https://example.com/openapi.json", // or a local file path
+  output: { path: "./src/gen" },
   plugins: {
-    types: { enabled: true },
-    factories: { enabled: true },
-    msw: { enabled: true },
+    ts: true,
+    faker: { seed: 2 },
+    msw: { parser: "faker" },
   },
 });
 ```
 
-Full field reference: [`specmint.example.toml`](specmint.example.toml) /
-[`specmint.config.example.mts`](specmint.config.example.mts).
+A plugin is off when it's missing or `false`, on with its defaults when `true`, and on with options when an object. Option names follow kubb v5 in camelCase (`syntaxType`, `baseURL`, `enum: { type }`); `output.clean` defaults to `false`. Full field reference: [`specmint.config.example.mts`](specmint.config.example.mts).
 
 URL inputs use ETag caching under `.cache/openapi/`. Auth via
 `SPECMINT_BASIC_AUTH='user:password'`. Generation is skipped when the parsed spec
@@ -64,21 +63,21 @@ pnpm specmint    # or: yarn specmint / npx specmint / pnpm exec specmint
 Or add a script in the consuming app (`"generate-api": "specmint"`) and run
 `pnpm generate-api` / `yarn generate-api`.
 
-**Cargo binary** — full flags:
+**Cargo binary** — for development and benchmarks. It reads `specmint.config.json`, which has the same shape as a TS config's default export:
 
 ```bash
 export SPECMINT_BASIC_AUTH='user:password'
-cargo run -p specmint-cli -- generate --config specmint.toml --force --timings
-cargo run -p specmint-cli -- generate --config specmint.toml --mode types
-cargo run -p specmint-cli -- generate --config specmint.toml --plugins types,factories,msw
+cargo run -p specmint-cli -- generate --config specmint.config.json --force --timings
+cargo run -p specmint-cli -- generate --config specmint.config.json --mode types
+cargo run -p specmint-cli -- generate --config specmint.config.json --plugins ts,faker,msw
 ```
 
-`--mode types` skips the plugins that write test data (factories and msw), even
+`--mode types` skips the plugins that write test data (faker and msw), even
 when they are on in the config. `--plugins` runs exactly the named plugins and
-ignores the config's `enabled` switches; an unknown name is an error.
+ignores the config's on/off switches; an unknown name is an error.
 
 specmint never switches a plugin on by itself. If a plugin needs one that is off
-(factories and msw need types; msw with `parser = "faker"` also needs factories),
+(faker and msw need ts; msw with `parser: "faker"` also needs faker),
 the run stops and says how to fix the config.
 
 ## Repository layout
@@ -89,7 +88,7 @@ A pnpm workspace with Turborepo on top, and a Cargo workspace for the Rust code.
 crates/
 ├── specmint-core/          # pipeline: config → source → adapter → naming → plugins → write
 ├── specmint-plugin-ts/     # types plugin
-├── specmint-plugin-faker/  # factories plugin
+├── specmint-plugin-faker/  # faker plugin (factories)
 ├── specmint-plugin-msw/    # msw plugin
 ├── specmint-plugin-zod/    # zod plugin
 ├── specmint-plugins/       # the built-in plugins in one list
@@ -102,7 +101,7 @@ examples/            # example projects (coming in #7)
 benchmarks/          # specmint vs kubb (coming in #9)
 ```
 
-Each Rust crate has a small private `package.json` whose scripts call cargo, so Turborepo can run and cache them. Each plugin is its own crate with its own `[plugins.<name>]` config section; core never depends on one. `specmint-plugins` lists them for the CLI and the addon, so they are all compiled into one addon and switched on in config (ADR 0001). A plugin runs after the plugins it depends on: factories need types, and msw needs types and factories.
+Each Rust crate has a small private `package.json` whose scripts call cargo, so Turborepo can run and cache them. Each plugin is its own crate with its own `plugins.<name>` config section; core never depends on one. `specmint-plugins` lists them for the CLI and the addon, so they are all compiled into one addon and switched on in config (ADR 0001). A plugin runs after the plugins it depends on: faker needs ts, and msw needs ts and faker.
 
 ## Develop
 

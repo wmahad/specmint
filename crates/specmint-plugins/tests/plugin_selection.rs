@@ -17,9 +17,10 @@ fn select(
 
 fn all_on() -> Config {
     config(json!({ "plugins": {
-        "factories": { "enabled": true },
-        "msw": { "enabled": true },
-        "zod": { "enabled": true }
+        "ts": true,
+        "faker": true,
+        "msw": true,
+        "zod": true
     } }))
 }
 
@@ -28,41 +29,51 @@ fn error(cfg: serde_json::Value) -> String {
 }
 
 #[test]
-fn only_the_types_plugin_is_on_by_default() {
-    assert_eq!(select(&config(json!({})), None, None).unwrap(), ["types"]);
+fn no_plugin_is_on_unless_the_config_names_it() {
+    assert!(select(&config(json!({})), None, None).unwrap().is_empty());
+}
+
+#[test]
+fn true_or_options_switch_a_plugin_on_and_false_switches_it_off() {
+    let cfg = config(json!({ "plugins": {
+        "ts": true,
+        "faker": false,
+        "zod": { "inferred": false }
+    } }));
+    assert_eq!(select(&cfg, None, None).unwrap(), ["ts", "zod"]);
 }
 
 #[test]
 fn builtin_plugins_run_in_dependency_order() {
     assert_eq!(
         select(&all_on(), None, None).unwrap(),
-        ["types", "factories", "msw", "zod"]
+        ["ts", "faker", "msw", "zod"]
     );
 }
 
 #[test]
-fn types_mode_skips_factories_and_handlers_but_keeps_zod() {
+fn types_mode_skips_faker_and_msw_but_keeps_zod() {
     assert_eq!(
         select(&all_on(), Some(GenerateMode::Types), None).unwrap(),
-        ["types", "zod"]
+        ["ts", "zod"]
     );
 }
 
 #[test]
 fn the_plugin_filter_picks_builtin_plugins_by_name() {
     assert_eq!(
-        select(&config(json!({})), None, Some(&["zod", "types"])).unwrap(),
-        ["types", "zod"]
+        select(&config(json!({})), None, Some(&["zod", "ts"])).unwrap(),
+        ["ts", "zod"]
     );
 }
 
 #[test]
 fn each_plugin_reports_the_file_it_writes() {
     let cfg = config(json!({ "plugins": {
-        "types": { "file": "api-types.ts" },
-        "factories": { "enabled": true },
-        "msw": { "enabled": true },
-        "zod": { "enabled": true }
+        "ts": { "output": { "path": "api-types.ts" } },
+        "faker": true,
+        "msw": true,
+        "zod": true
     } }));
     let registry = PluginRegistry::new(builtin()).unwrap();
     let files = registry
@@ -78,7 +89,7 @@ fn each_plugin_reports_the_file_it_writes() {
 
 #[test]
 fn a_config_section_for_an_unknown_builtin_plugin_is_an_error() {
-    let err = error(json!({ "plugins": { "mws": { "enabled": true } } }));
+    let err = error(json!({ "plugins": { "mws": true } }));
     assert!(err.contains("unknown plugin `mws`"), "{err}");
     assert!(err.contains("msw"), "{err}");
 }
@@ -91,47 +102,47 @@ fn an_unknown_option_in_a_plugin_section_names_the_plugin() {
 }
 
 #[test]
-fn msw_with_the_faker_parser_and_factories_off_names_both_fixes() {
+fn msw_with_the_faker_parser_and_faker_off_names_both_fixes() {
     assert_eq!(
-        error(json!({ "plugins": { "msw": { "enabled": true } } })),
-        "plugin[msw]: needs the `factories` plugin, which is off. \
-         Switch on `factories`, or set plugins.msw.parser to \"data\"."
+        error(json!({ "plugins": { "ts": true, "msw": true } })),
+        "plugin[msw]: needs the `faker` plugin, which is off. \
+         Switch on `faker`, or set plugins.msw.parser to \"data\"."
     );
 }
 
 #[test]
-fn msw_with_the_data_parser_runs_without_factories() {
-    let cfg = config(json!({ "plugins": { "msw": { "enabled": true, "parser": "data" } } }));
-    assert_eq!(select(&cfg, None, None).unwrap(), ["types", "msw"]);
+fn msw_with_the_data_parser_runs_without_faker() {
+    let cfg = config(json!({ "plugins": { "ts": true, "msw": { "parser": "data" } } }));
+    assert_eq!(select(&cfg, None, None).unwrap(), ["ts", "msw"]);
 }
 
 #[test]
-fn factories_with_types_off_is_an_error() {
-    assert_eq!(
-        error(json!({ "plugins": {
-            "types": { "enabled": false },
-            "factories": { "enabled": true }
-        } })),
-        "plugin[factories]: needs the `types` plugin, which is off. Switch on `types`."
-    );
-}
-
-#[test]
-fn msw_with_types_off_is_an_error_even_with_the_data_parser() {
+fn faker_with_ts_off_is_an_error() {
     assert_eq!(
         error(json!({ "plugins": {
-            "types": { "enabled": false },
-            "msw": { "enabled": true, "parser": "data" }
+            "ts": false,
+            "faker": true
         } })),
-        "plugin[msw]: needs the `types` plugin, which is off. Switch on `types`."
+        "plugin[faker]: needs the `ts` plugin, which is off. Switch on `ts`."
     );
 }
 
 #[test]
-fn zod_runs_with_types_off() {
+fn msw_with_ts_off_is_an_error_even_with_the_data_parser() {
+    assert_eq!(
+        error(json!({ "plugins": {
+            "ts": false,
+            "msw": { "parser": "data" }
+        } })),
+        "plugin[msw]: needs the `ts` plugin, which is off. Switch on `ts`."
+    );
+}
+
+#[test]
+fn zod_runs_with_ts_off() {
     let cfg = config(json!({ "plugins": {
-        "types": { "enabled": false },
-        "zod": { "enabled": true }
+        "ts": false,
+        "zod": true
     } }));
     assert_eq!(select(&cfg, None, None).unwrap(), ["zod"]);
 }
@@ -139,19 +150,19 @@ fn zod_runs_with_types_off() {
 #[test]
 fn the_plugin_filter_cannot_leave_out_a_dependency() {
     assert_eq!(
-        select(&all_on(), None, Some(&["types", "msw"]))
+        select(&all_on(), None, Some(&["ts", "msw"]))
             .unwrap_err()
             .to_string(),
-        "plugin[msw]: needs the `factories` plugin, which is not in --plugins. \
-         Add `factories` to --plugins, or set plugins.msw.parser to \"data\"."
+        "plugin[msw]: needs the `faker` plugin, which is not in --plugins. \
+         Add `faker` to --plugins, or set plugins.msw.parser to \"data\"."
     );
 }
 
 #[test]
 fn an_unknown_msw_parser_lists_the_valid_ones() {
     let err = error(json!({ "plugins": {
-        "factories": { "enabled": true },
-        "msw": { "enabled": true, "parser": "fakr" }
+        "faker": true,
+        "msw": { "parser": "fakr" }
     } }));
     assert!(err.contains("plugins.msw.parser"), "{err}");
     assert!(err.contains("`fakr`"), "{err}");
@@ -180,10 +191,14 @@ fn naming_keys_that_moved_into_plugins_are_rejected_in_core_config() {
         ),
         (
             json!({ "naming": { "overrides": [{
-                "match": { "kind": "schema_name", "pattern": "." },
-                "enum_style": "literal"
+                "match": { "kind": "schemaName", "pattern": "." },
+                "enum": { "type": "literal" }
             }] } }),
-            "enum_style",
+            "enum",
+        ),
+        (
+            json!({ "naming": { "schema_case": "PascalCase" } }),
+            "schema_case",
         ),
         (
             json!({ "adapter": { "discriminator": "propagate" } }),
@@ -191,7 +206,7 @@ fn naming_keys_that_moved_into_plugins_are_rejected_in_core_config() {
         ),
         (json!({ "adapter": { "enum_suffix": " " } }), "enum_suffix"),
     ] {
-        let mut raw = json!({ "source": { "input": "spec.yaml" }, "output": { "path": "out" } });
+        let mut raw = json!({ "input": "spec.yaml", "output": { "path": "out" } });
         raw.as_object_mut()
             .unwrap()
             .extend(section.as_object().unwrap().clone());
@@ -203,4 +218,14 @@ fn naming_keys_that_moved_into_plugins_are_rejected_in_core_config() {
             "{section}: {err}"
         );
     }
+}
+
+#[test]
+fn the_old_source_section_is_rejected() {
+    let err = Config::from_json_str(
+        &json!({ "source": { "input": "spec.yaml" }, "output": { "path": "out" } }).to_string(),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("unknown field `source`"), "{err}");
 }

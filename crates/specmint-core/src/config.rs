@@ -24,8 +24,11 @@ pub enum GenerateMode {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct Config {
-    pub source: SourceConfig,
+    pub input: String,
+    #[serde(default)]
+    pub cache: CacheConfig,
     pub output: OutputConfig,
     #[serde(default)]
     pub adapter: AdapterConfig,
@@ -35,67 +38,13 @@ pub struct Config {
     pub plugins: PluginsConfig,
 }
 
-#[derive(Debug, Clone)]
-pub struct SourceConfig {
-    pub input: String,
-    pub cache: CacheConfig,
-}
-
-impl SourceConfig {
-    pub fn is_url(&self) -> bool {
-        is_http_url(&self.input)
-    }
-}
-
-fn is_http_url(value: &str) -> bool {
+pub fn is_http_url(value: &str) -> bool {
     let trimmed = value.trim();
     trimmed.starts_with("http://") || trimmed.starts_with("https://")
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SourceConfigSerde {
-    input: Option<String>,
-    path: Option<PathBuf>,
-    url: Option<String>,
-    #[serde(default)]
-    cache: CacheConfig,
-}
-
-impl<'de> Deserialize<'de> for SourceConfig {
-    fn deserialize<D: serde::Deserializer<'de>>(
-        deserializer: D,
-    ) -> std::result::Result<Self, D::Error> {
-        use serde::de::Error as _;
-        let raw = SourceConfigSerde::deserialize(deserializer)?;
-        let set = [raw.input.is_some(), raw.path.is_some(), raw.url.is_some()]
-            .into_iter()
-            .filter(|x| *x)
-            .count();
-        if set == 0 {
-            return Err(D::Error::custom(
-                "source.input is required (file path or http(s) URL); legacy source.path / source.url also work",
-            ));
-        }
-        if set > 1 {
-            return Err(D::Error::custom(
-                "set only one of source.input, source.path, or source.url",
-            ));
-        }
-        let input = raw
-            .input
-            .or(raw.url)
-            .or_else(|| raw.path.map(|p| p.to_string_lossy().into_owned()))
-            .expect("checked above");
-        Ok(Self {
-            input,
-            cache: raw.cache,
-        })
-    }
-}
-
 #[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CacheConfig {
     #[serde(default = "default_cache_dir")]
     pub dir: PathBuf,
@@ -124,10 +73,10 @@ impl Default for CacheConfig {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct OutputConfig {
     pub path: PathBuf,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub clean: bool,
     #[serde(default = "default_banner")]
     pub banner: String,
@@ -138,7 +87,7 @@ fn default_banner() -> String {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct AdapterConfig {
     #[serde(default = "default_true")]
     pub validate: bool,
@@ -151,7 +100,7 @@ impl Default for AdapterConfig {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct NamingConfig {
     #[serde(default = "IdentNamingRule::schema_default")]
     pub schema: IdentNamingRule,
@@ -161,11 +110,6 @@ pub struct NamingConfig {
     pub operation: IdentNamingRule,
     #[serde(default)]
     pub overrides: Vec<NamingOverride>,
-
-    #[serde(default)]
-    schema_case: Option<CaseStyle>,
-    #[serde(default)]
-    operation_case: Option<CaseStyle>,
 }
 
 fn default_pascal() -> CaseStyle {
@@ -179,26 +123,12 @@ impl Default for NamingConfig {
             enum_member: EnumMemberNamingRule::default(),
             operation: IdentNamingRule::operation_default(),
             overrides: Vec::new(),
-            schema_case: None,
-            operation_case: None,
         }
-    }
-}
-
-impl NamingConfig {
-    pub fn fold_legacy_keys(mut self) -> Self {
-        if let Some(c) = self.schema_case.take() {
-            self.schema.case = c;
-        }
-        if let Some(c) = self.operation_case.take() {
-            self.operation.case = c;
-        }
-        self
     }
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct IdentNamingRule {
     #[serde(default = "default_pascal")]
     pub case: CaseStyle,
@@ -248,7 +178,7 @@ impl IdentNamingRule {
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct AffixNamingRule {
     #[serde(default)]
     pub case: CaseStyle,
@@ -279,7 +209,7 @@ impl AffixNamingRule {
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, Default)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "camelCase")]
 pub enum EnumMemberStrategy {
     #[default]
     KubbCompat,
@@ -288,7 +218,7 @@ pub enum EnumMemberStrategy {
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct EnumMemberNamingRule {
     #[serde(default)]
     pub strategy: EnumMemberStrategy,
@@ -338,7 +268,7 @@ pub enum CaseStyle {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct NamingOverride {
     #[serde(rename = "match")]
     pub target: OverrideMatch,
@@ -353,7 +283,7 @@ pub struct NamingOverride {
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct IdentNamingPatch {
     pub case: Option<CaseStyle>,
     pub prefix: Option<String>,
@@ -362,7 +292,7 @@ pub struct IdentNamingPatch {
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct AffixNamingPatch {
     pub case: Option<CaseStyle>,
     pub prefix: Option<String>,
@@ -370,7 +300,7 @@ pub struct AffixNamingPatch {
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct EnumMemberNamingPatch {
     pub strategy: Option<EnumMemberStrategy>,
     pub case: Option<CaseStyle>,
@@ -380,14 +310,14 @@ pub struct EnumMemberNamingPatch {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct OverrideMatch {
     pub kind: OverrideKind,
     pub pattern: String,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "camelCase")]
 pub enum OverrideKind {
     SchemaName,
     OperationId,
@@ -396,9 +326,21 @@ pub enum OverrideKind {
 impl OverrideKind {
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::SchemaName => "schema_name",
-            Self::OperationId => "operation_id",
+            Self::SchemaName => "schemaName",
+            Self::OperationId => "operationId",
         }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginOutput {
+    pub path: String,
+}
+
+impl PluginOutput {
+    pub fn file(path: &str) -> Self {
+        Self { path: path.into() }
     }
 }
 
@@ -415,11 +357,19 @@ impl PluginsConfig {
         Ok(self.section(name)?.unwrap_or_default())
     }
 
+    pub fn is_on(&self, name: &str) -> bool {
+        self.0
+            .get(name)
+            .is_some_and(|raw| raw != &serde_json::Value::Bool(false))
+    }
+
     pub fn section<T: DeserializeOwned>(&self, name: &str) -> Result<Option<T>> {
-        let Some(raw) = self.0.get(name) else {
-            return Ok(None);
+        let raw = match self.0.get(name) {
+            None | Some(serde_json::Value::Bool(false)) => return Ok(None),
+            Some(serde_json::Value::Bool(true)) => serde_json::json!({}),
+            Some(raw) => raw.clone(),
         };
-        serde_path_to_error::deserialize(raw.clone())
+        serde_path_to_error::deserialize(raw)
             .map(Some)
             .map_err(|e| {
                 let path = e.path().to_string();
@@ -437,7 +387,7 @@ impl Config {
     pub fn load(path: &Path) -> Result<Self> {
         let raw = std::fs::read_to_string(path)
             .map_err(|e| Error::config(format!("failed to read {}: {e}", path.display())))?;
-        let cfg: Self = toml::from_str(&raw)?;
+        let cfg: Self = serde_json::from_str(&raw)?;
         cfg.finish()
     }
 
@@ -457,32 +407,33 @@ impl Config {
         }
         let raw: PluginsOnly = serde_json::from_value(raw)?;
         let cfg = Self {
-            source: SourceConfig {
-                input: String::new(),
-                cache: CacheConfig::default(),
-            },
+            input: String::new(),
+            cache: CacheConfig::default(),
             output: OutputConfig {
                 path: PathBuf::new(),
                 clean: false,
                 banner: String::new(),
             },
             adapter: AdapterConfig::default(),
-            naming: raw.naming.fold_legacy_keys(),
+            naming: raw.naming,
             plugins: raw.plugins,
         };
         cfg.validate_naming()?;
         Ok(cfg)
     }
 
-    fn finish(mut self) -> Result<Self> {
-        self.naming = self.naming.fold_legacy_keys();
+    fn finish(self) -> Result<Self> {
         self.validate()?;
         Ok(self)
     }
 
+    pub fn input_is_url(&self) -> bool {
+        is_http_url(&self.input)
+    }
+
     fn validate(&self) -> Result<()> {
-        if self.source.input.trim().is_empty() {
-            return Err(Error::config("source.input must not be empty".to_string()));
+        if self.input.trim().is_empty() {
+            return Err(Error::config("input must not be empty".to_string()));
         }
         self.validate_naming()
     }

@@ -8,7 +8,9 @@ use serde::Deserialize;
 
 use crate::faker_expr::{FakerCtx, enum_literal_list, faker_expr};
 use specmint::adapter::{SchemaMap, SchemaNode};
-use specmint::config::{AffixNamingPatch, AffixNamingRule, CaseStyle, Config, OverrideKind};
+use specmint::config::{
+    AffixNamingPatch, AffixNamingRule, CaseStyle, Config, OverrideKind, PluginOutput,
+};
 use specmint::cycles::Cycles;
 use specmint::error::Result;
 use specmint::naming::{AffixNames, AffixOverride, Naming};
@@ -18,12 +20,10 @@ use specmint_plugin_ts::{EnumStyle, OperationTypeNames, TypeStyles, TypesOptions
 pub struct FactoriesPlugin;
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct FactoriesOptions {
-    #[serde(default)]
-    pub enabled: bool,
-    #[serde(default = "default_file")]
-    pub file: String,
+    #[serde(default = "default_output")]
+    pub output: PluginOutput,
     #[serde(default = "default_seed")]
     pub seed: u64,
     #[serde(default)]
@@ -50,8 +50,8 @@ fn default_naming() -> AffixNamingRule {
     }
 }
 
-fn default_file() -> String {
-    "factories.ts".into()
+fn default_output() -> PluginOutput {
+    PluginOutput::file("factories.ts")
 }
 
 fn default_seed() -> u64 {
@@ -61,8 +61,7 @@ fn default_seed() -> u64 {
 impl Default for FactoriesOptions {
     fn default() -> Self {
         Self {
-            enabled: false,
-            file: default_file(),
+            output: default_output(),
             seed: default_seed(),
             naming: AffixNamingPatch::default(),
             overrides: Vec::new(),
@@ -76,7 +75,7 @@ impl FactoriesOptions {
     }
 
     pub fn import_path(&self) -> String {
-        specmint::write::relative_import(&self.file)
+        specmint::write::relative_import(&self.output.path)
     }
 
     pub fn names(&self) -> Result<FactoryNames> {
@@ -84,22 +83,23 @@ impl FactoriesOptions {
             default_naming().apply_patch(&self.naming),
             OverrideKind::SchemaName,
             self.overrides.clone(),
-            "plugins.factories.overrides",
+            "plugins.faker.overrides",
         )?))
     }
 }
 
 impl Plugin for FactoriesPlugin {
     fn name(&self) -> &'static str {
-        "factories"
+        "faker"
     }
 
     fn dependencies(&self) -> &'static [&'static str] {
-        &["types"]
+        &["ts"]
     }
 
     fn enabled(&self, config: &Config) -> Result<bool> {
-        Ok(FactoriesOptions::from_config(config)?.enabled)
+        FactoriesOptions::from_config(config)?;
+        Ok(config.plugins.is_on(self.name()))
     }
 
     fn writes_test_data(&self) -> bool {
@@ -108,7 +108,7 @@ impl Plugin for FactoriesPlugin {
 
     fn output_files(&self, config: &Config) -> Result<Vec<PathBuf>> {
         Ok(vec![PathBuf::from(
-            FactoriesOptions::from_config(config)?.file,
+            FactoriesOptions::from_config(config)?.output.path,
         )])
     }
 
@@ -116,7 +116,7 @@ impl Plugin for FactoriesPlugin {
         let options = FactoriesOptions::from_config(ctx.config)?;
         let body = render_factories(ctx, &options)?;
         Ok(vec![OutputFile {
-            relative_path: PathBuf::from(options.file),
+            relative_path: PathBuf::from(options.output.path),
             contents: body,
         }])
     }

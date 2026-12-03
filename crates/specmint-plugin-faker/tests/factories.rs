@@ -16,7 +16,7 @@ fn writes_a_seeded_factory_per_schema() {
     let factories = one_file(
         &FactoriesPlugin,
         &spec(TINY),
-        &config(json!({ "plugins": { "factories": { "seed": 2 } } })),
+        &config(json!({ "plugins": { "faker": { "seed": 2 } } })),
     );
 
     assert!(factories.contains("export function createPet("));
@@ -68,8 +68,8 @@ fn cycles_and_all_of_merges_from_the_parity_fixture() {
         &FactoriesPlugin,
         &spec(PARITY),
         &config(json!({ "plugins": {
-            "types": { "enum_style": "enum", "strip_readonly": true, "compact": true },
-            "factories": { "seed": 2 }
+            "ts": { "enum": { "type": "enum" }, "stripReadonly": true, "compact": true },
+            "faker": { "seed": 2 }
         } })),
     );
     assert!(factories.contains("export function createNode("));
@@ -92,11 +92,11 @@ fn enum_factories_match_the_enum_style_the_types_plugin_writes() {
         one_file(
             &FactoriesPlugin,
             &spec(TINY),
-            &config(json!({ "plugins": { "types": types } })),
+            &config(json!({ "plugins": { "ts": types } })),
         )
     };
 
-    let enums = factories_for(json!({ "enum_style": "enum" }));
+    let enums = factories_for(json!({ "enum": { "type": "enum" } }));
     assert!(
         enums.contains(
             "faker.helpers.arrayElement<AccountTypeEnum>(['free', 'paid'] as AccountTypeEnum[])"
@@ -104,8 +104,8 @@ fn enum_factories_match_the_enum_style_the_types_plugin_writes() {
         "a TypeScript enum needs its string literals cast to the enum type:\n{enums}"
     );
 
-    for style in ["literal", "as_const"] {
-        let literals = factories_for(json!({ "enum_style": style }));
+    for style in ["literal", "asConst"] {
+        let literals = factories_for(json!({ "enum": { "type": style } }));
         assert!(
             literals.contains("faker.helpers.arrayElement<AccountTypeEnum>(['free', 'paid']);"),
             "{style}: {literals}"
@@ -113,10 +113,10 @@ fn enum_factories_match_the_enum_style_the_types_plugin_writes() {
     }
 
     let mixed = factories_for(json!({
-        "enum_style": "enum",
+        "enum": { "type": "enum" },
         "overrides": [{
-            "match": { "kind": "schema_name", "pattern": "^AccountTypeEnum$" },
-            "enum_style": "literal"
+            "match": { "kind": "schemaName", "pattern": "^AccountTypeEnum$" },
+            "enum": { "type": "literal" }
         }]
     }));
     assert!(
@@ -241,9 +241,9 @@ paths:
 
 #[test]
 fn an_override_with_the_wrong_kind_is_an_error() {
-    let cfg = config(json!({ "plugins": { "factories": {
+    let cfg = config(json!({ "plugins": { "faker": {
         "overrides": [{
-            "match": { "kind": "operation_id", "pattern": "^listPets$" },
+            "match": { "kind": "operationId", "pattern": "^listPets$" },
             "naming": { "prefix": "make" }
         }]
     } } }));
@@ -252,7 +252,7 @@ fn an_override_with_the_wrong_kind_is_an_error() {
         .unwrap()
         .to_string();
     assert!(
-        err.contains("plugins.factories.overrides: `kind = \"operation_id\"` never applies here"),
+        err.contains("plugins.faker.overrides: `kind: \"operationId\"` never applies here"),
         "{err}"
     );
 }

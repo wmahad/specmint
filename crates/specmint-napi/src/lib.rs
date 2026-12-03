@@ -46,8 +46,7 @@ pub fn generate(config_json: String) -> napi::Result<GenerateReportJs> {
     .map_err(to_napi_err)
 }
 
-/// Runs generation straight from a native `specmint.toml` path — mirrors the CLI's
-/// default behavior with zero JSON/JS involvement.
+/// Runs generation from a `specmint.config.json` file, the config the Rust CLI reads.
 #[napi]
 pub fn generate_from_path(config_path: String) -> napi::Result<GenerateReportJs> {
     run_generate(GenerateOptions {

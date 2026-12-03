@@ -59,10 +59,10 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
 
     let mut timings = StageTimings::default();
 
-    let source_is_url = config.source.is_url();
+    let source_is_url = config.input_is_url();
     let t0 = Instant::now();
-    let loader = SourceLoader::new(&config.source.cache)?;
-    let schema = loader.load(&config.source, opts.force)?;
+    let loader = SourceLoader::new(&config.cache)?;
+    let schema = loader.load(&config.input, opts.force)?;
     timings.fetch = t0.elapsed();
     info!(
         from_cache = schema.from_cache,
@@ -94,7 +94,7 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
         "parsed spec built"
     );
 
-    let fingerprint = GenerateFingerprint::in_cache_dir(&config.source.cache.dir);
+    let fingerprint = GenerateFingerprint::in_cache_dir(&config.cache.dir);
     let expected_files = selection.output_files(&config)?;
     if !opts.force
         && fingerprint.read_spec_hash()?.as_deref() == Some(spec_hash.as_str())

@@ -292,7 +292,8 @@ fn generate_runs_a_plugin_core_has_never_heard_of() {
     let fixture =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny.openapi.yaml");
     let config_json = serde_json::json!({
-        "source": { "input": fixture, "cache": { "dir": dir.path().join("cache") } },
+        "input": fixture,
+        "cache": { "dir": dir.path().join("cache") },
         "output": { "path": out },
         "plugins": { "base": {}, "dependent": { "file": "nested/dependent.ts" } },
     });
@@ -330,7 +331,7 @@ fn generate_runs_a_plugin_core_has_never_heard_of() {
 fn generate_fails_when_no_plugin_is_on() {
     let dir = tempdir().unwrap();
     let config_json = serde_json::json!({
-        "source": { "input": dir.path().join("missing.yaml") },
+        "input": dir.path().join("missing.yaml"),
         "output": { "path": dir.path().join("out") },
     });
 
@@ -357,7 +358,8 @@ fn core_writes_the_banner_and_header_above_each_plugins_content() {
     let fixture =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny.openapi.yaml");
     let config_json = serde_json::json!({
-        "source": { "input": fixture, "cache": { "dir": dir.path().join("cache") } },
+        "input": fixture,
+        "cache": { "dir": dir.path().join("cache") },
         "output": { "path": out, "banner": "// my banner\n// line two\n\n" },
         "plugins": { "alpha": {}, "beta": {} },
     });

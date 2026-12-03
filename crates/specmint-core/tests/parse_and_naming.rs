@@ -30,19 +30,14 @@ fn enum_member_naming_matches_clean_script() {
 
 #[test]
 fn naming_config_applies_schema_prefix_and_rename_override() {
-    let raw = r#"
-[schema]
-prefix = "I"
-suffix = "Dto"
-preserve_valid_identifier = false
-
-[[overrides]]
-match = { kind = "schema_name", pattern = "^Legacy" }
-rename = "ModernName"
-"#;
-    let cfg = toml::from_str::<NamingConfig>(raw)
-        .unwrap()
-        .fold_legacy_keys();
+    let cfg: NamingConfig = serde_json::from_value(serde_json::json!({
+        "schema": { "prefix": "I", "suffix": "Dto", "preserveValidIdentifier": false },
+        "overrides": [{
+            "match": { "kind": "schemaName", "pattern": "^Legacy" },
+            "rename": "ModernName"
+        }]
+    }))
+    .unwrap();
     let naming = Naming::new(cfg).unwrap();
     assert_eq!(naming.schema_type_name("pet_status"), "IPetStatusDto");
     assert_eq!(naming.schema_type_name("LegacyFoo"), "ModernName");

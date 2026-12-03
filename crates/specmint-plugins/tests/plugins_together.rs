@@ -8,12 +8,12 @@ fn factories_and_handlers_only_import_names_their_dependencies_export() {
         for parser in ["faker", "data"] {
             let cfg = config(json!({
                 "naming": { "overrides": [{
-                    "match": { "kind": "operation_id", "pattern": "." },
+                    "match": { "kind": "operationId", "pattern": "." },
                     "operation": { "prefix": "Api", "suffix": "Op" }
                 }] },
                 "plugins": {
-                    "types": { "file": "api-types.ts" },
-                    "factories": { "file": "fake-data.ts" },
+                    "ts": { "output": { "path": "api-types.ts" } },
+                    "faker": { "output": { "path": "fake-data.ts" } },
                     "msw": { "parser": parser }
                 }
             }));
@@ -74,18 +74,18 @@ paths:
 #[test]
 fn plugin_naming_options_rename_what_each_plugin_writes_and_importers_follow() {
     let cfg = config(json!({ "plugins": {
-        "factories": {
+        "faker": {
             "naming": { "prefix": "make", "suffix": "Fake" },
             "overrides": [{
-                "match": { "kind": "schema_name", "pattern": "^Pet$" },
+                "match": { "kind": "schemaName", "pattern": "^Pet$" },
                 "naming": { "prefix": "build" }
             }]
         },
         "msw": {
-            "handlers_barrel": true,
+            "handlers": true,
             "naming": { "case": "PascalCase", "suffix": "Msw" },
             "overrides": [{
-                "match": { "kind": "operation_id", "pattern": "^getPet$" },
+                "match": { "kind": "operationId", "pattern": "^getPet$" },
                 "naming": { "prefix": "msw", "suffix": "" }
             }]
         },

@@ -5,42 +5,24 @@ use tempfile::tempdir;
 use specmint::generate::{ConfigSource, GenerateOptions, generate};
 
 #[test]
-fn generates_every_plugins_file_with_the_banner_and_skips_an_unchanged_spec() {
+fn generates_every_plugins_file_from_a_json_config_and_skips_an_unchanged_spec() {
     let dir = tempdir().unwrap();
     let out = dir.path().join("generated");
     let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../specmint-core/tests/fixtures/tiny.openapi.yaml");
-    let toml = format!(
-        r#"
-[source]
-input = "{fixture}"
-
-[source.cache]
-dir = "{cache}"
-
-[output]
-path = "{out}"
-banner = "// custom banner"
-
-[plugins.types]
-file = "api-types.ts"
-
-[plugins.factories]
-enabled = true
-
-[plugins.msw]
-enabled = true
-
-[plugins.zod]
-enabled = true
-"#,
-        fixture = fixture.display(),
-        cache = dir.path().join("cache").display(),
-        out = out.display(),
-    )
-    .replace('\\', "/");
-    let config_path = dir.path().join("specmint.toml");
-    std::fs::write(&config_path, toml).unwrap();
+    let config = serde_json::json!({
+        "input": fixture,
+        "cache": { "dir": dir.path().join("cache") },
+        "output": { "path": out, "banner": "// custom banner" },
+        "plugins": {
+            "ts": { "output": { "path": "api-types.ts" } },
+            "faker": { "seed": 2 },
+            "msw": { "parser": "faker" },
+            "zod": true
+        }
+    });
+    let config_path = dir.path().join("specmint.config.json");
+    std::fs::write(&config_path, config.to_string()).unwrap();
     let run = |force| {
         generate(GenerateOptions {
             config: ConfigSource::Path(config_path.clone()),
@@ -54,7 +36,14 @@ enabled = true
     };
     let files = ["api-types.ts", "factories.ts", "handlers.ts", "zod.ts"];
 
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::write(out.join("kept.txt"), "not specmint's").unwrap();
+
     let first = run(true);
+    assert!(
+        out.join("kept.txt").exists(),
+        "output.clean defaults to false, so files specmint didn't write stay"
+    );
     assert!(!first.skipped);
     assert_eq!(first.written, files.map(|f| out.join(f)));
     for file in files {

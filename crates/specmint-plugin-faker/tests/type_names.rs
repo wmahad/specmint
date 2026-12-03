@@ -106,13 +106,12 @@ fn a_get_with_a_body_has_a_query_request_and_no_success_alias_without_a_2xx() {
 
 #[test]
 fn an_operation_rename_changes_every_name() {
-    let naming: NamingConfig = toml::from_str(
-        r#"
-[[overrides]]
-match = { kind = "operation_id", pattern = "^getPet$" }
-rename = "FetchPet"
-"#,
-    )
+    let naming: NamingConfig = serde_json::from_value(serde_json::json!({
+        "overrides": [{
+            "match": { "kind": "operationId", "pattern": "^getPet$" },
+            "rename": "FetchPet"
+        }]
+    }))
     .unwrap();
     let spec = spec();
     let names = names_for(&spec, &Naming::new(naming).unwrap(), "getPet");
@@ -131,7 +130,7 @@ rename = "FetchPet"
 #[test]
 fn plugins_expose_the_import_path_of_their_file() {
     let types = TypesOptions {
-        file: "models/api.ts".into(),
+        output: specmint::config::PluginOutput::file("models/api.ts"),
         ..TypesOptions::default()
     };
     assert_eq!(types.import_path(), "./models/api");

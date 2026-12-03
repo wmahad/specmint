@@ -41,7 +41,9 @@ pub trait Plugin: Send + Sync {
             .collect())
     }
 
-    fn enabled(&self, config: &Config) -> Result<bool>;
+    fn enabled(&self, config: &Config) -> Result<bool> {
+        Ok(config.plugins.is_on(self.name()))
+    }
 
     fn writes_test_data(&self) -> bool {
         false

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use serde::Deserialize;
 use specmint::adapter::{EnumValue, ParsedSpec, PrimitiveKind, SchemaNode};
 
-use specmint::config::{AffixNamingPatch, AffixNamingRule, CaseStyle, Config};
+use specmint::config::{AffixNamingPatch, AffixNamingRule, CaseStyle, Config, PluginOutput};
 use specmint::cycles::{CycleKind, Cycles};
 use specmint::error::Result;
 use specmint::naming::{Naming, apply_affix_rule};
@@ -13,12 +13,10 @@ use specmint::plugin::{OutputFile, Plugin, PluginContext};
 pub struct ZodPlugin;
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ZodOptions {
-    #[serde(default)]
-    pub enabled: bool,
-    #[serde(default = "default_file")]
-    pub file: String,
+    #[serde(default = "default_output")]
+    pub output: PluginOutput,
     #[serde(default = "default_true")]
     pub inferred: bool,
     #[serde(default)]
@@ -33,8 +31,8 @@ fn default_naming() -> AffixNamingRule {
     }
 }
 
-fn default_file() -> String {
-    "zod.ts".into()
+fn default_output() -> PluginOutput {
+    PluginOutput::file("zod.ts")
 }
 
 fn default_true() -> bool {
@@ -44,8 +42,7 @@ fn default_true() -> bool {
 impl Default for ZodOptions {
     fn default() -> Self {
         Self {
-            enabled: false,
-            file: default_file(),
+            output: default_output(),
             inferred: true,
             naming: AffixNamingPatch::default(),
         }
@@ -68,18 +65,21 @@ impl Plugin for ZodPlugin {
     }
 
     fn enabled(&self, config: &Config) -> Result<bool> {
-        Ok(ZodOptions::from_config(config)?.enabled)
+        ZodOptions::from_config(config)?;
+        Ok(config.plugins.is_on(self.name()))
     }
 
     fn output_files(&self, config: &Config) -> Result<Vec<PathBuf>> {
-        Ok(vec![PathBuf::from(ZodOptions::from_config(config)?.file)])
+        Ok(vec![PathBuf::from(
+            ZodOptions::from_config(config)?.output.path,
+        )])
     }
 
     fn generate(&self, ctx: &PluginContext<'_>) -> Result<Vec<OutputFile>> {
         let options = ZodOptions::from_config(ctx.config)?;
         let body = render_zod(ctx.spec, ctx.naming, &options)?;
         Ok(vec![OutputFile {
-            relative_path: PathBuf::from(options.file),
+            relative_path: PathBuf::from(options.output.path),
             contents: body,
         }])
     }

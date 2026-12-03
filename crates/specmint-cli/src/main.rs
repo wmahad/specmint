@@ -26,22 +26,22 @@ enum Commands {
         #[arg(
             long,
             short = 'c',
-            default_value = "specmint.toml",
-            help = "Path to `specmint.toml`"
+            default_value = "specmint.config.json",
+            help = "Path to `specmint.config.json`"
         )]
         config: std::path::PathBuf,
 
         #[arg(
             long,
             value_enum,
-            help = "Override generation mode (types-only skips plugins that write test data, such as factories and msw, even if enabled in config)"
+            help = "Override generation mode (types-only skips plugins that write test data, such as faker and msw, even if they are on in config)"
         )]
         mode: Option<ModeArg>,
 
         #[arg(
             long,
             value_delimiter = ',',
-            help = "Comma-separated plugin names to run (overrides config `enabled` flags)"
+            help = "Comma-separated plugin names to run (overrides the config's on/off switches)"
         )]
         plugins: Option<Vec<String>>,
 
