@@ -488,6 +488,37 @@ impl Config {
         cfg.finish()
     }
 
+    /// A config for running plugins on a parsed spec in memory (see
+    /// [`crate::plugin::run_plugin`]): `naming` and `plugins` from `raw`, and no
+    /// input, cache or output folder.
+    pub fn for_plugins(raw: serde_json::Value) -> Result<Self> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct PluginsOnly {
+            #[serde(default)]
+            naming: NamingConfig,
+            #[serde(default)]
+            plugins: PluginsConfig,
+        }
+        let raw: PluginsOnly = serde_json::from_value(raw)?;
+        let cfg = Self {
+            source: SourceConfig {
+                input: String::new(),
+                cache: CacheConfig::default(),
+            },
+            output: OutputConfig {
+                path: PathBuf::new(),
+                clean: false,
+                banner: String::new(),
+            },
+            adapter: AdapterConfig::default(),
+            naming: raw.naming.normalize(),
+            plugins: raw.plugins,
+        };
+        cfg.validate_naming()?;
+        Ok(cfg)
+    }
+
     fn finish(mut self) -> Result<Self> {
         self.naming = self.naming.normalize();
         self.validate()?;
@@ -498,6 +529,10 @@ impl Config {
         if self.source.input.trim().is_empty() {
             return Err(Error::config("source.input must not be empty".to_string()));
         }
+        self.validate_naming()
+    }
+
+    fn validate_naming(&self) -> Result<()> {
         for ovr in &self.naming.overrides {
             Regex::new(&ovr.target.pattern).map_err(|e| {
                 Error::config(format!(
