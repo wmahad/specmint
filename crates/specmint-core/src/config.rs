@@ -186,7 +186,7 @@ impl Default for NamingConfig {
 }
 
 impl NamingConfig {
-    pub fn normalize(mut self) -> Self {
+    pub fn fold_legacy_keys(mut self) -> Self {
         if let Some(c) = self.schema_case.take() {
             self.schema.case = c;
         }
@@ -467,7 +467,7 @@ impl Config {
                 banner: String::new(),
             },
             adapter: AdapterConfig::default(),
-            naming: raw.naming.normalize(),
+            naming: raw.naming.fold_legacy_keys(),
             plugins: raw.plugins,
         };
         cfg.validate_naming()?;
@@ -475,7 +475,7 @@ impl Config {
     }
 
     fn finish(mut self) -> Result<Self> {
-        self.naming = self.naming.normalize();
+        self.naming = self.naming.fold_legacy_keys();
         self.validate()?;
         Ok(self)
     }

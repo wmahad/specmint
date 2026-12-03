@@ -21,8 +21,6 @@ updates:
     schedule:
       interval: weekly
     ignore:
-      # The msrv job pins this action's tag to the crates' rust-version;
-      # bump it by hand when rust-version changes.
       - dependency-name: dtolnay/rust-toolchain
     groups:
       actions:

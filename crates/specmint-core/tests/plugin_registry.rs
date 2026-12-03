@@ -81,7 +81,7 @@ impl Plugin for FakePlugin {
             .iter()
             .map(|dep| ActiveDependency {
                 plugin: dep,
-                alternative: Some(format!("set plugins.{}.standalone to true", self.name)),
+                other_fix: Some(format!("set plugins.{}.standalone to true", self.name)),
             })
             .collect())
     }
@@ -415,7 +415,7 @@ fn a_plugin_whose_dependency_is_off_stops_the_run_and_names_the_fix() {
 }
 
 #[test]
-fn a_dependency_without_an_alternative_only_suggests_switching_it_on() {
+fn a_dependency_without_another_fix_only_suggests_switching_it_on() {
     struct Plain;
     impl Plugin for Plain {
         fn name(&self) -> &'static str {
@@ -525,7 +525,7 @@ fn an_active_dependency_must_be_a_declared_dependency() {
         fn active_dependencies(&self, _: &Config) -> Result<Vec<ActiveDependency>> {
             Ok(vec![ActiveDependency {
                 plugin: "base",
-                alternative: None,
+                other_fix: None,
             }])
         }
         fn output_files(&self, _: &Config) -> Result<Vec<PathBuf>> {

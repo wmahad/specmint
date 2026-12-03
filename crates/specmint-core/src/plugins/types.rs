@@ -1012,7 +1012,8 @@ fn nullable_type(base: &str, nullable: bool) -> String {
     if !nullable {
         return base.to_string();
     }
-    if base.contains("=>") {
+    let function_type = base.contains("=>");
+    if function_type {
         format!("({base}) | null")
     } else {
         format!("{base} | null")

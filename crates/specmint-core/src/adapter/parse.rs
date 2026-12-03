@@ -56,7 +56,7 @@ fn convert_spec(spec: OpenAPI) -> Result<ParsedSpec> {
         }
     }
 
-    let components = ComponentsCtx::from_spec(&spec);
+    let components = ComponentLookup::from_spec(&spec);
 
     let mut operations = Vec::new();
     for (path, path_item_ref) in spec.paths.iter() {
@@ -81,11 +81,11 @@ fn convert_spec(spec: OpenAPI) -> Result<ParsedSpec> {
     })
 }
 
-struct ComponentsCtx<'a> {
+struct ComponentLookup<'a> {
     components: Option<&'a openapiv3::Components>,
 }
 
-impl<'a> ComponentsCtx<'a> {
+impl<'a> ComponentLookup<'a> {
     fn from_spec(spec: &'a OpenAPI) -> Self {
         Self {
             components: spec.components.as_ref(),
@@ -203,7 +203,7 @@ fn convert_operation(
     method: &str,
     op: &openapiv3::Operation,
     path_parameters: &[ReferenceOr<Parameter>],
-    components: &ComponentsCtx<'_>,
+    components: &ComponentLookup<'_>,
 ) -> Result<OperationNode> {
     let operation_id = op
         .operation_id
@@ -260,7 +260,7 @@ fn convert_operation(
 
 fn response_schema(
     response: &ReferenceOr<openapiv3::Response>,
-    components: &ComponentsCtx<'_>,
+    components: &ComponentLookup<'_>,
     hint_name: &str,
 ) -> Result<SchemaNode> {
     let resolved = match response {
@@ -299,7 +299,7 @@ fn first_media_schema(
 
 fn convert_parameter(
     param: &ReferenceOr<Parameter>,
-    components: &ComponentsCtx<'_>,
+    components: &ComponentLookup<'_>,
 ) -> Result<Option<ParameterNode>> {
     let resolved = match param {
         ReferenceOr::Item(p) => Some(p),

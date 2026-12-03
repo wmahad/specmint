@@ -1,8 +1,3 @@
-// Mirrors the shape `specmint`'s Rust `Config` struct deserializes (the same
-// field names as `specmint.example.toml`, since the config is handed to Rust as
-// JSON with no field renaming). Keep in sync with
-// `crates/specmint-core/src/config.rs`.
-
 export type CaseStyle = "PascalCase" | "CamelCase" | "SnakeCase";
 export type EnumMemberStrategy = "kubb_compat" | "case" | "preserve";
 export type EnumStyle = "enum" | "literal" | "as_const";

@@ -71,9 +71,7 @@ components:
           schema:
             $ref: "#/components/schemas/Node"
   schemas:
-    # Free-form blob → TypeScript `any`
     TableConfig: {}
-    # Mutual cycle A ↔ B (factories must break with lazy getters / undefined)
     Node:
       type: object
       required:
@@ -89,9 +87,6 @@ components:
       properties:
         parent:
           $ref: "#/components/schemas/Node"
-    # readOnly id should remain on Entity but strip from CreateEntityMutationRequest
-    # Named string enum — request strip_readonly must keep LanguageEnum[], not
-    # inline `'en' | 'nl'[]` (missing parens + breaks assignability).
     LanguageEnum:
       type: string
       enum:
@@ -117,14 +112,11 @@ components:
         table_config:
           $ref: "#/components/schemas/TableConfig"
           nullable: true
-        # Item-level nullable is a common DRF quirk; Kubb emitted string[], not
-        # (string | null)[]. Array-level nullable (not set here) → T[] | null.
         type_ids:
           type: array
           items:
             type: string
             nullable: true
-        # OAS 3.1 nullability (also common in 3.0 FastAPI/Pydantic dumps)
         enforced:
           anyOf:
             - type: boolean
@@ -133,7 +125,6 @@ components:
           anyOf:
             - type: string
             - type: "null"
-    # OAS 3.1-style const discriminator arm
     EvidenceRequirement:
       type: object
       required:
@@ -154,7 +145,6 @@ components:
           type: string
         code:
           type: string
-    # Discriminated oneOf (Kubb preserve) + array-of-union parens
     Paragraph:
       type: object
       properties:
@@ -169,27 +159,22 @@ components:
             oneOf:
               - $ref: "#/components/schemas/EvidenceRequirement"
               - $ref: "#/components/schemas/DataRequirement"
-    # NullEnum alone → null (not never)
     NullEnum:
       enum:
         - null
-    # Enum with null member → strip null + nullable at use sites
     MaybeStatus:
       type: string
       enum:
         - open
         - closed
         - null
-    # OAS 3.1 multi-type nullability
     MultiTypeFlag:
       type:
         - boolean
         - "null"
-    # Single-member allOf flattens
     WrappedName:
       allOf:
         - type: string
-    # Adjacent object allOf merge
     MergedProfile:
       allOf:
         - type: object
@@ -202,8 +187,6 @@ components:
           properties:
             last:
               type: string
-    # writeOnly kept on named schemas (Create/Input); stripped only when inlined
-    # into response emission (see /secrets GET below).
     SecretBundle:
       type: object
       required:

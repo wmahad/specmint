@@ -111,12 +111,12 @@ impl Plugin for MswPlugin {
     fn active_dependencies(&self, config: &Config) -> Result<Vec<ActiveDependency>> {
         let mut dependencies = vec![ActiveDependency {
             plugin: "types",
-            alternative: None,
+            other_fix: None,
         }];
         if MswOptions::from_config(config)?.parser == MswParser::Faker {
             dependencies.push(ActiveDependency {
                 plugin: "factories",
-                alternative: Some("set plugins.msw.parser to \"data\"".to_string()),
+                other_fix: Some("set plugins.msw.parser to \"data\"".to_string()),
             });
         }
         Ok(dependencies)

@@ -29,6 +29,9 @@ fn to_napi_err(err: specmint::Error) -> napi::Error {
     napi::Error::from_reason(err.to_string())
 }
 
+/// Runs generation from a config already resolved to JSON (the JS/TS config path —
+/// the caller has already `import()`ed `specmint.config.ts`/`.js` and serialized its
+/// default export).
 #[napi]
 pub fn generate(config_json: String) -> napi::Result<GenerateReportJs> {
     run_generate(GenerateOptions {
@@ -43,6 +46,8 @@ pub fn generate(config_json: String) -> napi::Result<GenerateReportJs> {
     .map_err(to_napi_err)
 }
 
+/// Runs generation straight from a native `specmint.toml` path — mirrors the CLI's
+/// default behavior with zero JSON/JS involvement.
 #[napi]
 pub fn generate_from_path(config_path: String) -> napi::Result<GenerateReportJs> {
     run_generate(GenerateOptions {

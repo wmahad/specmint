@@ -20,7 +20,7 @@ pub struct PluginContext<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActiveDependency {
     pub plugin: &'static str,
-    pub alternative: Option<String>,
+    pub other_fix: Option<String>,
 }
 
 pub trait Plugin: Send + Sync {
@@ -36,7 +36,7 @@ pub trait Plugin: Send + Sync {
             .iter()
             .map(|plugin| ActiveDependency {
                 plugin,
-                alternative: None,
+                other_fix: None,
             })
             .collect())
     }
@@ -143,7 +143,7 @@ enum OffBecause {
 }
 
 impl OffBecause {
-    fn explain(self, plugin: &str) -> (&'static str, String) {
+    fn why_and_fix(self, plugin: &str) -> (&'static str, String) {
         match self {
             Self::Config => ("which is off", format!("Switch on `{plugin}`")),
             Self::NotInFilter => (
@@ -177,9 +177,9 @@ fn check_active_dependencies(
             let Some(reason) = off.get(dependency.plugin) else {
                 continue;
             };
-            let (why, fix) = reason.explain(dependency.plugin);
-            let fix = match &dependency.alternative {
-                Some(alternative) => format!("{fix}, or {alternative}."),
+            let (why, fix) = reason.why_and_fix(dependency.plugin);
+            let fix = match &dependency.other_fix {
+                Some(other_fix) => format!("{fix}, or {other_fix}."),
                 None => format!("{fix}."),
             };
             return Err(Error::plugin(

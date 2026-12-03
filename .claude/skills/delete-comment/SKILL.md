@@ -4,43 +4,37 @@ description: Audit the code comments in a path (or the whole repo), delete them 
 disable-model-invocation: true
 ---
 
-Run on the path the user names. With no path, run on every source file the ratchet counts (see **Ratchet**).
+Run on the path the user names, or on every file the ratchet counts when they name none.
 
 ## 1. Inventory
 
-List every comment in scope with `node scripts/comment-ratchet.mjs --list <path>`. A comment is any `//`, `///`, `//!` or `/* */` in a source file. Text inside string literals is output, not a comment: the banners and headers that plugins write into generated files stay.
-
-Done when every comment in scope is on the list with its `file:line`.
+`node scripts/comment-ratchet.mjs --list [path...]` prints every comment as `file:line: text`. Done when every listed comment is in front of you.
 
 ## 2. Categorise
 
-Give each comment exactly one category:
+Give each comment exactly one category, after reading the code around it:
 
-- **Tautology**: says what the code beside it already says. A doc comment that restates the item's name and signature is a tautology.
+- **Tautology**: says what the code beside it already says, including a doc comment that restates its item's name.
 - **Stale**: describes code, behaviour or plans that are no longer true.
-- **Excuse**: explains away a hack, a workaround or a known gap ("for now", "TODO", "best effort", "should be fine"). The comment is what lets the hack spread.
-- **Decision record**: states a non-obvious choice and why it was made, which a reader can't get back from the code or the git history.
+- **Excuse**: explains away a hack, a workaround or a known gap ("for now", "TODO", "best effort").
+- **Decision record**: a non-obvious choice and its reason, which neither the code nor git history gives back.
+- **User doc**: text a tool hands to users: clap help (`///` on CLI args), napi JSDoc (`///` on `#[napi]` items), hover docs in a published `.d.ts`, option notes in an example config.
 
-Read the code around each comment before you decide. A comment is a decision record only if deleting it would lose the *why*; if the code makes the why obvious, it is a tautology.
-
-Done when every comment on the list has one category.
+Done when every comment has one category.
 
 ## 3. Act
 
-- **Tautology, Stale**: delete the comment.
-- **Excuse**: delete the comment and file an issue for the hack it excused, following `docs/agents/issue-tracker.md`. Name the code by `file:line` and say what a proper fix needs. Label it `needs-triage`.
-- **Decision record**: move it into an ADR in `docs/adr/` with the `domain-modeling` skill, then delete the comment. Group decision records about the same choice into one ADR. When the choice already has an ADR, add to it.
+- **Tautology, Stale**: delete.
+- **Excuse**: delete, and file an issue for the hack per `docs/agents/issue-tracker.md`, naming the code by `file:line` and what a proper fix needs, labelled `needs-triage`. When an open issue already covers the fix, comment on it instead.
+- **Decision record**: move it into an ADR under `docs/adr/` with the `domain-modeling` skill, grouped with records about the same choice, then delete it. In a test, a reason for an expected value moves into that assert's message instead.
+- **User doc**: keep it. Clap help can move into `#[arg(help = ...)]`; everything else stays in the baseline until the issue that replaces it lands.
 
-Where deleting a comment leaves a name that no longer says what the code does, rename the code. Done when every categorised comment is gone and each excuse has an issue and each decision record has an ADR.
+When a name no longer says what its code does once the comment is gone, rename it. Done when every comment is gone except user docs, each excuse has an issue, and each decision record has an ADR or assert message.
 
 ## 4. Ratchet
 
-The ratchet is `scripts/comment-ratchet.mjs`: it counts comments per source file and fails when any file has more than `comment-baseline.json` allows, or when a file not in the baseline has any. CI runs it (`pnpm lint:comments` in the JS (lint) job), so new code is written without comments.
-
-After step 3, run `node scripts/comment-ratchet.mjs --update` to lower the baseline to the new counts. The baseline only ever goes down: `--update` refuses to raise a count.
-
-Done when `node scripts/comment-ratchet.mjs` passes and `comment-baseline.json` matches the counts.
+Run `node scripts/comment-ratchet.mjs --update`. Done when `pnpm lint:comments` passes.
 
 ## 5. Ship
 
-Run the repo's checks (`cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `pnpm lint`). Open one PR with the `pr` skill. Its body lists the issues filed and the ADRs written or changed, and gives the comment count before and after.
+Run `pnpm test` and `pnpm lint`, then open one PR with the `pr` skill, listing the issues filed, the ADRs written, and the comment count before and after.

@@ -130,7 +130,7 @@ pub struct Naming {
 
 impl Naming {
     pub fn new(config: NamingConfig) -> Result<Self> {
-        let config = config.normalize();
+        let config = config.fold_legacy_keys();
         let overrides = OverrideSet::new(config.overrides.clone(), "naming.overrides")?;
         Ok(Self { config, overrides })
     }
