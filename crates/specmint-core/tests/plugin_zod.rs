@@ -89,7 +89,7 @@ components:
 
 #[test]
 fn a_cycle_through_an_array_or_union_component_is_written_out_in_the_getter() {
-    let zod = run_default(
+    let zod = one_file_with_defaults(
         "zod",
         r##"
 openapi: 3.0.3
