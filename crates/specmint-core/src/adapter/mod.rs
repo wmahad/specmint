@@ -1,5 +1,3 @@
-//! OpenAPI document → parsed OpenAPI model shared by all plugins.
-
 mod model;
 mod parse;
 mod validate;
@@ -12,7 +10,6 @@ use sha2::{Digest, Sha256};
 
 impl ParsedSpec {
     pub fn content_hash(&self) -> String {
-        // Stable enough for skip-emit: schema names + op ids + serialized shapes.
         let mut hasher = Sha256::new();
         for (name, schema) in &self.schemas {
             hasher.update(name.as_bytes());

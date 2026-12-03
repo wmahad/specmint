@@ -1,5 +1,3 @@
-//! The types plugin, run on a parsed spec in memory.
-
 mod common;
 
 use common::{PARITY, TINY, config, one_file, spec};
@@ -45,12 +43,9 @@ fn writes_interfaces_when_syntax_is_interface() {
         } } })),
     );
     assert!(types.contains("export interface Pet {"));
-    // Enums stay enums; literals stay type aliases.
     assert!(types.contains("export enum AccountTypeEnum"));
 }
 
-/// High-value Kubb-parity contracts: const literals, strip_readonly on requests,
-/// freeform `{}` → `any`, array-of-union parens.
 #[test]
 fn parity_fixture_covers_kubb_critical_behaviors() {
     let types = one_file(
@@ -61,21 +56,18 @@ fn parity_fixture_covers_kubb_critical_behaviors() {
         } } })),
     );
 
-    // const → required string literal (discriminator narrowing)
     assert!(
         types.contains("type: 'evidence'"),
         "const discriminator should emit a required literal:\n{types}"
     );
     assert!(types.contains("type: 'data'"));
 
-    // freeform `{}` → any
     assert!(
         types.contains("export type TableConfig = any"),
         "bare object schema should be any:\n{types}"
     );
     assert!(types.contains("table_config?: any | null") || types.contains("table_config?: any"));
 
-    // Discriminated oneOf (Kubb preserve): (Arm & { type: 'value' }) | …
     assert!(
         types.contains("(EvidenceRequirement & { type: 'evidence' })")
             && types.contains("(DataRequirement & { type: 'data' })"),
@@ -90,7 +82,6 @@ fn parity_fixture_covers_kubb_critical_behaviors() {
         "array of discriminated union must parenthesize:\n{types}"
     );
 
-    // Component parameter / response / requestBody $refs resolve
     assert!(
         types.contains("export type GetNodePathParams") && types.contains("nodeId: string"),
         "path-item parameter $ref must resolve:\n{types}"
@@ -100,7 +91,6 @@ fn parity_fixture_covers_kubb_critical_behaviors() {
         "response $ref must resolve to schema type:\n{types}"
     );
 
-    // Item-root nullable on array items is stripped (Kubb: string[], not (string | null)[])
     assert!(
         types.contains("type_ids?: string[]"),
         "array item nullable should not become (string | null)[]:\n{types}"
@@ -110,7 +100,6 @@ fn parity_fixture_covers_kubb_critical_behaviors() {
         "must not emit array-of-nullables:\n{types}"
     );
 
-    // OAS 3.1 `anyOf: [T, {type: null}]` → `T | null` (not `| any`)
     assert!(
         types.contains("enforced?: boolean | null"),
         "type: null arm must become | null:\n{types}"
@@ -124,13 +113,11 @@ fn parity_fixture_covers_kubb_critical_behaviors() {
         "type: null must not become any:\n{types}"
     );
 
-    // Response Entity keeps readOnly id
     assert!(
         types.contains("export type Entity = {") && types.contains("id: string"),
         "Entity response should keep id:\n{types}"
     );
 
-    // Request body strips readOnly id
     let request_idx = types
         .find("export type CreateEntityMutationRequest")
         .unwrap_or_else(|| panic!("missing CreateEntityMutationRequest:\n{types}"));
@@ -152,14 +139,12 @@ fn parity_fixture_covers_kubb_critical_behaviors() {
         "strip_readonly must keep enum $ref aliases (not inline 'en' | 'nl'[]):\n{request_slice}"
     );
 
-    // Header params (additive Kubb surface)
     assert!(
         types.contains("export type GetNodeHeaderParams")
             && types.contains("'X-Client-Token'?: string"),
         "header parameters should emit HeaderParams:\n{types}"
     );
 
-    // NullEnum / enum-with-null / type:[T,null] / allOf flatten+merge
     assert!(
         types.contains("export type NullEnum = null"),
         "NullEnum should be null, not never:\n{types}"
@@ -185,7 +170,6 @@ fn parity_fixture_covers_kubb_critical_behaviors() {
         "adjacent allOf objects should merge:\n{types}"
     );
 
-    // writeOnly: named schemas keep write fields; inlined responses strip them
     assert!(
         types.contains("export type SecretBundle = {") && types.contains("password?: string"),
         "named schemas must keep writeOnly fields:\n{types}"

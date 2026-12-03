@@ -35,7 +35,7 @@ Where deleting a comment leaves a name that no longer says what the code does, r
 
 ## 4. Ratchet
 
-The ratchet is `scripts/comment-ratchet.mjs`: it counts comments per source file and fails when any file has more than `comment-baseline.json` allows, or when a file not in the baseline has any. CI runs it, so new code is written without comments.
+The ratchet is `scripts/comment-ratchet.mjs`: it counts comments per source file and fails when any file has more than `comment-baseline.json` allows, or when a file not in the baseline has any. CI runs it (`pnpm lint:comments` in the JS (lint) job), so new code is written without comments.
 
 After step 3, run `node scripts/comment-ratchet.mjs --update` to lower the baseline to the new counts. The baseline only ever goes down: `--update` refuses to raise a count.
 

@@ -1,7 +1,3 @@
-//! Each plugin owns the naming of what it writes: its own `naming` rule and
-//! its own `overrides`, in its section of the `plugins` table. Core keeps only
-//! schema, enum-member and operation naming.
-
 use specmint::config::Config;
 use specmint::plugins::{
     EnumStyle, FactoriesOptions, MswOptions, ObjectSyntax, TypesOptions, ZodOptions,

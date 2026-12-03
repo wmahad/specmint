@@ -1,5 +1,3 @@
-//! The factories plugin, run on a parsed spec in memory.
-
 mod common;
 
 use common::{PARITY, TINY, config, one_file, one_file_with_defaults, spec};
@@ -44,19 +42,24 @@ fn writes_a_seeded_factory_per_schema() {
     );
     assert!(factories.contains("arrayOf(() =>"));
     assert!(factories.contains("min: 1, max: 3"));
-    // Kubb v5 ignores nullable for factory values — no maybeNull helper.
-    assert!(!factories.contains("function maybeNull"));
+    assert!(
+        !factories.contains("function maybeNull"),
+        "Kubb v5 ignores nullable for factory values, so there is no maybeNull helper:\n{factories}"
+    );
     assert!(!factories.contains("maybeNull("));
     assert!(!factories.contains("depthStub<"));
     assert!(!factories.contains("__ctx"));
     assert!(!factories.contains("maxDepth"));
-    // Explicit undefined must clear defaults (not be skipped like Object.assign).
-    assert!(!factories.contains("if (value === undefined) continue;"));
-    // Nested refs reuse factories (no depth ctx).
+    assert!(
+        !factories.contains("if (value === undefined) continue;"),
+        "an explicit undefined override must clear the default, not be skipped like Object.assign:\n{factories}"
+    );
     assert!(factories.contains("createPet()"));
     assert!(factories.contains("createAccountTypeEnum()"));
-    // Prefer typed defaults over trailing `} as TypeName`.
-    assert!(!factories.contains("} as Pet;"));
+    assert!(
+        !factories.contains("} as Pet;"),
+        "defaults are typed with `const defaults: Pet =`, not cast with a trailing `}} as Pet`:\n{factories}"
+    );
     assert!(!factories.contains("} as Announcement;"));
     assert!(factories.contains("const defaults: Pet ="));
 }
@@ -73,15 +76,12 @@ fn cycles_and_all_of_merges_from_the_parity_fixture() {
     );
     assert!(factories.contains("export function createNode("));
     assert!(factories.contains("export function createNodeChild("));
-    // Self/mutual cycles must not infinitely nest createNode() inside createNode().
-    // Cycle break uses undefined or a lazy getter shape.
     assert!(
         factories.contains("undefined")
             || factories.contains("get ")
             || factories.contains("Object.defineProperty"),
         "cycle graphs should break materialization:\n{factories}"
     );
-    // allOf merge prefers Object.assign when multiple object arms
     assert!(
         factories.contains("Object.assign") || factories.contains("first:"),
         "allOf factories should merge arms:\n{factories}"
@@ -98,16 +98,14 @@ fn enum_factories_match_the_enum_style_the_types_plugin_writes() {
         )
     };
 
-    // TypeScript `enum`: string literals need a cast to the enum type.
     let enums = factories_for(json!({ "enum_style": "enum" }));
     assert!(
         enums.contains(
             "faker.helpers.arrayElement<AccountTypeEnum>(['free', 'paid'] as AccountTypeEnum[])"
         ),
-        "{enums}"
+        "a TypeScript enum needs its string literals cast to the enum type:\n{enums}"
     );
 
-    // String-literal unions accept the literals as they are.
     for style in ["literal", "as_const"] {
         let literals = factories_for(json!({ "enum_style": style }));
         assert!(
@@ -116,7 +114,6 @@ fn enum_factories_match_the_enum_style_the_types_plugin_writes() {
         );
     }
 
-    // A per-schema override decides for that schema only.
     let mixed = factories_for(json!({
         "enum_style": "enum",
         "overrides": [{
@@ -190,13 +187,11 @@ components:
 "#,
     );
 
-    // `defaults` narrows to `boolean`; without `<Flag>` TypeScript would infer
-    // `T = boolean` and reject `DeepPartial<boolean | null>` overrides.
     assert!(
         factories.contains(
             "  return overrides === undefined ? defaults : applyOverrides<Flag>(defaults, overrides);"
         ),
-        "{factories}"
+        "`defaults` narrows to `boolean`; without `<Flag>` TypeScript would infer `T = boolean` and reject `DeepPartial<boolean | null>` overrides:\n{factories}"
     );
     assert!(
         factories.contains(

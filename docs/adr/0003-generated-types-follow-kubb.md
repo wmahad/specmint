@@ -1,0 +1,15 @@
+# Generated types follow kubb's output
+
+specmint is a drop-in replacement for kubb, so the types plugin writes what kubb writes even where another shape would be defensible: apps switching over must not need code changes.
+
+## Consequences
+
+- Unconstrained schemas (a bare `{}`, a value with no type) become `any`, not `unknown` or `Record<string, unknown>`, which break spreads and indexing in app code.
+- A single-member `allOf` flattens to its member; adjacent object members merge into one shape so factories see no gaps.
+- A `oneOf` with a discriminator writes each mapped arm as `(Arm & { tag: 'value' })`, in mapping order for stable output. An arm the mapping leaves out uses its schema name as the tag. OpenAPI 3.1 `const` tags are required literals, so TypeScript narrows on them.
+- `{ enum: [null] }` is `null`; an enum that includes `null` drops it and becomes nullable.
+- Schema names that are already valid identifiers are kept, so acronyms survive (`HTTPHeader`, not `HttpHeader`). Enum member names follow kubb's rules: digit-leading keys get the type name as a prefix, SCREAMING_SNAKE keys stay as they are.
+- `syntax: "interface"` applies to object schemas only; unions, intersections and nullable objects stay `type`.
+- `readOnly` properties are stripped only from request bodies. A request body that refs a component expands objects to strip them, but keeps enum and primitive aliases (`LanguageEnum[]`), since expanding those broke assignability. Response shapes leave out `writeOnly` properties of inline objects, while `$ref`s stay as they are so a component keeps its write fields where it is used as input.
+- Array items lose their own root `nullable` (`string[]`, not `(string | null)[]`), as kubb does (#127).
+- A union inside an array is parenthesised at the array: `(A | B)[] | null`.

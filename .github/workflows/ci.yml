@@ -47,3 +47,4 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm turbo run lint --filter specmint --only
+      - run: pnpm lint:comments

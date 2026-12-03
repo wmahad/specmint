@@ -1,5 +1,3 @@
-//! Zod plugin → `zod.ts` (Phase 3 MVP).
-
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
@@ -14,7 +12,6 @@ use crate::plugins::cycles::{CycleKind, Cycles};
 
 pub struct ZodPlugin;
 
-/// `[plugins.zod]`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ZodOptions {
@@ -24,8 +21,6 @@ pub struct ZodOptions {
     pub file: String,
     #[serde(default = "default_true")]
     pub inferred: bool,
-    /// Schema constant names: `prefix + type name cased by case + suffix`.
-    /// Keys left out keep their defaults (camelCase, no prefix, `Schema`).
     #[serde(default)]
     pub naming: AffixNamingPatch,
 }
@@ -62,7 +57,6 @@ impl ZodOptions {
         config.plugins.section_or_default(ZodPlugin.name())
     }
 
-    /// The name of the zod schema for `type_name` (`petSchema`).
     pub fn schema_name(&self, type_name: &str) -> String {
         apply_affix_rule(type_name, &default_naming().apply_patch(&self.naming))
     }
@@ -104,7 +98,7 @@ fn render_zod(spec: &ParsedSpec, naming: &Naming, zod: &ZodOptions) -> Result<St
             zod,
             cycles: &cycles,
             component: name,
-            direct_refs: false,
+            in_getter: false,
             inlined: None,
         };
         let expr = schema_to_zod(schema, ctx)?;
@@ -128,9 +122,7 @@ struct ZodCtx<'a> {
     zod: &'a ZodOptions,
     cycles: &'a Cycles<'a>,
     component: &'a str,
-    /// Inside a getter, refs need no `z.lazy`: the getter already defers them.
-    direct_refs: bool,
-    /// Components being written out inline, innermost first.
+    in_getter: bool,
     inlined: Option<&'a InlineStack<'a>>,
 }
 
@@ -145,14 +137,8 @@ impl InlineStack<'_> {
     }
 }
 
-/// The component a getter should write out in place of a ref to it.
-///
-/// An array or union component on a cycle has no property to turn into a
-/// getter, so naming its schema inside a getter leaves TypeScript inferring
-/// `any` (TS7022). Written out inline, the getter recurses through an object
-/// schema, which TypeScript can type.
 fn inline_target<'s>(name: &str, ctx: &ZodCtx<'s>) -> Option<(&'s str, &'s SchemaNode)> {
-    if !ctx.direct_refs || !ctx.cycles.is_circular(name) {
+    if !ctx.in_getter || !ctx.cycles.is_circular(name) {
         return None;
     }
     if ctx.inlined.is_some_and(|i| i.contains(name)) {
@@ -184,7 +170,7 @@ fn schema_to_zod(schema: &SchemaNode, ctx: ZodCtx<'_>) -> Result<String> {
                 );
             }
             let zod_name = ctx.zod.schema_name(&ctx.naming.schema_type_name(name));
-            if ctx.direct_refs {
+            if ctx.in_getter {
                 zod_name
             } else {
                 format!("z.lazy(() => {zod_name})")
@@ -236,7 +222,6 @@ fn schema_to_zod(schema: &SchemaNode, ctx: ZodCtx<'_>) -> Result<String> {
                     format!("z.enum([{lit}])")
                 }
             } else {
-                // Mixed / non-string enums
                 let parts: Vec<String> = values
                     .iter()
                     .map(|v| match v {
@@ -278,12 +263,10 @@ fn schema_to_zod(schema: &SchemaNode, ctx: ZodCtx<'_>) -> Result<String> {
         } => {
             let mut fields = Vec::new();
             for (prop, prop_schema) in properties {
-                // A `z.lazy` that closes a cycle leaves TypeScript inferring `any`
-                // (TS7022); a getter is Zod 4's typed way to recurse.
                 let in_cycle =
                     ctx.cycles.property_kind(ctx.component, prop_schema) != CycleKind::None;
                 let field_ctx = ZodCtx {
-                    direct_refs: ctx.direct_refs || in_cycle,
+                    in_getter: ctx.in_getter || in_cycle,
                     ..ctx
                 };
                 let mut field = schema_to_zod(prop_schema, field_ctx)?;

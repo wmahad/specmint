@@ -1,5 +1,3 @@
-//! The msw plugin, run on a parsed spec in memory.
-
 mod common;
 
 use common::{TINY, config, one_file, one_file_with_defaults, spec};
@@ -19,18 +17,24 @@ fn writes_a_handler_per_operation() {
     assert!(handlers.contains("export const listPetsHandlerResponse200"));
     assert!(handlers.contains("switch (status)"));
     assert!(handlers.contains("isResolver("));
-    // No handlers barrel by default — consumers import the handlers they need.
-    assert!(!handlers.contains("export const handlers ="));
+    assert!(
+        !handlers.contains("export const handlers ="),
+        "no handlers barrel by default: consumers import the handlers they need:\n{handlers}"
+    );
     assert!(!handlers.contains("generatedHandlers"));
     assert!(!handlers.contains("ResponseBuilders"));
     assert!(!handlers.contains("body as never"));
     assert!(handlers.contains("HttpResponse.json"));
     assert!(handlers.contains("createPetHandler("));
-    // OpenAPI `{petId}` must become MSW `:petId` or parameterized routes never match.
-    assert!(handlers.contains("http.get('*/pets/:petId'"));
+    assert!(
+        handlers.contains("http.get('*/pets/:petId'"),
+        "OpenAPI `{{petId}}` must become MSW `:petId` or parameterized routes never match:\n{handlers}"
+    );
     assert!(!handlers.contains("{petId}"));
-    // Option bags only — do not treat API bodies with a `status` field as options.
-    assert!(handlers.contains("keys.every((key) => key === 'status'"));
+    assert!(
+        handlers.contains("keys.every((key) => key === 'status'"),
+        "only a bare option bag counts as options, not an API body that has a `status` field:\n{handlers}"
+    );
 }
 
 #[test]
@@ -80,14 +84,15 @@ paths:
 "#,
     );
 
-    // `default` is not a status: any status goes, and it is not a switch case.
     assert!(
         handlers.contains("input?: HandlerInput<GetPetQueryResponse, 200 | 404 | number>,"),
-        "{handlers}"
+        "`default` is not a status, so any status goes:\n{handlers}"
     );
-    assert!(!handlers.contains("case default"), "{handlers}");
+    assert!(
+        !handlers.contains("case default"),
+        "`default` is not a switch case:\n{handlers}"
+    );
     assert!(!handlers.contains("[default]"), "{handlers}");
-    // The default helper answers with a status the caller picks (500 if not).
     assert!(
         handlers.contains(
             "  default: (data: GetPetdefault, status = 500) => HttpResponse.json(data, { status }),"

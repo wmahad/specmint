@@ -62,7 +62,6 @@ impl Error {
     }
 }
 
-/// Soft wrapper so call sites can attach path context.
 #[derive(Debug)]
 pub struct PathError {
     pub path: PathBuf,
@@ -81,7 +80,6 @@ impl std::error::Error for PathError {
     }
 }
 
-/// Deserialize helper used by config overrides.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MatchKind {

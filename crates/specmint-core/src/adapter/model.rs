@@ -1,8 +1,3 @@
-//! In-memory model of an OpenAPI document after parsing.
-//!
-//! Plugins read this instead of the raw OpenAPI JSON/YAML so naming, cycles,
-//! and nullability rules stay consistent across plugins.
-
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
@@ -59,10 +54,8 @@ pub enum SchemaNode {
     Object {
         properties: IndexMap<String, SchemaNode>,
         required: Vec<String>,
-        /// Property names marked `readOnly: true` in OAS (stripped from request bodies).
         #[serde(default)]
         readonly_properties: Vec<String>,
-        /// Property names marked `writeOnly: true` in OAS (stripped from response bodies).
         #[serde(default)]
         writeonly_properties: Vec<String>,
         additional_properties: Option<Box<SchemaNode>>,
@@ -106,9 +99,6 @@ pub enum SchemaNode {
 }
 
 impl SchemaNode {
-    /// The shape as a response carries it: `writeOnly` properties left out of
-    /// inline objects. `$ref`s are kept as they are, so a named component
-    /// still has its write fields wherever it is used as input.
     pub fn without_write_only(&self) -> SchemaNode {
         match self {
             SchemaNode::Object {

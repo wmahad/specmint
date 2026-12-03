@@ -1,6 +1,3 @@
-//! napi-rs bindings — thin wrappers around [`specmint::generate::generate`] so the
-//! npm package can call straight into the same pipeline the CLI uses.
-
 use napi_derive::napi;
 
 use specmint::generate::{ConfigSource, GenerateOptions, generate as run_generate};
@@ -32,9 +29,6 @@ fn to_napi_err(err: specmint::Error) -> napi::Error {
     napi::Error::from_reason(err.to_string())
 }
 
-/// Runs generation from a config already resolved to JSON (the JS/TS config path —
-/// the caller has already `import()`ed `specmint.config.ts`/`.js` and serialized its
-/// default export).
 #[napi]
 pub fn generate(config_json: String) -> napi::Result<GenerateReportJs> {
     run_generate(GenerateOptions {
@@ -49,8 +43,6 @@ pub fn generate(config_json: String) -> napi::Result<GenerateReportJs> {
     .map_err(to_napi_err)
 }
 
-/// Runs generation straight from a native `specmint.toml` path — mirrors the CLI's
-/// default behavior with zero JSON/JS involvement.
 #[napi]
 pub fn generate_from_path(config_path: String) -> napi::Result<GenerateReportJs> {
     run_generate(GenerateOptions {

@@ -9,6 +9,7 @@
     "build": "turbo run build",
     "test": "turbo run test",
     "lint": "turbo run lint",
+    "lint:comments": "node scripts/comment-ratchet.mjs",
     "format": "cargo fmt --all",
     "format:check": "cargo fmt --all -- --check",
     "clean": "pnpm -r run clean && cargo clean"

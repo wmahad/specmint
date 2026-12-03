@@ -1,9 +1,3 @@
-//! Naming resolvers — Kubb `Resolver` equivalent shared by all plugins.
-//!
-//! **Inversion of control:** plugins never choose casing themselves. They call
-//! methods on [`Naming`], which applies [`crate::config::NamingConfig`] kind
-//! rules plus regex overrides.
-
 mod case;
 
 use regex::Regex;
@@ -21,7 +15,6 @@ pub use case::{
     schema_type_name, to_case,
 };
 
-/// An override entry: something that applies when its `match` does.
 pub trait Override {
     fn target(&self) -> &OverrideMatch;
 }
@@ -32,16 +25,12 @@ impl Override for NamingOverride {
     }
 }
 
-/// Override entries with their patterns compiled, in config order. Core uses
-/// it for `[[naming.overrides]]`; plugins use it for their own overrides.
 #[derive(Debug, Clone)]
 pub struct OverrideSet<O> {
     entries: Vec<(Regex, O)>,
 }
 
 impl<O: Override> OverrideSet<O> {
-    /// `context` names where the overrides come from, for errors
-    /// (`"naming.overrides"`, `"plugins.<name>.overrides"`).
     pub fn new(overrides: Vec<O>, context: &str) -> Result<Self> {
         let entries = overrides
             .into_iter()
@@ -56,7 +45,6 @@ impl<O: Override> OverrideSet<O> {
         Ok(Self { entries })
     }
 
-    /// Like [`OverrideSet::new`], but rejects overrides of any other kind, which would never apply.
     pub fn for_kind(overrides: Vec<O>, kind: OverrideKind, context: &str) -> Result<Self> {
         if let Some(other) = overrides.iter().find(|ovr| ovr.target().kind != kind) {
             return Err(Error::config(format!(
@@ -68,7 +56,6 @@ impl<O: Override> OverrideSet<O> {
         Self::new(overrides, context)
     }
 
-    /// The overrides of `kind` whose pattern matches `name`, in config order.
     pub fn matching<'a>(
         &'a self,
         kind: OverrideKind,
@@ -89,8 +76,6 @@ impl<O> Default for OverrideSet<O> {
     }
 }
 
-/// `{ match, naming }`: an affix patch for the names whose `match` applies.
-/// Plugins use it for the overrides of the names they own.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AffixOverride {
@@ -105,8 +90,6 @@ impl Override for AffixOverride {
     }
 }
 
-/// An affix rule plus the overrides that patch it for some names: the names
-/// one plugin owns, matched by one kind (schema name or operation id).
 #[derive(Debug)]
 pub struct AffixNames {
     rule: AffixNamingRule,
@@ -135,7 +118,6 @@ impl AffixNames {
     }
 }
 
-/// `prefix + base cased by rule.case + suffix`.
 pub fn apply_affix_rule(base: &str, rule: &AffixNamingRule) -> String {
     format!("{}{}{}", rule.prefix, to_case(base, rule.case), rule.suffix)
 }
@@ -207,7 +189,6 @@ impl Naming {
         case::enum_member_name(type_name, raw, &self.enum_member_rule(type_name))
     }
 
-    /// Enum member naming keyed off the original OpenAPI schema name (for overrides).
     pub fn enum_member_name_for_schema(
         &self,
         schema_name: &str,

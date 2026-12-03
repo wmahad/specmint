@@ -19,30 +19,42 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
-    /// Load the spec, build the parsed spec, run the enabled plugins, write their files.
+    #[command(
+        about = "Load the spec, build the parsed spec, run the enabled plugins, write their files"
+    )]
     Generate {
-        /// Path to `specmint.toml`
-        #[arg(long, short = 'c', default_value = "specmint.toml")]
+        #[arg(
+            long,
+            short = 'c',
+            default_value = "specmint.toml",
+            help = "Path to `specmint.toml`"
+        )]
         config: std::path::PathBuf,
 
-        /// Override generation mode (types-only skips plugins that write test data, such as factories and msw, even if enabled in config)
-        #[arg(long, value_enum)]
+        #[arg(
+            long,
+            value_enum,
+            help = "Override generation mode (types-only skips plugins that write test data, such as factories and msw, even if enabled in config)"
+        )]
         mode: Option<ModeArg>,
 
-        /// Comma-separated plugin names to run (overrides config `enabled` flags)
-        #[arg(long, value_delimiter = ',')]
+        #[arg(
+            long,
+            value_delimiter = ',',
+            help = "Comma-separated plugin names to run (overrides config `enabled` flags)"
+        )]
         plugins: Option<Vec<String>>,
 
-        /// Force re-fetch / re-emit even when caches match
-        #[arg(long)]
+        #[arg(long, help = "Force re-fetch / re-emit even when caches match")]
         force: bool,
 
-        /// Print stage timings to stderr
-        #[arg(long)]
+        #[arg(long, help = "Print stage timings to stderr")]
         timings: bool,
 
-        /// Also write the resolved schema bytes to this path (debug)
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "Also write the resolved schema bytes to this path (debug)"
+        )]
         write_schema: Option<std::path::PathBuf>,
     },
 }

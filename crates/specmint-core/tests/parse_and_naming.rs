@@ -1,5 +1,3 @@
-//! Parsing a spec and the naming rules shared by every plugin.
-
 use specmint::adapter::parse_openapi;
 use specmint::config::{EnumMemberNamingRule, NamingConfig};
 use specmint::naming::{Naming, enum_member_name_with_rule};

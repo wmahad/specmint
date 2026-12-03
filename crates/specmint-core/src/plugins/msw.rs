@@ -1,11 +1,3 @@
-//! MSW handlers plugin → `handlers.ts` (improved vs Kubb).
-//!
-//! - Options: body | resolver | `{ status, data, delayMs }`
-//! - Status helpers on `handler.response[code]` / `.success`
-//! - Optional `handlers_barrel` for Kubb-style `export const handlers = […]`
-//! - Prefer status `switch` + type guards over `as` casts
-//! - `parser: "faker"` seeds success bodies; `"data"` leaves defaults to the caller
-
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
@@ -22,7 +14,6 @@ use crate::plugins::types::{OperationTypeNames, TypesOptions};
 
 pub struct MswPlugin;
 
-/// `[plugins.msw]`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MswOptions {
@@ -34,16 +25,10 @@ pub struct MswOptions {
     pub parser: MswParser,
     #[serde(default = "default_base_url")]
     pub base_url: String,
-    /// When true, emit `export const handlers = […all handlers…]` (Kubb `handlers: true`).
-    /// Default false — the app imports handlers à la carte.
     #[serde(default)]
     pub handlers_barrel: bool,
-    /// Handler names: `prefix + operation id cased by case + suffix`.
-    /// Keys left out keep their defaults (camelCase, no prefix, `Handler`).
     #[serde(default)]
     pub naming: AffixNamingPatch,
-    /// Per-operation naming patches, matched (`kind = "operation_id"`) against
-    /// the operation id.
     #[serde(default)]
     pub overrides: Vec<AffixOverride>,
 }
@@ -52,7 +37,6 @@ pub struct MswOptions {
 pub struct HandlerNames(AffixNames);
 
 impl HandlerNames {
-    /// The name of the handler for `operation_id` (`listPetsHandler`).
     pub fn name(&self, operation_id: &str) -> String {
         apply_affix_rule(operation_id, &self.0.rule_for(operation_id))
     }
@@ -70,14 +54,11 @@ fn default_file() -> String {
     "handlers.ts".into()
 }
 
-/// Where a handler's default success body comes from.
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum MswParser {
-    /// Built by the factories plugin's factory for the success type.
     #[default]
     Faker,
-    /// None: the caller passes the data.
     Data,
 }
 
@@ -132,7 +113,6 @@ impl Plugin for MswPlugin {
             plugin: "types",
             alternative: None,
         }];
-        // Only the faker parser imports factories.
         if MswOptions::from_config(config)?.parser == MswParser::Faker {
             dependencies.push(ActiveDependency {
                 plugin: "factories",
@@ -215,12 +195,10 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
         let method = op.method.to_ascii_lowercase();
         let http_method = msw_http_method(&method);
         let url = msw_url(&msw_cfg.base_url, &op.path);
-        // The response the success alias points at, as the types plugin picks it.
         let primary = names
             .success_status()
             .map(|code| (code, &op.responses[code]));
         let success_type = names.success_response();
-        // Empty-body success responses (`Unknown`) have no useful factory default.
         let success_factory = primary.and_then(|(_code, schema)| {
             if matches!(schema, SchemaNode::Unknown { .. }) {
                 None
@@ -234,8 +212,6 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
         } else {
             success_type.clone().unwrap_or_else(|| "unknown".into())
         };
-        // Numeric statuses as literals. A `default` response covers every other
-        // status, so it adds `number`.
         let status_lit = {
             let mut parts: Vec<&str> = op
                 .responses
@@ -272,8 +248,6 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
                 "    const status = normalized.status ?? {primary_code};"
             );
             let _ = writeln!(out, "    switch (status) {{");
-            // A `default` response has no case: the `default:` branch below
-            // serves every status the spec doesn't list.
             for (code, schema) in op.responses.iter().filter(|(c, _)| is_status_code(c)) {
                 let status_num: u16 = code.parse().unwrap_or(200);
                 let type_name = names.response(code);
@@ -284,7 +258,6 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
                         "        return new HttpResponse(null, {{ status: {status_num} }});"
                     );
                 } else if matches!(schema, SchemaNode::Unknown { .. }) {
-                    // Spec has no JSON schema — still echo caller data (common in tests).
                     let _ = writeln!(
                         out,
                         "        return HttpResponse.json(normalized.data ?? null, {{ status: {status_num} }});"
@@ -306,7 +279,6 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
                         );
                     }
                 } else {
-                    // Non-success (or no faker): caller supplies body when needed.
                     let _ = writeln!(
                         out,
                         "        return HttpResponse.json(normalized.data as {type_name} | undefined, {{ status: {status_num} }});"
@@ -332,7 +304,6 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
         let _ = writeln!(out, "}}");
         out.push('\n');
 
-        // Namespaced response helpers (no separate builders const / as const).
         let _ = writeln!(out, "{handler}.response = {{");
         for (code, _) in &op.responses {
             let status_num: u16 = code.parse().unwrap_or(200);
@@ -361,7 +332,6 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
                 "{handler}.success = {handler}.response[{primary_code}];"
             );
         }
-        // Kubb-compatible top-level aliases still used across the test suite.
         for code in op.responses.keys() {
             let access = if is_status_code(code) {
                 format!("[{code}]")
@@ -378,7 +348,6 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
         out.push('\n');
     }
 
-    // Opt-in Kubb `handlers: true` barrel — off by default so existing imports stay lean.
     if msw_cfg.handlers_barrel && !handler_names.is_empty() {
         let _ = writeln!(out, "export const handlers = [");
         for name in &handler_names {
@@ -435,7 +404,6 @@ function normalizeHandlerInput<TBody, TStatus extends number | string>(
 }
 "#;
 
-/// Whether a response key is an HTTP status (`"200"`), not `"default"`.
 fn is_status_code(code: &str) -> bool {
     code.parse::<u16>().is_ok()
 }
@@ -454,8 +422,6 @@ fn msw_http_method(method: &str) -> &str {
 }
 
 fn msw_url(base_url: &str, path: &str) -> String {
-    // MSW / path-to-regexp expect Express-style `:param`, not OpenAPI `{param}`.
-    // Kubb's URLPath does the same: `/pets/{petId}` → `/pets/:petId`.
     let path = openapi_path_to_msw(path);
     if base_url.is_empty() {
         path

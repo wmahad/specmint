@@ -1,6 +1,3 @@
-//! Core knows plugins only through the `Plugin` trait: these tests drive the
-//! registry and `generate` with test-only plugins that core has never heard of.
-
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -18,13 +15,10 @@ struct FakeOptions {
     #[serde(default)]
     enabled: Option<bool>,
     file: Option<String>,
-    /// When true the plugin no longer needs its dependencies, like msw with
-    /// `parser = "data"`.
     #[serde(default)]
     standalone: bool,
 }
 
-/// Records the order plugins ran in.
 type RunLog = Arc<Mutex<Vec<&'static str>>>;
 
 struct FakePlugin {
@@ -474,7 +468,6 @@ fn specmint_never_switches_on_a_dependency_itself() {
     let log = RunLog::default();
     let registry = dependent_and_base(&log);
 
-    // Both on in config, but the filter leaves the dependency out.
     let cfg = config(r#"{ "base": {}, "dependent": {} }"#);
     let filter = vec!["dependent".to_string()];
     let err = registry
@@ -549,8 +542,6 @@ fn an_active_dependency_must_be_a_declared_dependency() {
     ])
     .unwrap();
 
-    // An active dependency outside `dependencies()` would not be ordered before the
-    // plugin, so it is a bug in the plugin, not a config problem.
     let err = registry
         .select(&config(r#"{ "base": {} }"#), None, None)
         .err()
@@ -558,7 +549,7 @@ fn an_active_dependency_must_be_a_declared_dependency() {
         .to_string();
     assert!(
         err.contains("depends on `base` with this config, but `base` is not in its dependencies()"),
-        "{err}"
+        "an active dependency outside dependencies() would not be ordered before the plugin, so it is a plugin bug, not a config problem: {err}"
     );
 }
 

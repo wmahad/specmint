@@ -1,5 +1,3 @@
-//! Schema loading: local file, HTTP(S) with Basic auth + ETag/content-hash cache.
-
 mod cache;
 mod fetch;
 
@@ -149,7 +147,6 @@ pub struct CachedBundle {
     pub meta: CacheMeta,
 }
 
-/// Last successful generate fingerprint (parsed-spec hash) for skip-emit.
 #[derive(Debug, Clone)]
 pub struct GenerateFingerprint {
     pub path: PathBuf,
