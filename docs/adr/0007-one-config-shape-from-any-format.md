@@ -1,10 +1,9 @@
-# One config shape, from TypeScript or JSON
+---
+status: superseded by ADR-0011
+---
 
-Users write `specmint.config.ts` (or `.mts`, `.js`, `.mjs`); the npm package evaluates it and hands core its default export as JSON. The Rust CLI, kept for development and benchmarks, cannot evaluate TypeScript, so it reads the same shape from `specmint.config.json`. TOML configs are gone (#17): a second format meant a second shape to keep in step with the first.
+# One config shape, whatever format it comes from
 
-## Consequences
+Core's `Config` is format-agnostic: the Rust CLI reads it from TOML, and the npm package evaluates `specmint.config.ts` itself and hands core its default export as JSON. The npm CLI looks for a config in the order other JS tools use (TypeScript first, `.mts` before `.ts` because Node never has to guess its module type, then plain JS, then TOML).
 
-- `specmint.config.json` is the contract between the npm package and core, and the shape #18 generates TypeScript types from.
-- A JSON config can't hold comments or functions, so function and promise configs (#38) only work through the npm package.
-- The npm CLI looks for a config in the order other JS tools use: `.mts` before `.ts` because Node never has to guess its module type, then plain JS, then `specmint.config.json`.
-- Option names follow kubb v5 in camelCase where kubb has the same option, so a kubb config ports by renaming plugins, not options.
+The legacy source keys `path` and `url` and the flat naming aliases are still accepted next to `input` and the nested naming rules, so older configs keep working until #17 replaces the config shape.
