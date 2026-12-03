@@ -1,5 +1,3 @@
-//! Single config for source, output, naming, and the per-plugin sections.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -39,7 +37,6 @@ pub struct Config {
 
 #[derive(Debug, Clone)]
 pub struct SourceConfig {
-    /// Local OpenAPI file **or** `http(s)://` URL — one field for both.
     pub input: String,
     pub cache: CacheConfig,
 }
@@ -55,7 +52,6 @@ fn is_http_url(value: &str) -> bool {
     trimmed.starts_with("http://") || trimmed.starts_with("https://")
 }
 
-/// Accepts `input`, or legacy `path` / `url` (exactly one required).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SourceConfigSerde {
@@ -150,36 +146,22 @@ pub struct AdapterConfig {
 
 impl Default for AdapterConfig {
     fn default() -> Self {
-        Self {
-            // On by default: catches duplicate ids / broken $refs / path-param gaps
-            // before plugins produce confusing TS.
-            validate: true,
-        }
+        Self { validate: true }
     }
 }
 
-/// Naming rules shared by every plugin: schema, enum-member and operation
-/// names, plus overrides for them.
-///
-/// Plugins never hardcode casing — they ask [`crate::naming::Naming`], which
-/// applies these kind rules + regex overrides. Names that only one plugin
-/// writes are configured in that plugin's section of `plugins`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NamingConfig {
-    /// Schema / interface / type alias identifiers.
     #[serde(default = "IdentNamingRule::schema_default")]
     pub schema: IdentNamingRule,
-    /// Members inside `export enum`.
     #[serde(default)]
     pub enum_member: EnumMemberNamingRule,
-    /// OperationId → auxiliary type base (`ListPets` → `ListPetsQueryParams`).
     #[serde(default = "IdentNamingRule::operation_default")]
     pub operation: IdentNamingRule,
     #[serde(default)]
     pub overrides: Vec<NamingOverride>,
 
-    // --- Legacy flat aliases (still accepted; overlay onto nested rules) ---
     #[serde(default)]
     schema_case: Option<CaseStyle>,
     #[serde(default)]
@@ -204,8 +186,7 @@ impl Default for NamingConfig {
 }
 
 impl NamingConfig {
-    /// Fold legacy flat keys into nested kind rules.
-    pub fn normalize(mut self) -> Self {
+    pub fn fold_legacy_keys(mut self) -> Self {
         if let Some(c) = self.schema_case.take() {
             self.schema.case = c;
         }
@@ -216,7 +197,6 @@ impl NamingConfig {
     }
 }
 
-/// Prefix / case / suffix for a single identifier kind.
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct IdentNamingRule {
@@ -226,8 +206,6 @@ pub struct IdentNamingRule {
     pub prefix: String,
     #[serde(default)]
     pub suffix: String,
-    /// Keep the OpenAPI name when it is already a valid TS identifier
-    /// (preserves acronyms like `HTTPHeader`).
     #[serde(default = "default_true")]
     pub preserve_valid_identifier: bool,
 }
@@ -269,8 +247,6 @@ impl IdentNamingRule {
     }
 }
 
-/// Affix around a cased base name. Plugins use it for the names they own,
-/// each with its own defaults.
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct AffixNamingRule {
@@ -305,12 +281,9 @@ impl AffixNamingRule {
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum EnumMemberStrategy {
-    /// Digit-prefix + clean-script (Kubb / our post-process). Default for drop-in.
     #[default]
     KubbCompat,
-    /// Apply [`EnumMemberNamingRule::case`] after optional digit-prefix.
     Case,
-    /// Keep raw value when it is a valid identifier; else fall back to kubb_compat.
     Preserve,
 }
 
@@ -319,10 +292,8 @@ pub enum EnumMemberStrategy {
 pub struct EnumMemberNamingRule {
     #[serde(default)]
     pub strategy: EnumMemberStrategy,
-    /// Used when `strategy = "case"`.
     #[serde(default = "default_pascal")]
     pub case: CaseStyle,
-    /// Prefix `{TypeName}_` before casing when the raw key starts with a digit.
     #[serde(default = "default_true")]
     pub digit_prefix: bool,
     #[serde(default = "default_true")]
@@ -366,13 +337,11 @@ pub enum CaseStyle {
     SnakeCase,
 }
 
-/// Per-match patches — only set fields you want to override.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NamingOverride {
     #[serde(rename = "match")]
     pub target: OverrideMatch,
-    /// Replace the resolved schema/type name entirely.
     #[serde(default)]
     pub rename: Option<String>,
     #[serde(default)]
@@ -433,10 +402,6 @@ impl OverrideKind {
     }
 }
 
-/// The `plugins` table: one section per plugin, keyed by plugin name.
-///
-/// Core does not know what a section holds. Each plugin reads its own with
-/// [`PluginsConfig::section`].
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(transparent)]
 pub struct PluginsConfig(BTreeMap<String, serde_json::Value>);
@@ -446,14 +411,10 @@ impl PluginsConfig {
         self.0.keys().map(String::as_str)
     }
 
-    /// The `name` section parsed as `T`, or `T::default()` when the config has no
-    /// such section.
     pub fn section_or_default<T: DeserializeOwned + Default>(&self, name: &str) -> Result<T> {
         Ok(self.section(name)?.unwrap_or_default())
     }
 
-    /// The `name` section parsed as `T`, or `None` when the config has no such
-    /// section.
     pub fn section<T: DeserializeOwned>(&self, name: &str) -> Result<Option<T>> {
         let Some(raw) = self.0.get(name) else {
             return Ok(None);
@@ -480,17 +441,11 @@ impl Config {
         cfg.finish()
     }
 
-    /// Parses a config already resolved to JSON (e.g. by the JS/TS config loader
-    /// in the npm package, which evaluates `specmint.config.ts` and hands back its
-    /// default export as JSON — `Config`'s shape is otherwise format-agnostic).
     pub fn from_json_str(raw: &str) -> Result<Self> {
         let cfg: Self = serde_json::from_str(raw)?;
         cfg.finish()
     }
 
-    /// A config for running plugins on a parsed spec in memory (see
-    /// [`crate::plugin::run_plugin`]): `naming` and `plugins` from `raw`, and no
-    /// input, cache or output folder.
     pub fn for_plugins(raw: serde_json::Value) -> Result<Self> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
@@ -512,7 +467,7 @@ impl Config {
                 banner: String::new(),
             },
             adapter: AdapterConfig::default(),
-            naming: raw.naming.normalize(),
+            naming: raw.naming.fold_legacy_keys(),
             plugins: raw.plugins,
         };
         cfg.validate_naming()?;
@@ -520,7 +475,7 @@ impl Config {
     }
 
     fn finish(mut self) -> Result<Self> {
-        self.naming = self.naming.normalize();
+        self.naming = self.naming.fold_legacy_keys();
         self.validate()?;
         Ok(self)
     }

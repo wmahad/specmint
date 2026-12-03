@@ -1,8 +1,3 @@
-//! The built-in plugins. Each one owns its name, its options (its section of
-//! the config's `plugins` table), its on/off switch and its output files.
-//!
-//! Adding a plugin means adding a module here and listing it in [`builtin`].
-
 mod cycles;
 mod factories;
 mod faker_expr;
@@ -20,7 +15,6 @@ pub use types::{
 };
 pub use zod::{ZodOptions, ZodPlugin};
 
-/// How one generated file imports another: `"models/api.ts"` → `"./models/api"`.
 fn relative_import(file: &str) -> String {
     format!("./{}", file.trim_end_matches(".ts"))
 }

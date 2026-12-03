@@ -1,11 +1,3 @@
-//! Schema `$ref` graph + cycle detection (Kubb `circularNames` / `hasIndirectRef`).
-//!
-//! Factories use this instead of a numeric `maxDepth`: acyclic trees materialize
-//! fully; only real cycles are broken (self-ref → `undefined`, mutual → lazy getter).
-//!
-//! Cycle SCCs and reachability use [`petgraph`]; the adjacency list stays an
-//! [`IndexMap`] for stable IR ordering.
-
 use indexmap::{IndexMap, IndexSet};
 use petgraph::algo::{has_path_connecting, tarjan_scc};
 use petgraph::graphmap::DiGraphMap;
@@ -16,15 +8,11 @@ pub type RefGraph = IndexMap<String, IndexSet<String>>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CycleKind {
-    /// No cycle through this property relative to the factory root.
     None,
-    /// Property (or array item) refs the factory being generated.
     SelfRef,
-    /// Property refs another schema that can reach back to the root.
     Mutual,
 }
 
-/// Direct `$ref` names appearing anywhere under `schema` (one schema body only).
 pub fn collect_refs(schema: &SchemaNode) -> IndexSet<String> {
     let mut out = IndexSet::new();
     collect_refs_into(schema, &mut out);
@@ -79,7 +67,6 @@ fn as_digraph(graph: &RefGraph) -> DiGraphMap<&str, ()> {
     g
 }
 
-/// Schemas that participate in at least one cycle in the ref graph.
 pub fn find_circular_names(graph: &RefGraph) -> IndexSet<String> {
     let g = as_digraph(graph);
     let mut circular = IndexSet::new();
@@ -88,11 +75,10 @@ pub fn find_circular_names(graph: &RefGraph) -> IndexSet<String> {
             for name in scc {
                 circular.insert(name.to_string());
             }
-        } else if let Some(name) = scc.first() {
-            // Self-loop counts as a cycle (single-node SCC).
-            if g.contains_edge(*name, *name) {
-                circular.insert((*name).to_string());
-            }
+        } else if let Some(name) = scc.first()
+            && g.contains_edge(*name, *name)
+        {
+            circular.insert((*name).to_string());
         }
     }
     circular
@@ -105,7 +91,6 @@ pub fn can_reach(graph: &RefGraph, from: &str, to: &str) -> bool {
     has_path_connecting(&as_digraph(graph), from, to, None)
 }
 
-/// Follow alias refs (`Foo: { $ref: Bar }`) to the concrete schema name.
 pub fn resolve_ref_name<'a>(name: &'a str, schemas: &'a SchemaMap) -> &'a str {
     let mut current = name;
     let mut guard = 0;
@@ -119,7 +104,6 @@ pub fn resolve_ref_name<'a>(name: &'a str, schemas: &'a SchemaMap) -> &'a str {
     current
 }
 
-/// A spec's schema ref graph and the schemas that sit on a cycle.
 #[derive(Debug)]
 pub struct Cycles<'a> {
     schemas: &'a SchemaMap,
@@ -138,12 +122,10 @@ impl<'a> Cycles<'a> {
         }
     }
 
-    /// Whether component `name` sits on a ref cycle.
     pub fn is_circular(&self, name: &str) -> bool {
         self.circular.contains(resolve_ref_name(name, self.schemas))
     }
 
-    /// Component `name` and its schema, after following alias refs.
     pub fn resolved_schema(&self, name: &str) -> Option<(&'a str, &'a SchemaNode)> {
         let resolved = resolve_ref_name(name, self.schemas);
         self.schemas
@@ -151,7 +133,6 @@ impl<'a> Cycles<'a> {
             .map(|(k, v)| (k.as_str(), v))
     }
 
-    /// Whether `prop_schema`, a property of component `root`, leads back to `root`.
     pub fn property_kind(&self, root: &str, prop_schema: &SchemaNode) -> CycleKind {
         property_cycle_kind(root, prop_schema, self.schemas, &self.graph, &self.circular)
     }
@@ -227,7 +208,6 @@ mod tests {
         let cycles = Cycles::new(&schemas);
         assert!(cycles.circular.contains("A"));
         assert!(cycles.circular.contains("B"));
-        // Property `b` on A
         let b_prop = match schemas.get("A").unwrap() {
             SchemaNode::Object { properties, .. } => properties.get("b").unwrap(),
             _ => panic!(),

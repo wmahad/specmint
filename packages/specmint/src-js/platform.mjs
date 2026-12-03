@@ -1,11 +1,3 @@
-// Maps the running Node process to the platform-arch string napi-rs uses for
-// the compiled `.node` file name (e.g. `specmint.darwin-arm64.node`). Shared by
-// the postinstall downloader and the CLI's binding loader so both agree on
-// exactly one supported-platform list.
-//
-// musl/Alpine Linux isn't distinguished from glibc yet (always resolves to
-// "gnu") — fine for now, revisit if that's actually needed.
-
 const SUPPORTED = {
   "darwin-arm64": ["darwin", "arm64"],
   "darwin-x64": ["darwin", "x64"],

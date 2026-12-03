@@ -1,24 +1,10 @@
-//! OpenAPI IR → factory body expressions.
-//!
-//! Prefer calling other `create*` factories for `$ref` targets (and arrays of
-//! refs) instead of inlining + casting.
-//!
-//! Nullability / optionality (Kubb v5 plugin-faker): always emit a **concrete**
-//! value. OAS `nullable` / optional props affect TypeScript types, not whether
-//! the mock is `null` or omitted.
-//!
-//! Cycles: schema ref-graph driven (not numeric depth). Self-refs → `undefined`;
-//! mutual cycles → lazy getters — same idea as Kubb plugin-faker.
-
 use crate::adapter::{EnumValue, PrimitiveKind, SchemaMap, SchemaNode};
 use crate::naming::Naming;
 use crate::plugins::cycles::{CycleKind, Cycles, resolve_ref_name, schema_is_array};
 use crate::plugins::factories::FactoryNames;
 
-/// Context for nested factory expression generation.
 #[derive(Debug, Clone, Copy)]
 pub struct FakerCtx<'a> {
-    /// OAS schema name of the factory currently being emitted (cycle root).
     pub root_schema: Option<&'a str>,
     pub cycles: &'a Cycles<'a>,
     pub factory_names: &'a FactoryNames,
@@ -38,7 +24,6 @@ impl<'a> FakerCtx<'a> {
     }
 }
 
-/// Expression that builds a value for `schema` (no overrides applied).
 pub fn faker_expr(
     schema: &SchemaNode,
     naming: &Naming,
@@ -109,7 +94,6 @@ pub fn faker_expr(
             format!("{{\n{body},\n  }}")
         }
         SchemaNode::AllOf { items, .. } => {
-            // Kubb: spread-merge all members; drop shapeless empties.
             let merged = merge_allof_for_faker(items, naming, schemas, ctx);
             if merged.is_empty() {
                 "{}".into()
@@ -144,7 +128,6 @@ fn object_property_entry(
 
     match kind {
         CycleKind::SelfRef => {
-            // Kubb: break self-refs with undefined (not a random null coin-flip).
             let expr: String = if schema_is_array(prop_schema)
                 || matches!(
                     prop_schema,
@@ -196,7 +179,6 @@ fn faker_union_expr(
     schemas: &SchemaMap,
     ctx: FakerCtx<'_>,
 ) -> String {
-    // Kubb v5: ignore nullability for mocks — drop `{type: null}` arms.
     let concrete: Vec<&SchemaNode> = items
         .iter()
         .filter(|i| {
@@ -228,7 +210,6 @@ fn faker_union_expr(
                 _ => None,
             })
             .collect();
-        // Discriminated unions: pick among all mapped arms (no Document/Form heuristic).
         let preferred = if discriminator.is_some() {
             None
         } else {
@@ -297,7 +278,6 @@ fn faker_union_expr(
     format!("faker.helpers.arrayElement([{}])()", branches.join(", "))
 }
 
-/// `createFoo(...)` — enums take only an optional value; objects take overrides.
 fn ref_factory_call(
     schema_name: &str,
     naming: &Naming,
@@ -313,8 +293,6 @@ fn ref_factory_call(
     }
 }
 
-/// Kubb allOf faker: evaluate each arm and `Object.assign` them. Skip null
-/// primitives / unknown empties that would wipe the merge.
 fn merge_allof_for_faker(
     items: &[SchemaNode],
     naming: &Naming,
@@ -384,7 +362,6 @@ fn string_faker_from_format(
     match format {
         Some("uuid") | Some("uuidv4") => "faker.string.uuid()".into(),
         Some("date-time") | Some("date-time-utc") => "faker.date.anytime().toISOString()".into(),
-        // OpenAPI `date` is a calendar day, not a full ISO timestamp.
         Some("date") => "faker.date.anytime().toISOString().slice(0, 10)".into(),
         Some("time") => "faker.date.anytime().toISOString().slice(11, 19)".into(),
         Some("uri") | Some("url") | Some("uri-reference") => "faker.internet.url()".into(),
@@ -393,7 +370,6 @@ fn string_faker_from_format(
         Some("ipv4") => "faker.internet.ipv4()".into(),
         Some("ipv6") => "faker.internet.ipv6()".into(),
         Some("password") => "faker.internet.password()".into(),
-        // Some APIs type decimals as strings (e.g. latitude with format: decimal).
         Some("decimal") | Some("float") | Some("double") => {
             "faker.number.float({ min: -180, max: 180, fractionDigits: 6 }).toString()".into()
         }
@@ -428,9 +404,6 @@ fn faker_expr_for_property(
     schemas: &SchemaMap,
     ctx: FakerCtx<'_>,
 ) -> String {
-    // Prefer semantic property names over bare OAS `format` when both exist
-    // (e.g. `latitude: { type: string, format: decimal }`). Naming conventions
-    // only — no product-field allowlists (Kubb v5: schema/printer, not domain ifs).
     match schema {
         SchemaNode::Primitive {
             primitive: PrimitiveKind::String,
@@ -474,16 +447,12 @@ fn faker_expr_for_property(
     }
 }
 
-/// Infer a realistic string faker when OAS has no `format`.
-///
-/// Order matters: more specific suffixes / exact names win first.
 pub fn infer_string_faker_from_prop(prop: &str) -> Option<String> {
     let p = prop.to_ascii_lowercase();
 
     if p == "email" || p.ends_with("_email") {
         return Some("faker.internet.email()".into());
     }
-    // UI yup often caps GTIN at 14; default alphanumeric 8–16 overshoots.
     if p == "gtin" || p.ends_with("_gtin") {
         return Some("faker.string.numeric({ length: { min: 8, max: 14 } })".into());
     }
@@ -501,7 +470,6 @@ pub fn infer_string_faker_from_prop(prop: &str) -> Option<String> {
     if p == "uuid" || p.ends_with("_uuid") || p.ends_with("uuid") {
         return Some("faker.string.uuid()".into());
     }
-    // Most `*_id` / `id` fields in this API are UUID strings even without format: uuid.
     if p == "id" || p.ends_with("_id") {
         return Some("faker.string.uuid()".into());
     }
@@ -606,7 +574,6 @@ pub fn infer_string_faker_from_prop(prop: &str) -> Option<String> {
 
 fn infer_boolean_faker_from_prop(prop: &str) -> Option<String> {
     let p = prop.to_ascii_lowercase();
-    // Prefer "usable" defaults so tables/forms aren't randomly empty or blocked.
     if matches!(
         p.as_str(),
         "is_active" | "is_highlighted" | "has_children" | "is_default" | "is_success"
@@ -629,7 +596,6 @@ fn infer_boolean_faker_from_prop(prop: &str) -> Option<String> {
 
 fn infer_number_faker_from_prop(prop: &str) -> Option<String> {
     let p = prop.to_ascii_lowercase();
-    // Keep pagination metadata deterministic so list UIs don't get random rowCounts.
     if p == "page" || p == "pages" {
         return Some("1".into());
     }

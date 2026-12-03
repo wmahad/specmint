@@ -10,13 +10,10 @@ pub fn to_case(input: &str, style: CaseStyle) -> String {
     }
 }
 
-/// True when `Number.parseInt(key, 10)` would yield a finite number in JS
-/// (Kubb uses this to decide whether to prefix enum keys with the type name).
 fn key_starts_with_digit(raw: &str) -> bool {
     raw.chars().next().is_some_and(|c| c.is_ascii_digit())
 }
 
-/// Minimal TS identifier check for enum members / type names.
 pub fn is_valid_ts_identifier(name: &str) -> bool {
     let mut chars = name.chars();
     match chars.next() {
@@ -41,8 +38,6 @@ pub fn apply_ident_rule(raw: &str, rule: &IdentNamingRule) -> String {
     format!("{}{base}{}", rule.prefix, rule.suffix)
 }
 
-/// Prefer the OpenAPI schema name when it is already a valid identifier
-/// (keeps acronyms like `HTTPHeader` instead of heck’s `HttpHeader`).
 pub fn schema_type_name(schema_name: &str, style: CaseStyle) -> String {
     apply_ident_rule(
         schema_name,
@@ -55,7 +50,6 @@ pub fn schema_type_name(schema_name: &str, style: CaseStyle) -> String {
     )
 }
 
-/// Enum member naming driven entirely by [`EnumMemberNamingRule`].
 pub fn enum_member_name(type_name: &str, raw: &str, rule: &EnumMemberNamingRule) -> String {
     let keyed = if rule.digit_prefix && key_starts_with_digit(raw) {
         format!("{type_name}_{raw}")
@@ -79,8 +73,6 @@ pub fn enum_member_name(type_name: &str, raw: &str, rule: &EnumMemberNamingRule)
 }
 
 fn transform_key_kubb_compat(str: &str, rule: &EnumMemberNamingRule) -> String {
-    // Preserve SCREAMING_SNAKE / ALLCAPS tokens (clean-script rules), but not
-    // digit-leading keys — those are never valid identifiers as-is.
     if !key_starts_with_digit(str) {
         if rule.preserve_screaming_snake && str == str.to_uppercase() && str.contains('_') {
             return str.to_string();
@@ -90,8 +82,6 @@ fn transform_key_kubb_compat(str: &str, rule: &EnumMemberNamingRule) -> String {
         }
     }
 
-    // Word-split PascalCase (same as scripts/clean-generate-directory.ts).
-    // When strategy is Case this path is unused; kubb_compat always uses this shape.
     let _ = rule.case;
     str.split(|c: char| c.is_whitespace() || c == '-' || c == '_')
         .filter(|s| !s.is_empty())

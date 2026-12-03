@@ -1,6 +1,3 @@
-//! Core knows plugins only through the `Plugin` trait: these tests drive the
-//! registry and `generate` with test-only plugins that core has never heard of.
-
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -18,13 +15,10 @@ struct FakeOptions {
     #[serde(default)]
     enabled: Option<bool>,
     file: Option<String>,
-    /// When true the plugin no longer needs its dependencies, like msw with
-    /// `parser = "data"`.
     #[serde(default)]
     standalone: bool,
 }
 
-/// Records the order plugins ran in.
 type RunLog = Arc<Mutex<Vec<&'static str>>>;
 
 struct FakePlugin {
@@ -87,7 +81,7 @@ impl Plugin for FakePlugin {
             .iter()
             .map(|dep| ActiveDependency {
                 plugin: dep,
-                alternative: Some(format!("set plugins.{}.standalone to true", self.name)),
+                other_fix: Some(format!("set plugins.{}.standalone to true", self.name)),
             })
             .collect())
     }
@@ -421,7 +415,7 @@ fn a_plugin_whose_dependency_is_off_stops_the_run_and_names_the_fix() {
 }
 
 #[test]
-fn a_dependency_without_an_alternative_only_suggests_switching_it_on() {
+fn a_dependency_without_another_fix_only_suggests_switching_it_on() {
     struct Plain;
     impl Plugin for Plain {
         fn name(&self) -> &'static str {
@@ -474,7 +468,6 @@ fn specmint_never_switches_on_a_dependency_itself() {
     let log = RunLog::default();
     let registry = dependent_and_base(&log);
 
-    // Both on in config, but the filter leaves the dependency out.
     let cfg = config(r#"{ "base": {}, "dependent": {} }"#);
     let filter = vec!["dependent".to_string()];
     let err = registry
@@ -532,7 +525,7 @@ fn an_active_dependency_must_be_a_declared_dependency() {
         fn active_dependencies(&self, _: &Config) -> Result<Vec<ActiveDependency>> {
             Ok(vec![ActiveDependency {
                 plugin: "base",
-                alternative: None,
+                other_fix: None,
             }])
         }
         fn output_files(&self, _: &Config) -> Result<Vec<PathBuf>> {
@@ -549,8 +542,6 @@ fn an_active_dependency_must_be_a_declared_dependency() {
     ])
     .unwrap();
 
-    // An active dependency outside `dependencies()` would not be ordered before the
-    // plugin, so it is a bug in the plugin, not a config problem.
     let err = registry
         .select(&config(r#"{ "base": {} }"#), None, None)
         .err()
@@ -558,7 +549,7 @@ fn an_active_dependency_must_be_a_declared_dependency() {
         .to_string();
     assert!(
         err.contains("depends on `base` with this config, but `base` is not in its dependencies()"),
-        "{err}"
+        "an active dependency outside dependencies() would not be ordered before the plugin, so it is a plugin bug, not a config problem: {err}"
     );
 }
 

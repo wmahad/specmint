@@ -1,5 +1,3 @@
-//! Parsing a spec and the naming rules shared by every plugin.
-
 use specmint::adapter::parse_openapi;
 use specmint::config::{EnumMemberNamingRule, NamingConfig};
 use specmint::naming::{Naming, enum_member_name_with_rule};
@@ -42,7 +40,9 @@ preserve_valid_identifier = false
 match = { kind = "schema_name", pattern = "^Legacy" }
 rename = "ModernName"
 "#;
-    let cfg = toml::from_str::<NamingConfig>(raw).unwrap().normalize();
+    let cfg = toml::from_str::<NamingConfig>(raw)
+        .unwrap()
+        .fold_legacy_keys();
     let naming = Naming::new(cfg).unwrap();
     assert_eq!(naming.schema_type_name("pet_status"), "IPetStatusDto");
     assert_eq!(naming.schema_type_name("LegacyFoo"), "ModernName");

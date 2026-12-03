@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-// Published `specmint` CLI: load the napi binding, then resolve
-// TS/JS/TOML config from the process working directory.
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -25,10 +23,6 @@ function loadBinding() {
   return require(nodePath);
 }
 
-// Priority matches other JS-ecosystem tools (vite, eslint, ...): TS config
-// first, then plain JS, falling back to the native TOML format. `.mts` is
-// preferred over `.ts` when both would apply, since it's unambiguously ESM to
-// Node (no package.json "type" field needed, no CJS-then-ESM reparse warning).
 const JS_CONFIG_NAMES = [
   "specmint.config.mts",
   "specmint.config.ts",
@@ -46,9 +40,6 @@ function findConfig(cwd) {
   return null;
 }
 
-// Node's native TypeScript stripping (no bundler involved) needs a modern
-// enough Node to import a bare `.ts` file. Give a clear hint instead of a
-// raw ERR_UNKNOWN_FILE_EXTENSION stack trace when it's missing.
 function explainConfigImportError(err, configPath) {
   if (
     (configPath.endsWith(".ts") || configPath.endsWith(".mts")) &&
@@ -102,5 +93,4 @@ async function main() {
   }
 }
 
-// adding this to triger another release.
 main();

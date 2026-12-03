@@ -1,12 +1,3 @@
-//! Factories plugin → `factories.ts` (Kubb v5 plugin-faker parity).
-//!
-//! - `faker.seed(seed)` once at module scope (reproducible runs, distinct values per call)
-//! - `DeepPartial` overrides applied **shallow** — nested objects replace
-//!   (avoids hybrid oneOf/anyOf arms)
-//! - Always concrete values (no `maybeNull`); OAS nullability is for types only
-//! - Schema-graph cycle breaks (self-ref / lazy getters) — not numeric depth
-//! - Nested `$ref` / arrays of refs **reuse** other `create*` factories
-
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
@@ -24,7 +15,6 @@ use crate::plugins::types::{EnumStyle, OperationTypeNames, TypeStyles, TypesOpti
 
 pub struct FactoriesPlugin;
 
-/// `[plugins.factories]`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FactoriesOptions {
@@ -34,13 +24,8 @@ pub struct FactoriesOptions {
     pub file: String,
     #[serde(default = "default_seed")]
     pub seed: u64,
-    /// Factory names: `prefix + type name + suffix`. The type name is used as
-    /// is, so `case` has no effect. Keys left out keep their defaults
-    /// (prefix `create`, no suffix).
     #[serde(default)]
     pub naming: AffixNamingPatch,
-    /// Per-type naming patches, matched (`kind = "schema_name"`) against the
-    /// type name the factory builds.
     #[serde(default)]
     pub overrides: Vec<AffixOverride>,
 }
@@ -49,8 +34,6 @@ pub struct FactoriesOptions {
 pub struct FactoryNames(AffixNames);
 
 impl FactoryNames {
-    /// The name of the factory that builds `type_name` (`createPet`). The type
-    /// name is used as is: factories ignore `case`.
     pub fn name(&self, type_name: &str) -> String {
         let rule = self.0.rule_for(type_name);
         format!("{}{type_name}{}", rule.prefix, rule.suffix)
@@ -232,7 +215,6 @@ fn render_factories(ctx: &PluginContext<'_>, cfg: &FactoriesOptions) -> Result<S
     Ok(out)
 }
 
-/// Shared inputs for writing one `create*` factory (keeps call sites readable).
 struct FactoryWriteCtx<'a> {
     naming: &'a Naming,
     schemas: &'a SchemaMap,
@@ -254,7 +236,6 @@ fn write_schema_factory(
     match schema {
         SchemaNode::Enum { values, .. } => {
             let literals = enum_literal_list(values);
-            // A TypeScript `enum` does not accept its values as string literals.
             let cast = match root_schema_name {
                 Some(name) if ctx.type_styles.enum_style(name) == EnumStyle::Enum => {
                     format!(" as {type_name}[]")
@@ -334,8 +315,6 @@ fn write_schema_factory(
                     "  return overrides === undefined ? withSyncedPagination(defaults) : withSyncedPagination(applyOverrides<{type_name}>(defaults, overrides), overrides);"
                 );
             } else {
-                // `defaults` narrows to the type of its initializer, so pass the
-                // declared type or a nullable `T` would reject null overrides.
                 let _ = writeln!(
                     out,
                     "  return overrides === undefined ? defaults : applyOverrides<{type_name}>(defaults, overrides);"

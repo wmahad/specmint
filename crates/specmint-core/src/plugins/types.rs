@@ -1,5 +1,3 @@
-//! TypeScript types plugin → `types.ts` (Kubb plugin-ts analogue).
-
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
@@ -18,7 +16,6 @@ use crate::plugin::{OutputFile, Plugin, PluginContext};
 
 pub struct TypesPlugin;
 
-/// `[plugins.types]`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TypesOptions {
@@ -28,15 +25,12 @@ pub struct TypesOptions {
     pub file: String,
     #[serde(default = "default_enum_style")]
     pub enum_style: EnumStyle,
-    /// How to declare object schemas (`type` stays drop-in with Kubb).
-    /// Unions / intersections / nullable objects always fall back to `type`.
     #[serde(default)]
     pub syntax: ObjectSyntax,
     #[serde(default = "default_true")]
     pub strip_readonly: bool,
     #[serde(default = "default_true")]
     pub compact: bool,
-    /// Per-schema `enum_style` / `syntax`, matched by schema name.
     #[serde(default)]
     pub overrides: Vec<TypesOverride>,
 }
@@ -49,19 +43,14 @@ pub enum EnumStyle {
     AsConst,
 }
 
-/// Top-level declaration style for object-like schemas.
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ObjectSyntax {
-    /// `export type Foo = { … }`, the default.
     #[default]
     Type,
-    /// `export interface Foo { … }` when the schema is a non-nullable object.
     Interface,
 }
 
-/// `[[plugins.types.overrides]]`: a different enum style or object syntax for
-/// the schemas whose name matches.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TypesOverride {
@@ -150,8 +139,6 @@ impl TypesOptions {
     }
 }
 
-/// The names the types plugin gives one operation's types. Other plugins
-/// import these from the types file, so they take the names from here.
 pub struct OperationTypeNames<'a> {
     base: String,
     operation: &'a OperationNode,
@@ -169,12 +156,10 @@ impl<'a> OperationTypeNames<'a> {
         self.operation.method.eq_ignore_ascii_case("get")
     }
 
-    /// The response type for one status code (`GetPet200`).
     pub fn response(&self, status: &str) -> String {
         format!("{}{status}", self.base)
     }
 
-    /// The first 2xx status, which the success alias points at.
     pub fn success_status(&self) -> Option<&'a str> {
         self.operation
             .responses
@@ -183,8 +168,6 @@ impl<'a> OperationTypeNames<'a> {
             .map(String::as_str)
     }
 
-    /// The success alias (`GetPetQueryResponse`, `UpdatePetMutationResponse`),
-    /// written when the operation has a 2xx response.
     pub fn success_response(&self) -> Option<String> {
         self.success_status()?;
         let kind = if self.is_query() {
@@ -195,8 +178,6 @@ impl<'a> OperationTypeNames<'a> {
         Some(format!("{}{kind}", self.base))
     }
 
-    /// The request body type (`UpdatePetMutationRequest`), written when the
-    /// operation has a body.
     pub fn request(&self) -> Option<String> {
         self.operation.request_body.as_ref()?;
         let kind = if self.is_query() {
@@ -207,8 +188,6 @@ impl<'a> OperationTypeNames<'a> {
         Some(format!("{}{kind}", self.base))
     }
 
-    /// The type grouping the parameters in one location (`GetPetPathParams`).
-    /// Cookie parameters get no type yet.
     pub fn params(&self, location: ParameterLocation) -> Option<String> {
         let group = match location {
             ParameterLocation::Query => "QueryParams",
@@ -266,8 +245,6 @@ fn render_types(spec: &ParsedSpec, naming: &Naming, types_cfg: &TypesOptions) ->
                 naming,
                 enum_style,
                 syntax,
-                // Named component schemas keep readOnly fields (used as responses).
-                // Request bodies strip them separately below when configured.
                 strip_readonly: false,
                 schemas: &spec.schemas,
             },
@@ -275,11 +252,9 @@ fn render_types(spec: &ParsedSpec, naming: &Naming, types_cfg: &TypesOptions) ->
         out.push('\n');
     }
 
-    // Operation auxiliary types (query/path/header params + response aliases).
     for op in &spec.operations {
         let names = OperationTypeNames::new(naming, op);
 
-        // Header params are additive and safe even when unused (empty groups are skipped).
         for location in [
             ParameterLocation::Query,
             ParameterLocation::Path,
@@ -323,8 +298,6 @@ fn render_types(spec: &ParsedSpec, naming: &Naming, types_cfg: &TypesOptions) ->
     Ok(out)
 }
 
-/// Emit `{Base}QueryParams` / `{Base}PathParams`, plus hoisted enums for enum params
-/// (e.g. `ImportExportPipelinesExportJobsCreatePathParamsPipelineSlug`).
 fn write_param_group(
     out: &mut String,
     group_name: &str,
@@ -368,8 +341,6 @@ fn write_param_group(
     Ok(())
 }
 
-/// Emit response type and, when present, Kubb-style `{Base}{code}ErrorCode` enum
-/// extracted from `error_code` properties (including oneOf arms).
 fn write_response_type(
     out: &mut String,
     type_name: &str,
@@ -437,7 +408,6 @@ fn enum_values_of(schema: &SchemaNode) -> Option<&[EnumValue]> {
     }
 }
 
-/// Gather distinct `error_code` enum values from a response schema (object or oneOf/anyOf).
 fn collect_error_code_values(schema: &SchemaNode) -> Option<Vec<EnumValue>> {
     let mut out = Vec::new();
     collect_error_code_values_into(schema, &mut out);
@@ -471,7 +441,6 @@ fn collect_error_code_values_into(schema: &SchemaNode, out: &mut Vec<EnumValue>)
     }
 }
 
-/// Replace inline `error_code` enums with a reference to the hoisted `{…}ErrorCode` type name.
 fn rewrite_error_code_refs(schema: &SchemaNode, error_code_name: &str) -> SchemaNode {
     match schema {
         SchemaNode::Object {
@@ -547,7 +516,6 @@ fn rewrite_error_code_refs(schema: &SchemaNode, error_code_name: &str) -> Schema
     }
 }
 
-/// Shared options for emitting one schema declaration (keeps args readable).
 struct TypeRenderCtx<'a> {
     naming: &'a Naming,
     enum_style: EnumStyle,
@@ -595,7 +563,6 @@ fn write_declaration(
         (SchemaNode::Enum { values, .. }, EnumStyle::Literal | EnumStyle::AsConst)
             if values.len() == 1 =>
         {
-            // Discriminator-style single-value enums → string literal type.
             let ts = schema_to_ts(schema, naming, strip_readonly, schemas)?;
             let _ = writeln!(out, "export type {type_name} = {ts};");
         }
@@ -616,7 +583,6 @@ fn write_declaration(
     Ok(())
 }
 
-/// Object property block for `interface` (no nullable wrapper — caller guards that).
 fn object_interface_body(
     schema: &SchemaNode,
     naming: &Naming,
@@ -673,10 +639,6 @@ fn schema_to_ts(
 ) -> Result<String> {
     match schema {
         SchemaNode::Ref { name } => {
-            // Request bodies that $ref a component must expand objects so we can
-            // omit readOnly fields (Kubb stripReadonly). Keep enum/primitive aliases
-            // (`LanguageEnum[]`, not `'en' | 'nl'[]`) — expanding those was both a
-            // paren bug and broke assignability from named input types.
             if strip_readonly
                 && let Some(resolved) = schemas.get(name)
                 && ref_should_expand_for_strip_readonly(resolved)
@@ -701,14 +663,8 @@ fn schema_to_ts(
         SchemaNode::Array {
             items, nullable, ..
         } => {
-            // Array-level `nullable` → `T[] | null`. Item-level `nullable` on a
-            // primitive/ref is usually a schema quirk (DRF etc.); Kubb emitted
-            // `string[]` not `(string | null)[]`. Strip only the item *root*
-            // nullability so nested object fields keep `| null`.
             let item = items_without_root_nullable(items);
             let inner = schema_to_ts(&item, naming, strip_readonly, schemas)?;
-            // `A | B[]` ≠ `(A | B)[]`. Classify by resolved item shape when
-            // strip_readonly expands refs (Ref→Enum must still get parens).
             let shape = array_item_shape(&item, strip_readonly, schemas);
             let array_ty = match shape {
                 ArrayItemShape::UnionOrIntersection => format!("({inner})[]"),
@@ -725,8 +681,6 @@ fn schema_to_ts(
             nullable,
             ..
         } => {
-            // Free-form blobs (`table_config: {}`, nullable value with no type) → `any`
-            // for Kubb parity. `Record<string, unknown>` breaks spreads/indexing in app code.
             if properties.is_empty() {
                 if let Some(additional) = additional_properties {
                     match additional.as_ref() {
@@ -787,8 +741,6 @@ fn schema_to_ts(
             Ok(nullable_type(&union, *nullable))
         }
         SchemaNode::AllOf { items, nullable } => {
-            // Kubb: flatten single-member; merge adjacent object literals into one
-            // shape so `A & {…} & {…}` doesn't leave shapeless gaps for factories.
             if items.len() == 1 {
                 let ts = schema_to_ts(&items[0], naming, strip_readonly, schemas)?;
                 return Ok(nullable_type(&ts, *nullable));
@@ -805,8 +757,6 @@ fn schema_to_ts(
             nullable,
             discriminator,
         } => {
-            // `anyOf`/`oneOf` null arms → `T | null`. Discriminator mapping →
-            // Kubb preserve: `(Arm & { prop: 'value' }) | …`.
             let mut saw_null = *nullable;
             let non_null: Vec<&SchemaNode> = items
                 .iter()
@@ -861,7 +811,6 @@ fn schema_to_ts(
                 .collect::<Result<Vec<_>>>()?;
             Ok(nullable_type(&parts.join(" | "), saw_null))
         }
-        // Kubb default for unconstrained schemas is `any` (not `unknown`).
         SchemaNode::Unknown { .. } => Ok("any".into()),
     }
 }
@@ -887,7 +836,6 @@ fn is_null_schema(schema: &SchemaNode) -> bool {
     )
 }
 
-/// Expand object-like refs under `strip_readonly`; keep enum/primitive aliases.
 fn ref_should_expand_for_strip_readonly(resolved: &SchemaNode) -> bool {
     match resolved {
         SchemaNode::Object { .. }
@@ -904,7 +852,6 @@ fn ref_should_expand_for_strip_readonly(resolved: &SchemaNode) -> bool {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ArrayItemShape {
-    /// Needs `(T)[]` so `|` / `&` bind correctly.
     UnionOrIntersection,
     Plain,
 }
@@ -914,7 +861,6 @@ fn array_item_shape(
     strip_readonly: bool,
     schemas: &IndexMap<String, SchemaNode>,
 ) -> ArrayItemShape {
-    // Only follow refs we actually expand; kept aliases (`LanguageEnum`) are Plain.
     let resolved = if strip_readonly {
         match item {
             SchemaNode::Ref { name } => match schemas.get(name) {
@@ -938,7 +884,6 @@ fn array_item_shape(
     }
 }
 
-/// Kubb preserve: each mapped arm becomes `(Arm & { discProp: 'value' })`.
 fn discriminated_union_parts(
     items: &[&SchemaNode],
     discriminator: Option<&Discriminator>,
@@ -956,7 +901,6 @@ fn discriminated_union_parts(
     let mut parts = Vec::with_capacity(items.len());
     let mut used_values = std::collections::HashSet::new();
 
-    // Prefer mapping order for stable output.
     for (value, schema_name) in &disc.mapping {
         let Some(item) = items.iter().find(|i| match i {
             SchemaNode::Ref { name } => name == schema_name,
@@ -976,9 +920,8 @@ fn discriminated_union_parts(
             continue;
         };
         if disc.mapping.values().any(|n| n == name) {
-            continue; // already emitted from mapping
+            continue;
         }
-        // Implicit discriminant: schema name as value when mapping omits the arm.
         let base = schema_to_ts(item, naming, strip_readonly, schemas)?;
         let lit = ts_string_literal(name);
         parts.push(format!("({base} & {{ {}: {} }})", disc.property_name, lit));
@@ -992,7 +935,6 @@ fn ts_string_literal(value: &str) -> String {
     format!("'{}'", value.replace('\\', "\\\\").replace('\'', "\\'"))
 }
 
-/// Quote property keys that aren't valid TS identifiers (e.g. `X-Client-Token`).
 fn ts_property_key(name: &str) -> String {
     if is_ts_identifier(name) {
         name.to_string()
@@ -1010,8 +952,6 @@ fn is_ts_identifier(name: &str) -> bool {
     chars.all(|c| c == '_' || c == '$' || c.is_ascii_alphanumeric())
 }
 
-/// Merge consecutive inlined object members of an `allOf` (Kubb adjacent merge).
-/// `$ref` / non-object members stay as separate intersection arms.
 fn merge_adjacent_allof_objects(items: &[SchemaNode]) -> Vec<SchemaNode> {
     let mut out: Vec<SchemaNode> = Vec::new();
     for item in items {
@@ -1072,16 +1012,14 @@ fn nullable_type(base: &str, nullable: bool) -> String {
     if !nullable {
         return base.to_string();
     }
-    // Parens belong on array-of-union at the array site: `(A | B)[] | null`.
-    // Only wrap here when `| null` would bind into a function return type.
-    if base.contains("=>") {
+    let function_type = base.contains("=>");
+    if function_type {
         format!("({base}) | null")
     } else {
         format!("{base} | null")
     }
 }
 
-/// Clear `nullable` on the schema node itself (not nested properties).
 fn items_without_root_nullable(items: &SchemaNode) -> SchemaNode {
     let mut item = items.clone();
     match &mut item {

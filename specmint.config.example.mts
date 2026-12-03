@@ -1,13 +1,3 @@
-// specmint.config.ts — example config for specmint (TS/JS equivalent of specmint.example.toml)
-//
-// Kubb cutover isn't done yet — keep using `yarn generate-api-types` for
-// production generation until it is.
-//
-// Loaded by Node's native TypeScript support (no bundler) when the installed
-// `specmint` binary runs and finds `specmint.config.ts` in the working directory.
-// `defineConfig` is just an identity function for editor autocomplete — see
-// `specmint/config`'s types for the full shape.
-
 import { defineConfig } from "specmint/config";
 
 export default defineConfig({

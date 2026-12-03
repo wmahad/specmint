@@ -1,7 +1,3 @@
-//! The types plugin owns the names of the types it writes and the import path
-//! of its file. The factories and msw plugins import those names, so they get
-//! them from here instead of rebuilding them.
-
 use specmint::adapter::{ParameterLocation, ParsedSpec, parse_openapi};
 use specmint::config::NamingConfig;
 use specmint::naming::Naming;

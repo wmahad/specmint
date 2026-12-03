@@ -1,6 +1,3 @@
-//! Which built-in plugins a config, `--mode` and `--plugins` switch on, and
-//! the errors for configs that can't run. All in memory.
-
 mod common;
 
 use common::config;

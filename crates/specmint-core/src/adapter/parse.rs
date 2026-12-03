@@ -1,8 +1,3 @@
-//! Parse OpenAPI 3.0 YAML/JSON into [`ParsedSpec`] via the typed [`openapiv3`] crate.
-//!
-//! OpenAPI 3.1 `const` is rewritten to `enum: [value]` + `x-const: true` before
-//! deserialize — `openapiv3` drops bare `const` (not part of 3.0).
-
 use indexmap::IndexMap;
 use openapiv3::{
     AdditionalProperties, IntegerFormat, NumberFormat, OpenAPI, Parameter,
@@ -17,7 +12,6 @@ use crate::error::{Error, Result};
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ParseOptions {
-    /// Run semantic OpenAPI checks after typed deserialize.
     pub validate: bool,
 }
 
@@ -35,9 +29,7 @@ pub fn parse_openapi_with_options(bytes: &[u8], opts: ParseOptions) -> Result<Pa
 
 pub(crate) fn load_openapi(bytes: &[u8]) -> Result<OpenAPI> {
     let mut doc = load_document(bytes)?;
-    // Preserve 3.1-style const discriminators that openapiv3 would otherwise drop.
     rewrite_const_to_enum(&mut doc);
-    // OAS 3.1 `type: ["string", "null"]` → `type: string` + `nullable: true`.
     rewrite_nullable_type_arrays(&mut doc);
 
     let bytes = serde_json::to_vec(&doc)?;
@@ -64,7 +56,7 @@ fn convert_spec(spec: OpenAPI) -> Result<ParsedSpec> {
         }
     }
 
-    let components = ComponentsCtx::from_spec(&spec);
+    let components = ComponentLookup::from_spec(&spec);
 
     let mut operations = Vec::new();
     for (path, path_item_ref) in spec.paths.iter() {
@@ -89,12 +81,11 @@ fn convert_spec(spec: OpenAPI) -> Result<ParsedSpec> {
     })
 }
 
-/// Resolve `#/components/{parameters|requestBodies|responses}/Name` for operations.
-struct ComponentsCtx<'a> {
+struct ComponentLookup<'a> {
     components: Option<&'a openapiv3::Components>,
 }
 
-impl<'a> ComponentsCtx<'a> {
+impl<'a> ComponentLookup<'a> {
     fn from_spec(spec: &'a OpenAPI) -> Self {
         Self {
             components: spec.components.as_ref(),
@@ -124,10 +115,7 @@ fn component_ref_name<'a>(reference: &'a str, kind: &str) -> Option<&'a str> {
     let prefix = format!("#/components/{kind}/");
     reference
         .strip_prefix(&prefix)
-        .or_else(|| {
-            // Tolerate refs without the leading `#`.
-            reference.strip_prefix(&format!("/components/{kind}/"))
-        })
+        .or_else(|| reference.strip_prefix(&format!("/components/{kind}/")))
         .filter(|n| !n.is_empty() && !n.contains('/'))
 }
 
@@ -157,7 +145,6 @@ fn looks_like_json(bytes: &[u8]) -> bool {
         .is_some_and(|b| *b == b'{' || *b == b'[')
 }
 
-/// `const: X` → `enum: [X]` + `x-const: true` so typed parse keeps discriminator tags.
 pub(crate) fn rewrite_const_to_enum(value: &mut Value) {
     match value {
         Value::Object(map) => {
@@ -180,7 +167,6 @@ pub(crate) fn rewrite_const_to_enum(value: &mut Value) {
     }
 }
 
-/// OAS 3.1 `type: ["string", "null"]` → `type: "string", nullable: true` for openapiv3.
 pub(crate) fn rewrite_nullable_type_arrays(value: &mut Value) {
     match value {
         Value::Object(map) => {
@@ -217,7 +203,7 @@ fn convert_operation(
     method: &str,
     op: &openapiv3::Operation,
     path_parameters: &[ReferenceOr<Parameter>],
-    components: &ComponentsCtx<'_>,
+    components: &ComponentLookup<'_>,
 ) -> Result<OperationNode> {
     let operation_id = op
         .operation_id
@@ -225,8 +211,6 @@ fn convert_operation(
         .unwrap_or_else(|| synthesize_operation_id(method, path));
 
     let mut parameters = Vec::new();
-    // Path-item parameters apply to all operations under the path (OAS), then
-    // operation parameters. Operation params with the same name+in override.
     for param in path_parameters.iter().chain(op.parameters.iter()) {
         if let Some(p) = convert_parameter(param, components)? {
             if let Some(existing) = parameters
@@ -276,7 +260,7 @@ fn convert_operation(
 
 fn response_schema(
     response: &ReferenceOr<openapiv3::Response>,
-    components: &ComponentsCtx<'_>,
+    components: &ComponentLookup<'_>,
     hint_name: &str,
 ) -> Result<SchemaNode> {
     let resolved = match response {
@@ -288,7 +272,6 @@ fn response_schema(
             if let Some(schema) = first_media_schema(&resp.content) {
                 convert_ref_or_schema(schema, hint_name)
             } else {
-                // Empty bodies still get a status so MSW handlers accept JSON.
                 Ok(SchemaNode::Unknown {
                     description: Some(resp.description.clone()).filter(|s| !s.is_empty()),
                 })
@@ -316,7 +299,7 @@ fn first_media_schema(
 
 fn convert_parameter(
     param: &ReferenceOr<Parameter>,
-    components: &ComponentsCtx<'_>,
+    components: &ComponentLookup<'_>,
 ) -> Result<Option<ParameterNode>> {
     let resolved = match param {
         ReferenceOr::Item(p) => Some(p),
@@ -505,7 +488,6 @@ fn convert_schema(schema: &Schema, hint_name: &str) -> Result<SchemaNode> {
                 .enumerate()
                 .map(|(i, v)| convert_ref_or_schema(v, &format!("{hint_name}AllOf{i}")))
                 .collect::<Result<Vec<_>>>()?;
-            // Kubb: single-member allOf flattens to the member (merge nullable).
             if items.len() == 1 {
                 return Ok(flatten_single_allof(items, nullable));
             }
@@ -553,8 +535,6 @@ fn convert_any_schema(
     nullable: bool,
     description: Option<String>,
 ) -> Result<SchemaNode> {
-    // OAS 3.1 `type: null` (also used in 3.0 specs via anyOf) — openapiv3 has no
-    // Type::Null, so it lands in AnySchema with typ == "null".
     if any_schema.typ.as_deref() == Some("null") {
         return Ok(SchemaNode::Primitive {
             primitive: PrimitiveKind::Null,
@@ -617,7 +597,6 @@ fn convert_any_schema(
         return Ok(SchemaNode::AnyOf { items, nullable });
     }
 
-    // Bare `{}` / freeform catch-all → open object (same as Kubb-ish `any` path).
     let object_type = openapiv3::ObjectType {
         properties: any_schema.properties.clone(),
         required: any_schema.required.clone(),
@@ -674,7 +653,6 @@ fn convert_object(
     }
 
     let mut required = object_type.required.clone();
-    // `const` discriminator tags behave as required literals (Kubb / TS narrowing).
     for property_name in const_properties {
         if !required.iter().any(|name| name == &property_name) {
             required.push(property_name);
@@ -692,7 +670,6 @@ fn convert_object(
         )?)),
     };
 
-    // OAS often uses a bare `{}` for free-form blobs (e.g. `table_config: {}`).
     let additional_properties = if properties.is_empty() && additional_properties.is_none() {
         Some(Box::new(SchemaNode::Unknown { description: None }))
     } else {
@@ -761,9 +738,6 @@ fn enum_value(value: &Value) -> Option<EnumValue> {
     }
 }
 
-/// Kubb NullEnum / enum-with-null:
-/// - `{ enum: [null] }` → null primitive (not empty/`never`)
-/// - `{ enum: […, null] }` → strip null values + set nullable
 fn normalize_enum_node(
     values: Vec<EnumValue>,
     nullable: bool,
@@ -800,7 +774,6 @@ fn normalize_enum_node(
     }
 }
 
-/// Kubb: single-member `allOf` flattens to the member (OR-ing nullable).
 fn flatten_single_allof(mut items: Vec<SchemaNode>, nullable: bool) -> SchemaNode {
     debug_assert_eq!(items.len(), 1);
     let mut item = items.pop().expect("single-member allOf");
@@ -813,7 +786,6 @@ fn flatten_single_allof(mut items: Vec<SchemaNode>, nullable: bool) -> SchemaNod
 fn set_root_nullable(schema: &mut SchemaNode, nullable: bool) {
     match schema {
         SchemaNode::Ref { .. } | SchemaNode::Unknown { .. } => {
-            // Refs can't carry nullable on the node; wrap so `| null` still emits.
             if nullable {
                 *schema = SchemaNode::AllOf {
                     items: vec![std::mem::replace(

@@ -1,11 +1,3 @@
-//! Semantic OpenAPI checks that catch codegen footguns.
-//!
-//! We intentionally do **not** validate against the official OAS 3.0 JSON
-//! Schema meta-document: this API’s schema is tagged `openapi: 3.0.3` but uses
-//! 3.1 `const` (~90×). Meta-schema validation would reject a document we must
-//! accept. Instead we validate on the typed [`openapiv3::OpenAPI`] model:
-//! duplicate ids, unresolved local `$ref`s, and path-param mismatches.
-
 use std::collections::BTreeSet;
 
 use openapiv3::{
@@ -17,7 +9,6 @@ use tracing::warn;
 
 use crate::error::{Error, Result};
 
-/// Run semantic validation. Returns an error listing all problems found.
 pub fn validate_openapi(spec: &OpenAPI) -> Result<()> {
     let mut errors = Vec::new();
 
@@ -77,7 +68,6 @@ impl ComponentCatalogs {
             "responses" => self.responses.contains(name),
             "parameters" => self.parameters.contains(name),
             "requestBodies" => self.request_bodies.contains(name),
-            // Headers / examples / links / callbacks: warn-only later if needed.
             _ => true,
         }
     }
@@ -204,7 +194,6 @@ fn check_local_refs(spec: &OpenAPI, catalogs: &ComponentCatalogs, errors: &mut V
                 ));
             }
         } else if r.starts_with("#/") {
-            // External-ish JSON pointers we don't model — surface as warning, not hard fail.
             warn!(reference = %r, "skipping non-components local $ref during validation");
         }
     }
@@ -214,7 +203,6 @@ fn parse_components_ref(r: &str) -> Option<(&str, &str)> {
     let rest = r.strip_prefix("#/components/")?;
     let (kind, name) = rest.split_once('/')?;
     if name.is_empty() || name.contains('/') {
-        // Nested pointers inside a schema are unusual; treat as non-catalog.
         return None;
     }
     Some((kind, name))
@@ -362,7 +350,6 @@ mod tests {
     fn parse(yaml: &str) -> OpenAPI {
         let mut doc: serde_json::Value =
             serde_json::to_value(serde_yaml::from_str::<serde_yaml::Value>(yaml).unwrap()).unwrap();
-        // Match production: const rewrite before openapiv3 deserialize.
         crate::adapter::parse::rewrite_const_to_enum(&mut doc);
         serde_json::from_value(doc).unwrap()
     }

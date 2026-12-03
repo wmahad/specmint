@@ -1,6 +1,3 @@
-//! napi-rs bindings — thin wrappers around [`specmint::generate::generate`] so the
-//! npm package can call straight into the same pipeline the CLI uses.
-
 use napi_derive::napi;
 
 use specmint::generate::{ConfigSource, GenerateOptions, generate as run_generate};

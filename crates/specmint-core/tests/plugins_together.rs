@@ -1,6 +1,3 @@
-//! Plugins whose files import each other agree on file paths and names, run
-//! on a parsed spec in memory.
-
 mod common;
 
 use common::{PARITY, TINY, assert_imports_resolve, config, files, spec};
@@ -8,7 +5,6 @@ use serde_json::json;
 
 #[test]
 fn factories_and_handlers_only_import_names_their_dependencies_export() {
-    // `formats` has no operations, so it has no operation names to check.
     for (fixture, yaml) in [("tiny", TINY), ("parity", PARITY)] {
         for parser in ["faker", "data"] {
             let cfg = config(json!({

@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-// Downloads the prebuilt native addon for this platform from a GitHub Release
-// (skipped if already built locally). A GitHub token is optional; it only raises
-// the API rate limit.
-
 const GITHUB_REPO = "wmahad/specmint";
 
 import { existsSync } from "node:fs";
@@ -67,7 +63,6 @@ async function downloadViaApi(version, nodeFile, headers) {
 }
 
 async function main() {
-  // Source checkout (the monorepo): build locally instead of downloading.
   if (existsSync(path.join(rootDir, "../../crates/specmint-napi/Cargo.toml"))) {
     return;
   }
@@ -94,7 +89,6 @@ async function main() {
 
   console.log(`specmint: downloading native addon from ${browserUrl}`);
 
-  // Browser download URLs 404 for private repos even with a token, so prefer the API.
   let res = tokenPresent
     ? await downloadViaApi(version, nodeFile, headers)
     : await download(browserUrl, headers);

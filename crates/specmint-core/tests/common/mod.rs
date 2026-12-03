@@ -1,6 +1,3 @@
-//! Runs built-in plugins on a parsed spec in memory: no config files, no disk,
-//! no network.
-
 #![allow(dead_code)]
 
 use std::collections::BTreeMap;
@@ -18,12 +15,10 @@ pub fn spec(yaml: &str) -> ParsedSpec {
     parse_openapi(yaml.as_bytes()).unwrap()
 }
 
-/// A config with `naming` and `plugins` from `json`.
 pub fn config(json: serde_json::Value) -> Config {
     Config::for_plugins(json).unwrap()
 }
 
-/// The files the named plugins write, keyed by path.
 pub fn files(names: &[&str], spec: &ParsedSpec, config: &Config) -> BTreeMap<String, String> {
     let mut files = BTreeMap::new();
     for name in names {
@@ -41,20 +36,16 @@ pub fn files(names: &[&str], spec: &ParsedSpec, config: &Config) -> BTreeMap<Str
     files
 }
 
-/// The one file the named plugin writes.
 pub fn one_file(name: &str, spec: &ParsedSpec, config: &Config) -> String {
     let files = files(&[name], spec, config);
     assert_eq!(files.len(), 1, "{name} wrote {:?}", files.keys());
     files.into_values().next().unwrap()
 }
 
-/// The one file the named plugin writes for `yaml` with no options set.
 pub fn one_file_with_defaults(name: &str, yaml: &str) -> String {
     one_file(name, &spec(yaml), &config(serde_json::json!({})))
 }
 
-/// Every relative import in `importers` points at one of `files` that exports
-/// each imported name.
 pub fn assert_imports_resolve(files: &BTreeMap<String, String>, importers: &[&str]) {
     let import_re = regex::Regex::new(r"import (?:type )?\{([^}]*)\} from '\./([^']+)';").unwrap();
     let export_re = regex::Regex::new(

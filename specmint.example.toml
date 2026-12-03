@@ -1,8 +1,3 @@
-# specmint.toml — example config for specmint
-#
-# Kubb cutover isn't done yet — keep using `yarn generate-api-types` for
-# production generation until it is.
-
 [source]
 # File path **or** http(s) URL — one field:
 #   input = "https://petstore3.swagger.io/api/v3/openapi.json"

@@ -1,7 +1,3 @@
-//! The whole pipeline once: config file → load → parse → every built-in
-//! plugin → files on disk, then a second run that skips the unchanged spec.
-//! Plugin output itself is tested in memory in the `plugin_*` tests.
-
 use std::path::PathBuf;
 
 use tempfile::tempdir;

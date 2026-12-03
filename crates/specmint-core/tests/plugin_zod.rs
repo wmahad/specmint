@@ -1,5 +1,3 @@
-//! The zod plugin, run on a parsed spec in memory.
-
 mod common;
 
 use common::{FORMATS, TINY, config, one_file, one_file_with_defaults, spec};
@@ -129,7 +127,6 @@ components:
 "##,
     );
 
-    // The spec from #112.
     assert!(
         zod.contains("  get forest() { return z.array(treeSchema).optional(); }"),
         "{zod}"
@@ -138,7 +135,6 @@ components:
         zod.contains("export const forestSchema = z.array(z.lazy(() => treeSchema));"),
         "{zod}"
     );
-    // Two array components in a row.
     assert!(
         zod.contains("  get groves() { return z.array(z.array(parkSchema)).optional(); }"),
         "{zod}"
