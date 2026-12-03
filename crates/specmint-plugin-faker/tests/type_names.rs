@@ -1,7 +1,8 @@
 use specmint::adapter::{ParameterLocation, ParsedSpec, parse_openapi};
 use specmint::config::NamingConfig;
 use specmint::naming::Naming;
-use specmint::plugins::{FactoriesOptions, OperationTypeNames, TypesOptions};
+use specmint_plugin_faker::FactoriesOptions;
+use specmint_plugin_ts::{OperationTypeNames, TypesOptions};
 
 const SPEC: &str = r#"
 openapi: 3.0.3

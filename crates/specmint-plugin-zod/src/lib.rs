@@ -1,14 +1,14 @@
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
-use crate::adapter::{EnumValue, ParsedSpec, PrimitiveKind, SchemaNode};
 use serde::Deserialize;
+use specmint::adapter::{EnumValue, ParsedSpec, PrimitiveKind, SchemaNode};
 
-use crate::config::{AffixNamingPatch, AffixNamingRule, CaseStyle, Config};
-use crate::error::Result;
-use crate::naming::{Naming, apply_affix_rule};
-use crate::plugin::{OutputFile, Plugin, PluginContext};
-use crate::plugins::cycles::{CycleKind, Cycles};
+use specmint::config::{AffixNamingPatch, AffixNamingRule, CaseStyle, Config};
+use specmint::cycles::{CycleKind, Cycles};
+use specmint::error::Result;
+use specmint::naming::{Naming, apply_affix_rule};
+use specmint::plugin::{OutputFile, Plugin, PluginContext};
 
 pub struct ZodPlugin;
 

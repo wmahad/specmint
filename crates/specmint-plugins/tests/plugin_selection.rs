@@ -1,10 +1,8 @@
-mod common;
-
-use common::config;
 use serde_json::json;
 use specmint::config::{Config, GenerateMode};
 use specmint::plugin::PluginRegistry;
-use specmint::plugins::builtin;
+use specmint::testing::config;
+use specmint_plugins::builtin;
 
 fn select(
     cfg: &Config,

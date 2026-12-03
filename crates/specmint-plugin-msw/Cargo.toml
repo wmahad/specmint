@@ -1,0 +1,19 @@
+[package]
+name = "specmint-plugin-msw"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "MSW plugin: request handlers"
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+indexmap.workspace = true
+serde.workspace = true
+specmint.workspace = true
+specmint-plugin-faker.workspace = true
+specmint-plugin-ts.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+specmint = { workspace = true, features = ["testing"] }

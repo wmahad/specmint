@@ -1,0 +1,16 @@
+[package]
+name = "specmint-plugin-zod"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Zod plugin: validation schemas"
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+specmint.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+specmint = { workspace = true, features = ["testing"] }

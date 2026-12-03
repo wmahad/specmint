@@ -1,0 +1,19 @@
+[package]
+name = "specmint-plugin-faker"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Factories plugin: faker test-data factories"
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+indexmap.workspace = true
+serde.workspace = true
+specmint.workspace = true
+specmint-plugin-ts.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+toml.workspace = true
+specmint = { workspace = true, features = ["testing"] }

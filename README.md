@@ -87,9 +87,14 @@ A pnpm workspace with Turborepo on top, and a Cargo workspace for the Rust code.
 
 ```
 crates/
-├── specmint-core/   # pipeline: config → source → adapter → naming → plugins → write
-├── specmint-cli/    # Rust CLI, for development and benchmarks
-└── specmint-napi/   # Node addon (cdylib)
+├── specmint-core/          # pipeline: config → source → adapter → naming → plugins → write
+├── specmint-plugin-ts/     # types plugin
+├── specmint-plugin-faker/  # factories plugin
+├── specmint-plugin-msw/    # msw plugin
+├── specmint-plugin-zod/    # zod plugin
+├── specmint-plugins/       # the built-in plugins in one list
+├── specmint-cli/           # Rust CLI, for development and benchmarks
+└── specmint-napi/          # Node addon (cdylib)
 packages/
 └── specmint/        # the npm package users install (bin, config helper, addon loader)
 apps/docs/           # docs site (coming in #4)
@@ -97,7 +102,7 @@ examples/            # example projects (coming in #7)
 benchmarks/          # specmint vs kubb (coming in #9)
 ```
 
-Each Rust crate has a small private `package.json` whose scripts call cargo, so Turborepo can run and cache them. Plugins live in `specmint-core/src/plugins/`, each with its own `[plugins.<name>]` config section; they are compiled into the addon and switched on in config. A plugin runs after the plugins it depends on: factories and zod need types, and msw needs types and factories.
+Each Rust crate has a small private `package.json` whose scripts call cargo, so Turborepo can run and cache them. Each plugin is its own crate with its own `[plugins.<name>]` config section; core never depends on one. `specmint-plugins` lists them for the CLI and the addon, so they are all compiled into one addon and switched on in config (ADR 0001). A plugin runs after the plugins it depends on: factories need types, and msw needs types and factories.
 
 ## Develop
 

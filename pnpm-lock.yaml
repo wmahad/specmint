@@ -175,6 +175,9 @@ importers:
       crate-specmint-core:
         specifier: workspace:*
         version: link:../specmint-core
+      crate-specmint-plugins:
+        specifier: workspace:*
+        version: link:../specmint-plugins
 
   crates/specmint-core: {}
 
@@ -183,6 +186,60 @@ importers:
       crate-specmint-core:
         specifier: workspace:*
         version: link:../specmint-core
+      crate-specmint-plugins:
+        specifier: workspace:*
+        version: link:../specmint-plugins
+
+  crates/specmint-plugin-faker:
+    dependencies:
+      crate-specmint-core:
+        specifier: workspace:*
+        version: link:../specmint-core
+      crate-specmint-plugin-ts:
+        specifier: workspace:*
+        version: link:../specmint-plugin-ts
+
+  crates/specmint-plugin-msw:
+    dependencies:
+      crate-specmint-core:
+        specifier: workspace:*
+        version: link:../specmint-core
+      crate-specmint-plugin-faker:
+        specifier: workspace:*
+        version: link:../specmint-plugin-faker
+      crate-specmint-plugin-ts:
+        specifier: workspace:*
+        version: link:../specmint-plugin-ts
+
+  crates/specmint-plugin-ts:
+    dependencies:
+      crate-specmint-core:
+        specifier: workspace:*
+        version: link:../specmint-core
+
+  crates/specmint-plugin-zod:
+    dependencies:
+      crate-specmint-core:
+        specifier: workspace:*
+        version: link:../specmint-core
+
+  crates/specmint-plugins:
+    dependencies:
+      crate-specmint-core:
+        specifier: workspace:*
+        version: link:../specmint-core
+      crate-specmint-plugin-faker:
+        specifier: workspace:*
+        version: link:../specmint-plugin-faker
+      crate-specmint-plugin-msw:
+        specifier: workspace:*
+        version: link:../specmint-plugin-msw
+      crate-specmint-plugin-ts:
+        specifier: workspace:*
+        version: link:../specmint-plugin-ts
+      crate-specmint-plugin-zod:
+        specifier: workspace:*
+        version: link:../specmint-plugin-zod
 
   packages/specmint:
     devDependencies:

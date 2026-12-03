@@ -1,17 +1,19 @@
+mod faker_expr;
+
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use indexmap::IndexSet;
 use serde::Deserialize;
 
-use crate::adapter::{SchemaMap, SchemaNode};
-use crate::config::{AffixNamingPatch, AffixNamingRule, CaseStyle, Config, OverrideKind};
-use crate::error::Result;
-use crate::naming::{AffixNames, AffixOverride, Naming};
-use crate::plugin::{OutputFile, Plugin, PluginContext};
-use crate::plugins::cycles::Cycles;
-use crate::plugins::faker_expr::{FakerCtx, enum_literal_list, faker_expr};
-use crate::plugins::types::{EnumStyle, OperationTypeNames, TypeStyles, TypesOptions};
+use crate::faker_expr::{FakerCtx, enum_literal_list, faker_expr};
+use specmint::adapter::{SchemaMap, SchemaNode};
+use specmint::config::{AffixNamingPatch, AffixNamingRule, CaseStyle, Config, OverrideKind};
+use specmint::cycles::Cycles;
+use specmint::error::Result;
+use specmint::naming::{AffixNames, AffixOverride, Naming};
+use specmint::plugin::{OutputFile, Plugin, PluginContext};
+use specmint_plugin_ts::{EnumStyle, OperationTypeNames, TypeStyles, TypesOptions};
 
 pub struct FactoriesPlugin;
 
@@ -74,7 +76,7 @@ impl FactoriesOptions {
     }
 
     pub fn import_path(&self) -> String {
-        super::relative_import(&self.file)
+        specmint::write::relative_import(&self.file)
     }
 
     pub fn names(&self) -> Result<FactoryNames> {

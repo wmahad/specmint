@@ -7,6 +7,7 @@
     "lint": "cargo clippy -p specmint-napi --all-targets -- -D warnings"
   },
   "dependencies": {
-    "crate-specmint-core": "workspace:*"
+    "crate-specmint-core": "workspace:*",
+    "crate-specmint-plugins": "workspace:*"
   }
 }

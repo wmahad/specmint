@@ -1,0 +1,16 @@
+{
+  "name": "crate-specmint-plugins",
+  "private": true,
+  "description": "Turborepo wrapper for the Rust crate in this folder (Cargo package `specmint-plugins`). Not published.",
+  "scripts": {
+    "test": "cargo test -p specmint-plugins",
+    "lint": "cargo clippy -p specmint-plugins --all-targets -- -D warnings"
+  },
+  "dependencies": {
+    "crate-specmint-core": "workspace:*",
+    "crate-specmint-plugin-ts": "workspace:*",
+    "crate-specmint-plugin-faker": "workspace:*",
+    "crate-specmint-plugin-msw": "workspace:*",
+    "crate-specmint-plugin-zod": "workspace:*"
+  }
+}

@@ -1,12 +1,11 @@
-mod common;
-
-use common::{TINY, config, one_file, one_file_with_defaults, spec};
 use serde_json::json;
+use specmint::testing::{TINY, config, one_file, one_file_with_defaults, spec};
+use specmint_plugin_msw::MswPlugin;
 
 #[test]
 fn writes_a_handler_per_operation() {
     let handlers = one_file(
-        "msw",
+        &MswPlugin,
         &spec(TINY),
         &config(json!({ "plugins": { "msw": { "parser": "faker", "base_url": "*" } } })),
     );
@@ -40,7 +39,7 @@ fn writes_a_handler_per_operation() {
 #[test]
 fn the_handlers_barrel_is_opt_in() {
     let handlers = one_file(
-        "msw",
+        &MswPlugin,
         &spec(TINY),
         &config(json!({ "plugins": { "msw": { "parser": "data", "handlers_barrel": true } } })),
     );
@@ -54,7 +53,7 @@ fn the_handlers_barrel_is_opt_in() {
 #[test]
 fn the_data_parser_imports_types_and_not_factories() {
     let handlers = one_file(
-        "msw",
+        &MswPlugin,
         &spec(TINY),
         &config(json!({ "plugins": { "msw": { "parser": "data" } } })),
     );
@@ -65,7 +64,7 @@ fn the_data_parser_imports_types_and_not_factories() {
 #[test]
 fn handlers_for_a_default_response_are_valid_typescript() {
     let handlers = one_file_with_defaults(
-        "msw",
+        &MswPlugin,
         r#"
 openapi: 3.0.3
 info: { title: t, version: "1" }
@@ -109,7 +108,7 @@ paths:
 
 #[test]
 fn handlers_without_a_default_response_keep_their_exact_status_type() {
-    let handlers = one_file_with_defaults("msw", TINY);
+    let handlers = one_file_with_defaults(&MswPlugin, TINY);
     assert!(
         handlers.contains("input?: HandlerInput<ListPetsQueryResponse, 200 | 400>,"),
         "{handlers}"

@@ -1,0 +1,17 @@
+[package]
+name = "specmint-plugin-ts"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Types plugin: TypeScript types for a spec"
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+indexmap.workspace = true
+serde.workspace = true
+specmint.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+specmint = { workspace = true, features = ["testing"] }
