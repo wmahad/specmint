@@ -16,7 +16,7 @@ use specmint::cycles::Cycles;
 use specmint::error::Result;
 use specmint::naming::{AffixNames, AffixOverride, Naming};
 use specmint::plugin::{OutputFile, Plugin, PluginContext};
-use specmint_plugin_ts::{EnumStyle, OperationTypeNames, TsOptions, TypeStyles};
+use specmint_plugin_ts::{EnumStyle, OperationTypeNames, TsOptions, TypeNames, TypeStyles};
 
 pub struct FakerPlugin;
 
@@ -132,6 +132,7 @@ fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<Strin
     let types = TsOptions::from_config(ctx.config)?;
     let types_file = types.import_path();
     let type_styles = types.styles()?;
+    let type_refs = TypeNames::new(naming, &type_styles, &spec.schemas);
     let schemas: &SchemaMap = &spec.schemas;
     let cycles = Cycles::new(schemas);
     let factory_names = cfg.names()?;
@@ -145,7 +146,7 @@ fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<Strin
 
     let mut type_names: IndexSet<String> = IndexSet::new();
     for (name, _) in schemas {
-        type_names.insert(naming.schema_type_name(name));
+        type_names.insert(type_refs.of(name));
     }
     for operation in &spec.operations {
         let names = OperationTypeNames::new(naming, operation);
@@ -169,8 +170,8 @@ fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<Strin
     out.push('\n');
 
     for (schema_name, schema) in schemas {
-        let type_name = naming.schema_type_name(schema_name);
-        let factory = factory_names.name(&type_name);
+        let factory = factory_names.name(&naming.schema_type_name(schema_name));
+        let type_name = type_refs.of(schema_name);
         write_schema_factory(
             &mut out,
             &factory,

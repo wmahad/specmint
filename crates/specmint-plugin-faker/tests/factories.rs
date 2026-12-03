@@ -104,12 +104,23 @@ fn enum_factories_match_the_enum_style_the_types_plugin_writes() {
         "a TypeScript enum needs its string literals cast to the enum type:\n{enums}"
     );
 
-    for style in ["literal", "asConst"] {
-        let literals = factories_for(json!({ "enum": { "type": style } }));
+    let literals = factories_for(json!({ "enum": { "type": "literal" } }));
+    assert!(
+        literals.contains("faker.helpers.arrayElement<AccountTypeEnum>(['free', 'paid']);"),
+        "{literals}"
+    );
+
+    for as_const in [
+        factories_for(json!({ "enum": { "type": "asConst" } })),
+        factories_for(json!({})),
+    ] {
         assert!(
-            literals.contains("faker.helpers.arrayElement<AccountTypeEnum>(['free', 'paid']);"),
-            "{style}: {literals}"
+            as_const.contains(
+                "export function createAccountTypeEnum(value?: AccountTypeEnumKey): AccountTypeEnumKey {\n  return value ?? faker.helpers.arrayElement<AccountTypeEnumKey>(['free', 'paid']);"
+            ),
+            "an as-const enum's factory returns its Key type:\n{as_const}"
         );
+        assert!(as_const.contains("  AccountTypeEnumKey,\n"), "{as_const}");
     }
 
     let mixed = factories_for(json!({

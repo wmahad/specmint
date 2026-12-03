@@ -110,6 +110,48 @@ impl TypeStyles {
             .find_map(|ovr| ovr.syntax_type)
             .unwrap_or(self.syntax)
     }
+
+    pub fn writes_as_const_object(&self, schema_name: &str, schema: &SchemaNode) -> bool {
+        matches!(
+            schema,
+            SchemaNode::Enum {
+                is_const: false,
+                ..
+            }
+        ) && self.enum_style(schema_name) == EnumStyle::AsConst
+    }
+}
+
+const AS_CONST_TYPE_SUFFIX: &str = "Key";
+
+pub struct TypeNames<'a> {
+    pub naming: &'a Naming,
+    styles: &'a TypeStyles,
+    schemas: &'a IndexMap<String, SchemaNode>,
+}
+
+impl<'a> TypeNames<'a> {
+    pub fn new(
+        naming: &'a Naming,
+        styles: &'a TypeStyles,
+        schemas: &'a IndexMap<String, SchemaNode>,
+    ) -> Self {
+        Self {
+            naming,
+            styles,
+            schemas,
+        }
+    }
+
+    pub fn of(&self, schema_name: &str) -> String {
+        let declared = self.naming.schema_type_name(schema_name);
+        match self.schemas.get(schema_name) {
+            Some(schema) if self.styles.writes_as_const_object(schema_name, schema) => {
+                format!("{declared}{AS_CONST_TYPE_SUFFIX}")
+            }
+            _ => declared,
+        }
+    }
 }
 
 fn default_true() -> bool {
@@ -121,7 +163,7 @@ fn default_output() -> PluginOutput {
 }
 
 fn default_enum_style() -> EnumStyle {
-    EnumStyle::Enum
+    EnumStyle::AsConst
 }
 
 impl Default for TsOptions {
@@ -240,7 +282,9 @@ impl Plugin for TsPlugin {
 
     fn generate(&self, ctx: &PluginContext<'_>) -> Result<Vec<OutputFile>> {
         let options = TsOptions::from_config(ctx.config)?;
-        let body = render_types(ctx.spec, ctx.naming, &options)?;
+        let styles = options.styles()?;
+        let names = TypeNames::new(ctx.naming, &styles, &ctx.spec.schemas);
+        let body = render_types(ctx.spec, &names, &options)?;
         let contents = if options.compact {
             compact_blank_lines(&body)
         } else {
@@ -254,21 +298,20 @@ impl Plugin for TsPlugin {
     }
 }
 
-fn render_types(spec: &ParsedSpec, naming: &Naming, types_cfg: &TsOptions) -> Result<String> {
+fn render_types(spec: &ParsedSpec, names: &TypeNames<'_>, types_cfg: &TsOptions) -> Result<String> {
     let mut out = String::new();
-    let styles = types_cfg.styles()?;
 
     for (name, schema) in &spec.schemas {
-        let type_name = naming.schema_type_name(name);
-        let enum_style = styles.enum_style(name);
-        let syntax = styles.syntax(name);
+        let type_name = names.naming.schema_type_name(name);
+        let enum_style = names.styles.enum_style(name);
+        let syntax = names.styles.syntax(name);
         write_declaration(
             &mut out,
             name,
             &type_name,
             schema,
             &TypeRenderCtx {
-                naming,
+                names,
                 enum_style,
                 syntax,
                 strip_readonly: false,
@@ -279,14 +322,14 @@ fn render_types(spec: &ParsedSpec, naming: &Naming, types_cfg: &TsOptions) -> Re
     }
 
     for op in &spec.operations {
-        let names = OperationTypeNames::new(naming, op);
+        let op_names = OperationTypeNames::new(names.naming, op);
 
         for location in [
             ParameterLocation::Query,
             ParameterLocation::Path,
             ParameterLocation::Header,
         ] {
-            let group_name = names
+            let group_name = op_names
                 .params(location)
                 .expect("written locations have a name");
             write_param_group(
@@ -294,7 +337,7 @@ fn render_types(spec: &ParsedSpec, naming: &Naming, types_cfg: &TsOptions) -> Re
                 &group_name,
                 &op.parameters,
                 location,
-                naming,
+                names,
                 &spec.schemas,
             )?;
         }
@@ -302,20 +345,21 @@ fn render_types(spec: &ParsedSpec, naming: &Naming, types_cfg: &TsOptions) -> Re
         for (code, schema) in &op.responses {
             write_response_type(
                 &mut out,
-                &names.response(code),
+                &op_names.response(code),
                 schema,
-                naming,
+                names,
                 &spec.schemas,
             )?;
         }
 
-        if let (Some(alias), Some(code)) = (names.success_response(), names.success_status()) {
-            let _ = writeln!(out, "export type {alias} = {};", names.response(code));
+        if let (Some(alias), Some(code)) = (op_names.success_response(), op_names.success_status())
+        {
+            let _ = writeln!(out, "export type {alias} = {};", op_names.response(code));
             out.push('\n');
         }
 
-        if let (Some(request), Some(body)) = (names.request(), &op.request_body) {
-            let ts = schema_to_ts(body, naming, types_cfg.strip_readonly, &spec.schemas)?;
+        if let (Some(request), Some(body)) = (op_names.request(), &op.request_body) {
+            let ts = schema_to_ts(body, names, types_cfg.strip_readonly, &spec.schemas)?;
             let _ = writeln!(out, "export type {request} = {ts};");
             out.push('\n');
         }
@@ -329,7 +373,7 @@ fn write_param_group(
     group_name: &str,
     parameters: &[ParameterNode],
     location: ParameterLocation,
-    naming: &Naming,
+    names: &TypeNames<'_>,
     schemas: &indexmap::IndexMap<String, SchemaNode>,
 ) -> Result<()> {
     let params: Vec<_> = parameters
@@ -344,11 +388,11 @@ fn write_param_group(
     for p in &params {
         let ts = if let Some(values) = enum_values_of(&p.schema) {
             let enum_name = format!("{group_name}{}", to_case(&p.name, CaseStyle::PascalCase));
-            write_string_enum(out, &enum_name, values, naming)?;
+            write_string_enum(out, &enum_name, values, names)?;
             out.push('\n');
             enum_name
         } else {
-            schema_to_ts(&p.schema, naming, false, schemas)?
+            schema_to_ts(&p.schema, names, false, schemas)?
         };
         fields.push((p.name.as_str(), !p.required, ts));
     }
@@ -371,7 +415,7 @@ fn write_response_type(
     out: &mut String,
     type_name: &str,
     schema: &SchemaNode,
-    naming: &Naming,
+    names: &TypeNames<'_>,
     schemas: &indexmap::IndexMap<String, SchemaNode>,
 ) -> Result<()> {
     let error_code_name = format!("{type_name}ErrorCode");
@@ -379,18 +423,18 @@ fn write_response_type(
     if let Some(values) = collect_error_code_values(schema)
         && !values.is_empty()
     {
-        write_string_enum(out, &error_code_name, &values, naming)?;
+        write_string_enum(out, &error_code_name, &values, names)?;
         out.push('\n');
         let rewritten = rewrite_error_code_refs(schema, &error_code_name);
         let rewritten = rewritten.without_write_only();
-        let ts = schema_to_ts(&rewritten, naming, false, schemas)?;
+        let ts = schema_to_ts(&rewritten, names, false, schemas)?;
         let _ = writeln!(out, "export type {type_name} = {ts};");
         out.push('\n');
         return Ok(());
     }
 
     let schema = schema.without_write_only();
-    let ts = schema_to_ts(&schema, naming, false, schemas)?;
+    let ts = schema_to_ts(&schema, names, false, schemas)?;
     let _ = writeln!(out, "export type {type_name} = {ts};");
     out.push('\n');
     Ok(())
@@ -400,13 +444,13 @@ fn write_string_enum(
     out: &mut String,
     type_name: &str,
     values: &[EnumValue],
-    naming: &Naming,
+    names: &TypeNames<'_>,
 ) -> Result<()> {
     let _ = writeln!(out, "export enum {type_name} {{");
     for value in values {
         match value {
             EnumValue::String(s) => {
-                let member = naming.enum_member_name(type_name, s);
+                let member = names.naming.enum_member_name(type_name, s);
                 let _ = writeln!(out, "  {member} = '{s}',");
             }
             EnumValue::Number(n) => {
@@ -543,7 +587,7 @@ fn rewrite_error_code_refs(schema: &SchemaNode, error_code_name: &str) -> Schema
 }
 
 struct TypeRenderCtx<'a> {
-    naming: &'a Naming,
+    names: &'a TypeNames<'a>,
     enum_style: EnumStyle,
     syntax: ObjectSyntax,
     strip_readonly: bool,
@@ -557,7 +601,7 @@ fn write_declaration(
     schema: &SchemaNode,
     ctx: &TypeRenderCtx<'_>,
 ) -> Result<()> {
-    let naming = ctx.naming;
+    let names = ctx.names;
     let enum_style = ctx.enum_style;
     let syntax = ctx.syntax;
     let strip_readonly = ctx.strip_readonly;
@@ -568,7 +612,10 @@ fn write_declaration(
             for value in values {
                 match value {
                     EnumValue::String(s) => {
-                        let member = naming.enum_member_name_for_schema(schema_name, type_name, s);
+                        let member =
+                            names
+                                .naming
+                                .enum_member_name_for_schema(schema_name, type_name, s);
                         let _ = writeln!(out, "  {member} = '{s}',");
                     }
                     EnumValue::Number(n) => {
@@ -586,11 +633,27 @@ fn write_declaration(
             }
             let _ = writeln!(out, "}}");
         }
-        (SchemaNode::Enum { values, .. }, EnumStyle::Literal | EnumStyle::AsConst)
-            if values.len() == 1 =>
+        (SchemaNode::Enum { values, .. }, EnumStyle::AsConst)
+            if names.styles.writes_as_const_object(schema_name, schema) =>
         {
-            let ts = schema_to_ts(schema, naming, strip_readonly, schemas)?;
-            let _ = writeln!(out, "export type {type_name} = {ts};");
+            let object_name = as_const_object_name(type_name);
+            let _ = writeln!(out, "export const {object_name} = {{");
+            for value in values {
+                let (key, literal) = match value {
+                    EnumValue::String(s) => (s.clone(), ts_string_literal(s)),
+                    EnumValue::Number(n) => (n.to_string(), n.to_string()),
+                    EnumValue::Bool(b) => (b.to_string(), b.to_string()),
+                    EnumValue::Null => continue,
+                };
+                let _ = writeln!(out, "  {}: {literal},", ts_property_key(&key));
+            }
+            let _ = writeln!(out, "}} as const;");
+            out.push('\n');
+            let _ = writeln!(
+                out,
+                "export type {} = (typeof {object_name})[keyof typeof {object_name}];",
+                names.of(schema_name)
+            );
         }
         (
             SchemaNode::Object {
@@ -598,11 +661,11 @@ fn write_declaration(
             },
             _,
         ) if syntax == ObjectSyntax::Interface => {
-            let body = object_interface_body(schema, naming, strip_readonly, schemas)?;
+            let body = object_interface_body(schema, names, strip_readonly, schemas)?;
             let _ = writeln!(out, "export interface {type_name} {body}");
         }
         _ => {
-            let ts = schema_to_ts(schema, naming, strip_readonly, schemas)?;
+            let ts = schema_to_ts(schema, names, strip_readonly, schemas)?;
             let _ = writeln!(out, "export type {type_name} = {ts};");
         }
     }
@@ -611,7 +674,7 @@ fn write_declaration(
 
 fn object_interface_body(
     schema: &SchemaNode,
-    naming: &Naming,
+    names: &TypeNames<'_>,
     strip_readonly: bool,
     schemas: &indexmap::IndexMap<String, SchemaNode>,
 ) -> Result<String> {
@@ -636,7 +699,7 @@ fn object_interface_body(
             continue;
         }
         let optional = !required.iter().any(|r| r == prop);
-        let ts = schema_to_ts(prop_schema, naming, strip_readonly, schemas)?;
+        let ts = schema_to_ts(prop_schema, names, strip_readonly, schemas)?;
         let key = ts_property_key(prop);
         if let Some(desc) = prop_schema_description(prop_schema) {
             let _ = writeln!(body, "  /**");
@@ -650,7 +713,7 @@ fn object_interface_body(
         }
     }
     if let Some(additional) = additional_properties {
-        let ts = schema_to_ts(additional, naming, strip_readonly, schemas)?;
+        let ts = schema_to_ts(additional, names, strip_readonly, schemas)?;
         let _ = writeln!(body, "  [key: string]: {ts};");
     }
     body.push('}');
@@ -659,7 +722,7 @@ fn object_interface_body(
 
 fn schema_to_ts(
     schema: &SchemaNode,
-    naming: &Naming,
+    names: &TypeNames<'_>,
     strip_readonly: bool,
     schemas: &indexmap::IndexMap<String, SchemaNode>,
 ) -> Result<String> {
@@ -669,9 +732,9 @@ fn schema_to_ts(
                 && let Some(resolved) = schemas.get(name)
                 && ref_should_expand_for_strip_readonly(resolved)
             {
-                return schema_to_ts(resolved, naming, true, schemas);
+                return schema_to_ts(resolved, names, true, schemas);
             }
-            Ok(naming.schema_type_name(name))
+            Ok(names.of(name))
         }
         SchemaNode::Primitive {
             primitive,
@@ -690,7 +753,7 @@ fn schema_to_ts(
             items, nullable, ..
         } => {
             let item = items_without_root_nullable(items);
-            let inner = schema_to_ts(&item, naming, strip_readonly, schemas)?;
+            let inner = schema_to_ts(&item, names, strip_readonly, schemas)?;
             let shape = array_item_shape(&item, strip_readonly, schemas);
             let array_ty = match shape {
                 ArrayItemShape::UnionOrIntersection => format!("({inner})[]"),
@@ -714,7 +777,7 @@ fn schema_to_ts(
                             return Ok(nullable_type("any", *nullable));
                         }
                         other => {
-                            let ts = schema_to_ts(other, naming, strip_readonly, schemas)?;
+                            let ts = schema_to_ts(other, names, strip_readonly, schemas)?;
                             return Ok(nullable_type(&format!("Record<string, {ts}>"), *nullable));
                         }
                     }
@@ -727,7 +790,7 @@ fn schema_to_ts(
                     continue;
                 }
                 let optional = !required.iter().any(|r| r == prop);
-                let ts = schema_to_ts(prop_schema, naming, strip_readonly, schemas)?;
+                let ts = schema_to_ts(prop_schema, names, strip_readonly, schemas)?;
                 let key = ts_property_key(prop);
                 if let Some(desc) = prop_schema_description(prop_schema) {
                     let _ = writeln!(body, "  /**");
@@ -741,7 +804,7 @@ fn schema_to_ts(
                 }
             }
             if let Some(additional) = additional_properties {
-                let ts = schema_to_ts(additional, naming, strip_readonly, schemas)?;
+                let ts = schema_to_ts(additional, names, strip_readonly, schemas)?;
                 let _ = writeln!(body, "  [key: string]: {ts};");
             }
             body.push('}');
@@ -768,13 +831,13 @@ fn schema_to_ts(
         }
         SchemaNode::AllOf { items, nullable } => {
             if items.len() == 1 {
-                let ts = schema_to_ts(&items[0], naming, strip_readonly, schemas)?;
+                let ts = schema_to_ts(&items[0], names, strip_readonly, schemas)?;
                 return Ok(nullable_type(&ts, *nullable));
             }
             let merged = merge_adjacent_allof_objects(items);
             let parts = merged
                 .iter()
-                .map(|i| schema_to_ts(i, naming, strip_readonly, schemas))
+                .map(|i| schema_to_ts(i, names, strip_readonly, schemas))
                 .collect::<Result<Vec<_>>>()?;
             Ok(nullable_type(&parts.join(" & "), *nullable))
         }
@@ -805,7 +868,7 @@ fn schema_to_ts(
             let parts = discriminated_union_parts(
                 &non_null,
                 discriminator.as_ref(),
-                naming,
+                names,
                 strip_readonly,
                 schemas,
             )?;
@@ -833,7 +896,7 @@ fn schema_to_ts(
             }
             let parts = non_null
                 .iter()
-                .map(|i| schema_to_ts(i, naming, strip_readonly, schemas))
+                .map(|i| schema_to_ts(i, names, strip_readonly, schemas))
                 .collect::<Result<Vec<_>>>()?;
             Ok(nullable_type(&parts.join(" | "), saw_null))
         }
@@ -913,14 +976,14 @@ fn array_item_shape(
 fn discriminated_union_parts(
     items: &[&SchemaNode],
     discriminator: Option<&Discriminator>,
-    naming: &Naming,
+    names: &TypeNames<'_>,
     strip_readonly: bool,
     schemas: &IndexMap<String, SchemaNode>,
 ) -> Result<Vec<String>> {
     let Some(disc) = discriminator else {
         return items
             .iter()
-            .map(|i| schema_to_ts(i, naming, strip_readonly, schemas))
+            .map(|i| schema_to_ts(i, names, strip_readonly, schemas))
             .collect();
     };
 
@@ -935,20 +998,20 @@ fn discriminated_union_parts(
             continue;
         };
         used_values.insert(value.as_str());
-        let base = schema_to_ts(item, naming, strip_readonly, schemas)?;
+        let base = schema_to_ts(item, names, strip_readonly, schemas)?;
         let lit = ts_string_literal(value);
         parts.push(format!("({base} & {{ {}: {} }})", disc.property_name, lit));
     }
 
     for item in items {
         let SchemaNode::Ref { name } = item else {
-            parts.push(schema_to_ts(item, naming, strip_readonly, schemas)?);
+            parts.push(schema_to_ts(item, names, strip_readonly, schemas)?);
             continue;
         };
         if disc.mapping.values().any(|n| n == name) {
             continue;
         }
-        let base = schema_to_ts(item, naming, strip_readonly, schemas)?;
+        let base = schema_to_ts(item, names, strip_readonly, schemas)?;
         let lit = ts_string_literal(name);
         parts.push(format!("({base} & {{ {}: {} }})", disc.property_name, lit));
     }
@@ -956,6 +1019,142 @@ fn discriminated_union_parts(
     let _ = used_values;
     Ok(parts)
 }
+
+fn as_const_object_name(type_name: &str) -> String {
+    let name = kubb_camel_case(type_name);
+    let starts_with_digit = name.chars().next().is_none_or(|c| c.is_ascii_digit());
+    if starts_with_digit || RESERVED_VAR_NAMES.contains(&name.as_str()) {
+        format!("_{name}")
+    } else {
+        name
+    }
+}
+
+fn kubb_camel_case(text: &str) -> String {
+    let chars: Vec<char> = text.trim().chars().collect();
+    let mut spaced = String::with_capacity(chars.len() * 2);
+    for (i, &c) in chars.iter().enumerate() {
+        let prev = i.checked_sub(1).map(|p| chars[p]);
+        let next = chars.get(i + 1).copied();
+        let lower_or_digit_then_upper = prev
+            .is_some_and(|p| p.is_ascii_lowercase() || p.is_ascii_digit())
+            && c.is_ascii_uppercase();
+        let acronym_then_word = prev.is_some_and(|p| p.is_ascii_uppercase())
+            && c.is_ascii_uppercase()
+            && next.is_some_and(|n| n.is_ascii_lowercase());
+        if lower_or_digit_then_upper || acronym_then_word {
+            spaced.push(' ');
+        }
+        spaced.push(c);
+    }
+    spaced
+        .split(|c: char| c.is_whitespace() || "-_./\\:".contains(c))
+        .filter(|word| !word.is_empty())
+        .enumerate()
+        .map(|(i, word)| {
+            if word.chars().count() > 1 && word == word.to_uppercase() {
+                return word.to_string();
+            }
+            let mut rest = word.chars();
+            let head = rest.next().map_or_else(String::new, |h| {
+                if i == 0 {
+                    h.to_lowercase().collect()
+                } else {
+                    h.to_uppercase().collect()
+                }
+            });
+            head + rest.as_str()
+        })
+        .collect::<String>()
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .collect()
+}
+
+const RESERVED_VAR_NAMES: &[&str] = &[
+    "abstract",
+    "arguments",
+    "await",
+    "boolean",
+    "break",
+    "byte",
+    "case",
+    "catch",
+    "char",
+    "class",
+    "const",
+    "continue",
+    "debugger",
+    "default",
+    "delete",
+    "do",
+    "double",
+    "else",
+    "enum",
+    "eval",
+    "export",
+    "extends",
+    "false",
+    "final",
+    "finally",
+    "float",
+    "for",
+    "function",
+    "goto",
+    "if",
+    "implements",
+    "import",
+    "in",
+    "instanceof",
+    "int",
+    "interface",
+    "let",
+    "long",
+    "native",
+    "new",
+    "null",
+    "package",
+    "private",
+    "protected",
+    "public",
+    "return",
+    "short",
+    "static",
+    "super",
+    "switch",
+    "synchronized",
+    "this",
+    "throw",
+    "throws",
+    "transient",
+    "true",
+    "try",
+    "typeof",
+    "var",
+    "void",
+    "volatile",
+    "while",
+    "with",
+    "yield",
+    "Array",
+    "Date",
+    "hasOwnProperty",
+    "Infinity",
+    "isFinite",
+    "isNaN",
+    "isPrototypeOf",
+    "length",
+    "Math",
+    "name",
+    "NaN",
+    "Number",
+    "Object",
+    "prototype",
+    "String",
+    "toString",
+    "undefined",
+    "valueOf",
+];
 
 fn ts_string_literal(value: &str) -> String {
     format!("'{}'", value.replace('\\', "\\\\").replace('\'', "\\'"))

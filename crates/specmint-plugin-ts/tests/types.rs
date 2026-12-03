@@ -193,3 +193,106 @@ fn a_custom_file_name_is_the_file_it_writes() {
     let files = specmint::testing::files(&[&TsPlugin], &spec(TINY), &cfg);
     assert_eq!(files.keys().collect::<Vec<_>>(), ["api-types.ts"]);
 }
+
+const ENUM_SPEC: &str = r##"
+openapi: 3.0.3
+info: { title: enums, version: "1" }
+paths: {}
+components:
+  schemas:
+    PetStatus:
+      type: string
+      enum: [available, pending, sold]
+    ProxyHostALPN:
+      type: string
+      enum: ["", h3, "http/1.1"]
+    Default:
+      type: integer
+      enum: [1, 2]
+    Mode:
+      type: string
+      enum: [only]
+    Status:
+      type: string
+      const: active
+    Pet:
+      type: object
+      required: [status]
+      properties:
+        status:
+          $ref: "#/components/schemas/PetStatus"
+        history:
+          type: array
+          items:
+            $ref: "#/components/schemas/PetStatus"
+"##;
+
+fn enum_types(ts: serde_json::Value) -> String {
+    one_file(
+        &TsPlugin,
+        &spec(ENUM_SPEC),
+        &config(json!({ "plugins": { "ts": ts } })),
+    )
+}
+
+#[test]
+fn enums_default_to_an_as_const_object_with_a_key_type_like_kubb() {
+    let types = enum_types(json!({ "compact": false }));
+
+    assert!(
+        types.contains(
+            "export const petStatus = {\n  available: 'available',\n  pending: 'pending',\n  sold: 'sold',\n} as const;\n\nexport type PetStatusKey = (typeof petStatus)[keyof typeof petStatus];\n"
+        ),
+        "{types}"
+    );
+    assert!(
+        types.contains("  status: PetStatusKey;") && types.contains("  history?: PetStatusKey[];"),
+        "references use the Key type:\n{types}"
+    );
+    assert!(!types.contains("export enum"), "{types}");
+}
+
+#[test]
+fn as_const_names_and_keys_follow_kubb_casing_and_quoting() {
+    let types = enum_types(json!({ "enum": { "type": "asConst" } }));
+
+    assert!(
+        types.contains(
+            "export const proxyHostALPN = {\n  '': '',\n  h3: 'h3',\n  'http/1.1': 'http/1.1',\n} as const;"
+        ),
+        "{types}"
+    );
+    assert!(
+        types.contains("export const _default = {\n  '1': 1,\n  '2': 2,\n} as const;"),
+        "{types}"
+    );
+    assert!(
+        types.contains("export type DefaultKey = (typeof _default)[keyof typeof _default];"),
+        "{types}"
+    );
+    assert!(
+        types.contains("export const mode = {\n  only: 'only',\n} as const;"),
+        "a single-value enum is still an enum:\n{types}"
+    );
+    assert!(
+        types.contains("export type Status = 'active';")
+            && !types.contains("export type StatusKey"),
+        "a const is a literal type, as in kubb:\n{types}"
+    );
+}
+
+#[test]
+fn enum_and_literal_styles_still_write_their_own_shapes() {
+    let enums = enum_types(json!({ "enum": { "type": "enum" } }));
+    assert!(enums.contains("export enum PetStatus {"), "{enums}");
+    assert!(enums.contains("  status: PetStatus;"), "{enums}");
+    assert!(!enums.contains("as const"), "{enums}");
+
+    let literals = enum_types(json!({ "enum": { "type": "literal" } }));
+    assert!(
+        literals.contains("export type PetStatus = 'available' | 'pending' | 'sold';"),
+        "{literals}"
+    );
+    assert!(literals.contains("  status: PetStatus;"), "{literals}");
+    assert!(!literals.contains("as const"), "{literals}");
+}

@@ -390,7 +390,12 @@ fn convert_schema(schema: &Schema, hint_name: &str) -> Result<SchemaNode> {
                         None => EnumValue::Null,
                     })
                     .collect();
-                return Ok(normalize_enum_node(values, nullable, description));
+                return Ok(normalize_enum_node(
+                    values,
+                    nullable,
+                    description,
+                    declares_const(&schema.schema_data),
+                ));
             }
             Ok(SchemaNode::Primitive {
                 primitive: PrimitiveKind::String,
@@ -411,7 +416,12 @@ fn convert_schema(schema: &Schema, hint_name: &str) -> Result<SchemaNode> {
                         None => EnumValue::Null,
                     })
                     .collect();
-                return Ok(normalize_enum_node(values, nullable, description));
+                return Ok(normalize_enum_node(
+                    values,
+                    nullable,
+                    description,
+                    declares_const(&schema.schema_data),
+                ));
             }
             Ok(SchemaNode::Primitive {
                 primitive: PrimitiveKind::Number,
@@ -432,7 +442,12 @@ fn convert_schema(schema: &Schema, hint_name: &str) -> Result<SchemaNode> {
                         None => EnumValue::Null,
                     })
                     .collect();
-                return Ok(normalize_enum_node(values, nullable, description));
+                return Ok(normalize_enum_node(
+                    values,
+                    nullable,
+                    description,
+                    declares_const(&schema.schema_data),
+                ));
             }
             Ok(SchemaNode::Primitive {
                 primitive: PrimitiveKind::Integer,
@@ -453,7 +468,12 @@ fn convert_schema(schema: &Schema, hint_name: &str) -> Result<SchemaNode> {
                         None => EnumValue::Null,
                     })
                     .collect();
-                return Ok(normalize_enum_node(values, nullable, description));
+                return Ok(normalize_enum_node(
+                    values,
+                    nullable,
+                    description,
+                    declares_const(&schema.schema_data),
+                ));
             }
             Ok(SchemaNode::Primitive {
                 primitive: PrimitiveKind::Boolean,
@@ -551,7 +571,12 @@ fn convert_any_schema(
             .iter()
             .filter_map(enum_value)
             .collect();
-        return Ok(normalize_enum_node(values, nullable, description));
+        return Ok(normalize_enum_node(
+            values,
+            nullable,
+            description,
+            declares_const(schema_data),
+        ));
     }
     if !any_schema.all_of.is_empty() {
         let items = any_schema
@@ -738,10 +763,19 @@ fn enum_value(value: &Value) -> Option<EnumValue> {
     }
 }
 
+fn declares_const(schema_data: &openapiv3::SchemaData) -> bool {
+    schema_data
+        .extensions
+        .get("x-const")
+        .and_then(Value::as_bool)
+        == Some(true)
+}
+
 fn normalize_enum_node(
     values: Vec<EnumValue>,
     nullable: bool,
     description: Option<String>,
+    is_const: bool,
 ) -> SchemaNode {
     let mut saw_null = nullable;
     let non_null: Vec<EnumValue> = values
@@ -771,6 +805,7 @@ fn normalize_enum_node(
         values: non_null,
         nullable: saw_null,
         description,
+        is_const,
     }
 }
 
