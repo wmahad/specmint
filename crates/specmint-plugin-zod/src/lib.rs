@@ -17,7 +17,9 @@ pub struct ZodPlugin;
 pub struct ZodOptions {
     #[serde(default = "default_output")]
     pub output: PluginOutput,
-    #[serde(default = "default_true")]
+    #[serde(default = "default_import_path")]
+    pub import_path: String,
+    #[serde(default)]
     pub inferred: bool,
     #[serde(default)]
     pub naming: AffixNamingPatch,
@@ -35,15 +37,16 @@ fn default_output() -> PluginOutput {
     PluginOutput::new("zod.ts")
 }
 
-fn default_true() -> bool {
-    true
+fn default_import_path() -> String {
+    "zod".into()
 }
 
 impl Default for ZodOptions {
     fn default() -> Self {
         Self {
             output: default_output(),
-            inferred: true,
+            import_path: default_import_path(),
+            inferred: false,
             naming: AffixNamingPatch::default(),
         }
     }
@@ -56,6 +59,18 @@ impl ZodOptions {
 
     pub fn schema_name(&self, type_name: &str) -> String {
         apply_affix_rule(type_name, &default_naming().apply_patch(&self.naming))
+    }
+
+    pub fn inferred_type_name(&self, type_name: &str) -> String {
+        format!("{type_name}SchemaType")
+    }
+
+    fn import_line(&self) -> String {
+        let path = &self.import_path;
+        match path.as_str() {
+            "zod" | "zod/mini" => format!("import * as z from '{path}';"),
+            _ => format!("import {{ z }} from '{path}';"),
+        }
     }
 }
 
@@ -86,7 +101,7 @@ impl Plugin for ZodPlugin {
 
 fn render_zod(spec: &ParsedSpec, naming: &Naming, zod: &ZodOptions) -> Result<String> {
     let mut out = String::new();
-    let _ = writeln!(out, "import {{ z }} from 'zod';");
+    let _ = writeln!(out, "{}", zod.import_line());
     out.push('\n');
 
     let cycles = Cycles::new(&spec.schemas);
@@ -103,11 +118,8 @@ fn render_zod(spec: &ParsedSpec, naming: &Naming, zod: &ZodOptions) -> Result<St
         let expr = schema_to_zod(schema, ctx)?;
         let _ = writeln!(out, "export const {zod_name} = {expr};");
         if zod.inferred {
-            let type_name = naming.schema_type_name(name);
-            let _ = writeln!(
-                out,
-                "export type {type_name}FromZod = z.infer<typeof {zod_name}>;"
-            );
+            let type_name = zod.inferred_type_name(&naming.schema_type_name(name));
+            let _ = writeln!(out, "export type {type_name} = z.infer<typeof {zod_name}>;");
         }
         out.push('\n');
     }
@@ -183,13 +195,14 @@ fn schema_to_zod(schema: &SchemaNode, ctx: ZodCtx<'_>) -> Result<String> {
         } => {
             let mut expr = match primitive {
                 PrimitiveKind::String => match format.as_deref() {
-                    Some("uuid") => "z.string().uuid()".into(),
-                    Some("email") => "z.string().email()".into(),
-                    Some("uri") | Some("url") => "z.string().url()".into(),
-                    Some("date-time") => "z.string().datetime({ offset: true })".into(),
+                    Some("uuid") => "z.uuid()".into(),
+                    Some("email") => "z.email()".into(),
+                    Some("uri") | Some("url") => "z.url()".into(),
+                    Some("date-time") => "z.iso.datetime({ offset: true })".into(),
+                    Some("date") => "z.iso.date()".into(),
                     _ => "z.string()".into(),
                 },
-                PrimitiveKind::Integer => "z.number().int()".into(),
+                PrimitiveKind::Integer => "z.int()".into(),
                 PrimitiveKind::Number => "z.number()".into(),
                 PrimitiveKind::Boolean => "z.boolean()".into(),
                 PrimitiveKind::Null => "z.null()".into(),
