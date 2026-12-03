@@ -47,7 +47,7 @@
   "devDependencies": {
     "@napi-rs/cli": "^3.11.1",
     "crate-specmint-napi": "workspace:*",
-    "oxlint": "^1.95.0"
+    "oxlint": "^1.96.0"
   },
   "napi": {
     "binaryName": "specmint"
