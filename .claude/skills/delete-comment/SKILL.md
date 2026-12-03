@@ -18,7 +18,7 @@ Give each comment exactly one category, after reading the code around it:
 - **Stale**: describes code, behaviour or plans that are no longer true.
 - **Excuse**: explains away a hack, a workaround or a known gap ("for now", "TODO", "best effort").
 - **Decision record**: a non-obvious choice and its reason, which neither the code nor git history gives back.
-- **User doc**: text a tool hands to users: clap help (`///` on CLI args), napi JSDoc (`///` on `#[napi]` items), hover docs in a published `.d.ts`, option notes in an example config.
+- **Tool text**: text a tool reads from a comment, such as clap help (`///` on CLI args).
 
 Done when every comment has one category.
 
@@ -27,9 +27,9 @@ Done when every comment has one category.
 - **Tautology, Stale**: delete.
 - **Excuse**: delete, and file an issue for the hack per `docs/agents/issue-tracker.md`, naming the code by `file:line` and what a proper fix needs, labelled `needs-triage`. When an open issue already covers the fix, comment on it instead.
 - **Decision record**: move it into an ADR under `docs/adr/` with the `domain-modeling` skill, grouped with records about the same choice, then delete it. In a test, a reason for an expected value moves into that assert's message instead.
-- **User doc**: keep it. Clap help can move into `#[arg(help = ...)]`; everything else stays in the baseline until the issue that replaces it lands.
+- **Tool text**: move it into the tool's own attribute (`#[arg(help = ...)]`), then delete the comment.
 
-When a name no longer says what its code does once the comment is gone, rename it. Done when every comment is gone except user docs, each excuse has an issue, and each decision record has an ADR or assert message.
+When a name no longer says what its code does once the comment is gone, rename it. Doc comments that users see (napi JSDoc, hover docs on config types, notes in an example config) are comments too: what they say belongs in the README. Done when no comment is left, each excuse has an issue, and each decision record has an ADR or assert message.
 
 ## 4. Ratchet
 
