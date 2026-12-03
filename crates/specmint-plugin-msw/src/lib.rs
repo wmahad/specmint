@@ -5,28 +5,28 @@ use indexmap::IndexSet;
 use serde::Deserialize;
 
 use specmint::adapter::SchemaNode;
-use specmint::config::{AffixNamingPatch, AffixNamingRule, CaseStyle, Config, OverrideKind};
+use specmint::config::{
+    AffixNamingPatch, AffixNamingRule, CaseStyle, Config, OverrideKind, PluginOutput,
+};
 use specmint::error::Result;
 use specmint::naming::{AffixNames, AffixOverride, apply_affix_rule};
 use specmint::plugin::{ActiveDependency, OutputFile, Plugin, PluginContext};
-use specmint_plugin_faker::FactoriesOptions;
-use specmint_plugin_ts::{OperationTypeNames, TypesOptions};
+use specmint_plugin_faker::FakerOptions;
+use specmint_plugin_ts::{OperationTypeNames, TsOptions};
 
 pub struct MswPlugin;
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct MswOptions {
-    #[serde(default)]
-    pub enabled: bool,
-    #[serde(default = "default_file")]
-    pub file: String,
+    #[serde(default = "default_output")]
+    pub output: PluginOutput,
     #[serde(default)]
     pub parser: MswParser,
-    #[serde(default = "default_base_url")]
+    #[serde(rename = "baseURL", default = "default_base_url")]
     pub base_url: String,
     #[serde(default)]
-    pub handlers_barrel: bool,
+    pub handlers: bool,
     #[serde(default)]
     pub naming: AffixNamingPatch,
     #[serde(default)]
@@ -50,12 +50,12 @@ fn default_naming() -> AffixNamingRule {
     }
 }
 
-fn default_file() -> String {
-    "handlers.ts".into()
+fn default_output() -> PluginOutput {
+    PluginOutput::new("handlers.ts")
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "camelCase")]
 pub enum MswParser {
     #[default]
     Faker,
@@ -69,11 +69,10 @@ fn default_base_url() -> String {
 impl Default for MswOptions {
     fn default() -> Self {
         Self {
-            enabled: false,
-            file: default_file(),
+            output: default_output(),
             parser: MswParser::default(),
             base_url: default_base_url(),
-            handlers_barrel: false,
+            handlers: false,
             naming: AffixNamingPatch::default(),
             overrides: Vec::new(),
         }
@@ -101,21 +100,21 @@ impl Plugin for MswPlugin {
     }
 
     fn dependencies(&self) -> &'static [&'static str] {
-        &["types", "factories"]
+        &["ts", "faker"]
     }
 
-    fn enabled(&self, config: &Config) -> Result<bool> {
-        Ok(MswOptions::from_config(config)?.enabled)
+    fn check_options(&self, config: &Config) -> Result<()> {
+        MswOptions::from_config(config).map(|_| ())
     }
 
     fn active_dependencies(&self, config: &Config) -> Result<Vec<ActiveDependency>> {
         let mut dependencies = vec![ActiveDependency {
-            plugin: "types",
+            plugin: "ts",
             other_fix: None,
         }];
         if MswOptions::from_config(config)?.parser == MswParser::Faker {
             dependencies.push(ActiveDependency {
-                plugin: "factories",
+                plugin: "faker",
                 other_fix: Some("set plugins.msw.parser to \"data\"".to_string()),
             });
         }
@@ -127,14 +126,16 @@ impl Plugin for MswPlugin {
     }
 
     fn output_files(&self, config: &Config) -> Result<Vec<PathBuf>> {
-        Ok(vec![PathBuf::from(MswOptions::from_config(config)?.file)])
+        Ok(vec![PathBuf::from(
+            MswOptions::from_config(config)?.output.path,
+        )])
     }
 
     fn generate(&self, ctx: &PluginContext<'_>) -> Result<Vec<OutputFile>> {
         let options = MswOptions::from_config(ctx.config)?;
         let body = render_msw(ctx, &options)?;
         Ok(vec![OutputFile {
-            relative_path: PathBuf::from(options.file),
+            relative_path: PathBuf::from(options.output.path),
             contents: body,
         }])
     }
@@ -144,8 +145,8 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
     let spec = ctx.spec;
     let naming = ctx.naming;
     let use_faker = msw_cfg.parser == MswParser::Faker;
-    let types_file = TypesOptions::from_config(ctx.config)?.import_path();
-    let factories = FactoriesOptions::from_config(ctx.config)?;
+    let types_file = TsOptions::from_config(ctx.config)?.import_path();
+    let factories = FakerOptions::from_config(ctx.config)?;
     let factories_file = factories.import_path();
     let factory_names = factories.names()?;
     let handler_names_for = msw_cfg.handler_names()?;
@@ -348,7 +349,7 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
         out.push('\n');
     }
 
-    if msw_cfg.handlers_barrel && !handler_names.is_empty() {
+    if msw_cfg.handlers && !handler_names.is_empty() {
         let _ = writeln!(out, "export const handlers = [");
         for name in &handler_names {
             let _ = writeln!(out, "  {name}(),");

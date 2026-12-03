@@ -15,5 +15,4 @@ specmint-plugin-ts.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
-toml.workspace = true
 specmint = { workspace = true, features = ["testing"] }

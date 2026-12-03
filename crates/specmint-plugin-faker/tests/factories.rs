@@ -1,7 +1,7 @@
 use serde_json::json;
 use specmint::plugin::run_plugin;
 use specmint::testing::{PARITY, TINY, config, one_file, one_file_with_defaults, spec};
-use specmint_plugin_faker::FactoriesPlugin;
+use specmint_plugin_faker::FakerPlugin;
 
 fn factory_body<'a>(factories: &'a str, name: &str) -> &'a str {
     let start = factories
@@ -14,9 +14,9 @@ fn factory_body<'a>(factories: &'a str, name: &str) -> &'a str {
 #[test]
 fn writes_a_seeded_factory_per_schema() {
     let factories = one_file(
-        &FactoriesPlugin,
+        &FakerPlugin,
         &spec(TINY),
-        &config(json!({ "plugins": { "factories": { "seed": 2 } } })),
+        &config(json!({ "plugins": { "faker": { "seed": 2 } } })),
     );
 
     assert!(factories.contains("export function createPet("));
@@ -65,11 +65,11 @@ fn writes_a_seeded_factory_per_schema() {
 #[test]
 fn cycles_and_all_of_merges_from_the_parity_fixture() {
     let factories = one_file(
-        &FactoriesPlugin,
+        &FakerPlugin,
         &spec(PARITY),
         &config(json!({ "plugins": {
-            "types": { "enum_style": "enum", "strip_readonly": true, "compact": true },
-            "factories": { "seed": 2 }
+            "ts": { "enum": { "type": "enum" }, "stripReadonly": true, "compact": true },
+            "faker": { "seed": 2 }
         } })),
     );
     assert!(factories.contains("export function createNode("));
@@ -90,13 +90,13 @@ fn cycles_and_all_of_merges_from_the_parity_fixture() {
 fn enum_factories_match_the_enum_style_the_types_plugin_writes() {
     let factories_for = |types: serde_json::Value| {
         one_file(
-            &FactoriesPlugin,
+            &FakerPlugin,
             &spec(TINY),
-            &config(json!({ "plugins": { "types": types } })),
+            &config(json!({ "plugins": { "ts": types } })),
         )
     };
 
-    let enums = factories_for(json!({ "enum_style": "enum" }));
+    let enums = factories_for(json!({ "enum": { "type": "enum" } }));
     assert!(
         enums.contains(
             "faker.helpers.arrayElement<AccountTypeEnum>(['free', 'paid'] as AccountTypeEnum[])"
@@ -104,8 +104,8 @@ fn enum_factories_match_the_enum_style_the_types_plugin_writes() {
         "a TypeScript enum needs its string literals cast to the enum type:\n{enums}"
     );
 
-    for style in ["literal", "as_const"] {
-        let literals = factories_for(json!({ "enum_style": style }));
+    for style in ["literal", "asConst"] {
+        let literals = factories_for(json!({ "enum": { "type": style } }));
         assert!(
             literals.contains("faker.helpers.arrayElement<AccountTypeEnum>(['free', 'paid']);"),
             "{style}: {literals}"
@@ -113,10 +113,10 @@ fn enum_factories_match_the_enum_style_the_types_plugin_writes() {
     }
 
     let mixed = factories_for(json!({
-        "enum_style": "enum",
+        "enum": { "type": "enum" },
         "overrides": [{
-            "match": { "kind": "schema_name", "pattern": "^AccountTypeEnum$" },
-            "enum_style": "literal"
+            "match": { "kind": "schemaName", "pattern": "^AccountTypeEnum$" },
+            "enum": { "type": "literal" }
         }]
     }));
     assert!(
@@ -129,7 +129,7 @@ fn enum_factories_match_the_enum_style_the_types_plugin_writes() {
 #[test]
 fn string_list_property_names_only_fill_string_arrays_with_strings() {
     let factories = one_file_with_defaults(
-        &FactoriesPlugin,
+        &FakerPlugin,
         r##"
 openapi: 3.0.3
 info: { title: t, version: "1" }
@@ -169,7 +169,7 @@ components:
 #[test]
 fn factories_pass_their_own_type_to_apply_overrides_so_narrowed_defaults_still_accept_overrides() {
     let factories = one_file_with_defaults(
-        &FactoriesPlugin,
+        &FakerPlugin,
         r#"
 openapi: 3.0.3
 info: { title: t, version: "1" }
@@ -202,7 +202,7 @@ components:
 #[test]
 fn response_factories_leave_out_write_only_properties_and_request_factories_keep_them() {
     let factories = one_file_with_defaults(
-        &FactoriesPlugin,
+        &FakerPlugin,
         r#"
 openapi: 3.0.3
 info: { title: t, version: "1" }
@@ -241,18 +241,18 @@ paths:
 
 #[test]
 fn an_override_with_the_wrong_kind_is_an_error() {
-    let cfg = config(json!({ "plugins": { "factories": {
+    let cfg = config(json!({ "plugins": { "faker": {
         "overrides": [{
-            "match": { "kind": "operation_id", "pattern": "^listPets$" },
+            "match": { "kind": "operationId", "pattern": "^listPets$" },
             "naming": { "prefix": "make" }
         }]
     } } }));
-    let err = run_plugin(&FactoriesPlugin, &cfg, &spec(TINY))
+    let err = run_plugin(&FakerPlugin, &cfg, &spec(TINY))
         .err()
         .unwrap()
         .to_string();
     assert!(
-        err.contains("plugins.factories.overrides: `kind = \"operation_id\"` never applies here"),
+        err.contains("plugins.faker.overrides: `kind: \"operationId\"` never applies here"),
         "{err}"
     );
 }

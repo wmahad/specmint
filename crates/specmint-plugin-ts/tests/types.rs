@@ -1,21 +1,21 @@
 use serde_json::json;
 use specmint::testing::{PARITY, TINY, config, one_file, spec};
-use specmint_plugin_ts::TypesPlugin;
+use specmint_plugin_ts::TsPlugin;
 
 #[test]
 fn writes_enums_schemas_and_operation_types() {
     let types = one_file(
-        &TypesPlugin,
+        &TsPlugin,
         &spec(TINY),
         &config(json!({
-            "naming": { "schema_case": "PascalCase" },
-            "plugins": { "types": {
-                "enum_style": "enum",
-                "strip_readonly": true,
+            "naming": { "schema": { "case": "PascalCase" } },
+            "plugins": { "ts": {
+                "enum": { "type": "enum" },
+                "stripReadonly": true,
                 "compact": true,
                 "overrides": [{
-                    "match": { "kind": "schema_name", "pattern": "Discriminator$" },
-                    "enum_style": "literal"
+                    "match": { "kind": "schemaName", "pattern": "Discriminator$" },
+                    "enum": { "type": "literal" }
                 }]
             } }
         })),
@@ -35,10 +35,10 @@ fn writes_enums_schemas_and_operation_types() {
 #[test]
 fn writes_interfaces_when_syntax_is_interface() {
     let types = one_file(
-        &TypesPlugin,
+        &TsPlugin,
         &spec(TINY),
-        &config(json!({ "plugins": { "types": {
-            "syntax": "interface", "enum_style": "enum", "compact": true
+        &config(json!({ "plugins": { "ts": {
+            "syntaxType": "interface", "enum": { "type": "enum" }, "compact": true
         } } })),
     );
     assert!(types.contains("export interface Pet {"));
@@ -48,10 +48,10 @@ fn writes_interfaces_when_syntax_is_interface() {
 #[test]
 fn parity_fixture_covers_kubb_critical_behaviors() {
     let types = one_file(
-        &TypesPlugin,
+        &TsPlugin,
         &spec(PARITY),
-        &config(json!({ "plugins": { "types": {
-            "enum_style": "enum", "strip_readonly": true, "compact": true
+        &config(json!({ "plugins": { "ts": {
+            "enum": { "type": "enum" }, "stripReadonly": true, "compact": true
         } } })),
     );
 
@@ -189,7 +189,7 @@ fn parity_fixture_covers_kubb_critical_behaviors() {
 
 #[test]
 fn a_custom_file_name_is_the_file_it_writes() {
-    let cfg = config(json!({ "plugins": { "types": { "file": "api-types.ts" } } }));
-    let files = specmint::testing::files(&[&TypesPlugin], &spec(TINY), &cfg);
+    let cfg = config(json!({ "plugins": { "ts": { "output": { "path": "api-types.ts" } } } }));
+    let files = specmint::testing::files(&[&TsPlugin], &spec(TINY), &cfg);
     assert_eq!(files.keys().collect::<Vec<_>>(), ["api-types.ts"]);
 }

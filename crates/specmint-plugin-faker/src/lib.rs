@@ -8,22 +8,22 @@ use serde::Deserialize;
 
 use crate::faker_expr::{FakerCtx, enum_literal_list, faker_expr};
 use specmint::adapter::{SchemaMap, SchemaNode};
-use specmint::config::{AffixNamingPatch, AffixNamingRule, CaseStyle, Config, OverrideKind};
+use specmint::config::{
+    AffixNamingPatch, AffixNamingRule, CaseStyle, Config, OverrideKind, PluginOutput,
+};
 use specmint::cycles::Cycles;
 use specmint::error::Result;
 use specmint::naming::{AffixNames, AffixOverride, Naming};
 use specmint::plugin::{OutputFile, Plugin, PluginContext};
-use specmint_plugin_ts::{EnumStyle, OperationTypeNames, TypeStyles, TypesOptions};
+use specmint_plugin_ts::{EnumStyle, OperationTypeNames, TsOptions, TypeStyles};
 
-pub struct FactoriesPlugin;
+pub struct FakerPlugin;
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct FactoriesOptions {
-    #[serde(default)]
-    pub enabled: bool,
-    #[serde(default = "default_file")]
-    pub file: String,
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct FakerOptions {
+    #[serde(default = "default_output")]
+    pub output: PluginOutput,
     #[serde(default = "default_seed")]
     pub seed: u64,
     #[serde(default)]
@@ -50,19 +50,18 @@ fn default_naming() -> AffixNamingRule {
     }
 }
 
-fn default_file() -> String {
-    "factories.ts".into()
+fn default_output() -> PluginOutput {
+    PluginOutput::new("factories.ts")
 }
 
 fn default_seed() -> u64 {
     2
 }
 
-impl Default for FactoriesOptions {
+impl Default for FakerOptions {
     fn default() -> Self {
         Self {
-            enabled: false,
-            file: default_file(),
+            output: default_output(),
             seed: default_seed(),
             naming: AffixNamingPatch::default(),
             overrides: Vec::new(),
@@ -70,13 +69,13 @@ impl Default for FactoriesOptions {
     }
 }
 
-impl FactoriesOptions {
+impl FakerOptions {
     pub fn from_config(config: &Config) -> Result<Self> {
-        config.plugins.section_or_default(FactoriesPlugin.name())
+        config.plugins.section_or_default(FakerPlugin.name())
     }
 
     pub fn import_path(&self) -> String {
-        specmint::write::relative_import(&self.file)
+        specmint::write::relative_import(&self.output.path)
     }
 
     pub fn names(&self) -> Result<FactoryNames> {
@@ -84,22 +83,22 @@ impl FactoriesOptions {
             default_naming().apply_patch(&self.naming),
             OverrideKind::SchemaName,
             self.overrides.clone(),
-            "plugins.factories.overrides",
+            "plugins.faker.overrides",
         )?))
     }
 }
 
-impl Plugin for FactoriesPlugin {
+impl Plugin for FakerPlugin {
     fn name(&self) -> &'static str {
-        "factories"
+        "faker"
     }
 
     fn dependencies(&self) -> &'static [&'static str] {
-        &["types"]
+        &["ts"]
     }
 
-    fn enabled(&self, config: &Config) -> Result<bool> {
-        Ok(FactoriesOptions::from_config(config)?.enabled)
+    fn check_options(&self, config: &Config) -> Result<()> {
+        FakerOptions::from_config(config).map(|_| ())
     }
 
     fn writes_test_data(&self) -> bool {
@@ -108,24 +107,24 @@ impl Plugin for FactoriesPlugin {
 
     fn output_files(&self, config: &Config) -> Result<Vec<PathBuf>> {
         Ok(vec![PathBuf::from(
-            FactoriesOptions::from_config(config)?.file,
+            FakerOptions::from_config(config)?.output.path,
         )])
     }
 
     fn generate(&self, ctx: &PluginContext<'_>) -> Result<Vec<OutputFile>> {
-        let options = FactoriesOptions::from_config(ctx.config)?;
+        let options = FakerOptions::from_config(ctx.config)?;
         let body = render_factories(ctx, &options)?;
         Ok(vec![OutputFile {
-            relative_path: PathBuf::from(options.file),
+            relative_path: PathBuf::from(options.output.path),
             contents: body,
         }])
     }
 }
 
-fn render_factories(ctx: &PluginContext<'_>, cfg: &FactoriesOptions) -> Result<String> {
+fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<String> {
     let spec = ctx.spec;
     let naming = ctx.naming;
-    let types = TypesOptions::from_config(ctx.config)?;
+    let types = TsOptions::from_config(ctx.config)?;
     let types_file = types.import_path();
     let type_styles = types.styles()?;
     let schemas: &SchemaMap = &spec.schemas;

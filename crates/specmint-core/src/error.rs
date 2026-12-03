@@ -33,9 +33,6 @@ pub enum Error {
     Json(#[from] serde_json::Error),
 
     #[error(transparent)]
-    Toml(#[from] toml::de::Error),
-
-    #[error(transparent)]
     Other(#[from] anyhow::Error),
 }
 

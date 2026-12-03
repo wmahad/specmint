@@ -5,4 +5,4 @@ A handler gives tests one typed helper per response status instead of one generi
 ## Consequences
 
 - Handlers expose `handler.response[status]` and `handler.success` helpers and switch on the status with type guards instead of casts. A `default` response has no case: it serves every unlisted status, so the status type gains `number`. A response with no JSON schema echoes the caller's data, and an empty body still gets a status so handlers can answer with JSON.
-- The `handlers` barrel is opt-in (`handlers_barrel`), so apps import only the handlers they use.
+- The `handlers` array of every handler is opt-in (`handlers: true`), so apps import only the handlers they use.

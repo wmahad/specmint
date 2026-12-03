@@ -48,7 +48,7 @@ impl<O: Override> OverrideSet<O> {
     pub fn for_kind(overrides: Vec<O>, kind: OverrideKind, context: &str) -> Result<Self> {
         if let Some(other) = overrides.iter().find(|ovr| ovr.target().kind != kind) {
             return Err(Error::config(format!(
-                "{context}: `kind = \"{}\"` never applies here; these overrides match `kind = \"{}\"`",
+                "{context}: `kind: \"{}\"` never applies here; these overrides match `kind: \"{}\"`",
                 other.target().kind.as_str(),
                 kind.as_str()
             )));
@@ -130,7 +130,6 @@ pub struct Naming {
 
 impl Naming {
     pub fn new(config: NamingConfig) -> Result<Self> {
-        let config = config.fold_legacy_keys();
         let overrides = OverrideSet::new(config.overrides.clone(), "naming.overrides")?;
         Ok(Self { config, overrides })
     }

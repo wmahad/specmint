@@ -1,7 +1,7 @@
 use specmint::config::Config;
-use specmint_plugin_faker::FactoriesOptions;
+use specmint_plugin_faker::FakerOptions;
 use specmint_plugin_msw::MswOptions;
-use specmint_plugin_ts::{EnumStyle, ObjectSyntax, TypesOptions};
+use specmint_plugin_ts::{EnumStyle, ObjectSyntax, TsOptions};
 use specmint_plugin_zod::ZodOptions;
 
 fn config(plugins_json: &str) -> Config {
@@ -12,7 +12,7 @@ fn config(plugins_json: &str) -> Config {
 #[test]
 fn default_plugin_names_are_unchanged() {
     assert_eq!(
-        FactoriesOptions::default().names().unwrap().name("Pet"),
+        FakerOptions::default().names().unwrap().name("Pet"),
         "createPet"
     );
     assert_eq!(
@@ -31,17 +31,14 @@ fn default_plugin_names_are_unchanged() {
 #[test]
 fn the_factories_plugin_reads_its_naming_rule_and_overrides() {
     let cfg = config(
-        r#"{ "factories": {
+        r#"{ "faker": {
             "naming": { "prefix": "make", "suffix": "Fake" },
             "overrides": [
-                { "match": { "kind": "schema_name", "pattern": "^Pet$" }, "naming": { "prefix": "build" } }
+                { "match": { "kind": "schemaName", "pattern": "^Pet$" }, "naming": { "prefix": "build" } }
             ]
         } }"#,
     );
-    let names = FactoriesOptions::from_config(&cfg)
-        .unwrap()
-        .names()
-        .unwrap();
+    let names = FakerOptions::from_config(&cfg).unwrap().names().unwrap();
 
     assert_eq!(names.name("Pet"), "buildPetFake");
     assert_eq!(names.name("Error"), "makeErrorFake");
@@ -53,7 +50,7 @@ fn the_msw_plugin_reads_its_naming_rule_and_overrides() {
         r#"{ "msw": {
             "naming": { "case": "PascalCase", "suffix": "Msw" },
             "overrides": [
-                { "match": { "kind": "operation_id", "pattern": "^getPet$" }, "naming": { "prefix": "msw", "suffix": "" } }
+                { "match": { "kind": "operationId", "pattern": "^getPet$" }, "naming": { "prefix": "msw", "suffix": "" } }
             ]
         } }"#,
     );
@@ -81,15 +78,15 @@ fn the_zod_plugin_reads_its_naming_rule() {
 #[test]
 fn the_types_plugin_reads_its_enum_style_and_syntax_overrides() {
     let cfg = config(
-        r#"{ "types": {
-            "enum_style": "as_const",
+        r#"{ "ts": {
+            "enum": { "type": "asConst" },
             "overrides": [
-                { "match": { "kind": "schema_name", "pattern": "Discriminator$" }, "enum_style": "literal" },
-                { "match": { "kind": "schema_name", "pattern": "^Pet$" }, "syntax": "interface" }
+                { "match": { "kind": "schemaName", "pattern": "Discriminator$" }, "enum": { "type": "literal" } },
+                { "match": { "kind": "schemaName", "pattern": "^Pet$" }, "syntaxType": "interface" }
             ]
         } }"#,
     );
-    let styles = TypesOptions::from_config(&cfg).unwrap().styles().unwrap();
+    let styles = TsOptions::from_config(&cfg).unwrap().styles().unwrap();
 
     assert_eq!(
         styles.enum_style("CardTypeDiscriminator"),
@@ -103,32 +100,32 @@ fn the_types_plugin_reads_its_enum_style_and_syntax_overrides() {
 #[test]
 fn a_bad_override_pattern_names_the_plugin() {
     let cfg = config(
-        r#"{ "factories": { "overrides": [
-            { "match": { "kind": "schema_name", "pattern": "(" }, "naming": { "prefix": "x" } }
+        r#"{ "faker": { "overrides": [
+            { "match": { "kind": "schemaName", "pattern": "(" }, "naming": { "prefix": "x" } }
         ] } }"#,
     );
-    let err = FactoriesOptions::from_config(&cfg)
+    let err = FakerOptions::from_config(&cfg)
         .unwrap()
         .names()
         .err()
         .unwrap()
         .to_string();
 
-    assert!(err.contains("plugins.factories.overrides"), "{err}");
+    assert!(err.contains("plugins.faker.overrides"), "{err}");
 }
 
 #[test]
 fn a_partial_naming_rule_keeps_the_plugins_other_defaults() {
     let cfg = config(
         r#"{
-            "factories": { "naming": { "suffix": "Fake" } },
+            "faker": { "naming": { "suffix": "Fake" } },
             "msw": { "naming": { "suffix": "Msw" } },
             "zod": { "naming": { "prefix": "z" } }
         }"#,
     );
 
     assert_eq!(
-        FactoriesOptions::from_config(&cfg)
+        FakerOptions::from_config(&cfg)
             .unwrap()
             .names()
             .unwrap()
@@ -154,11 +151,11 @@ fn a_partial_naming_rule_keeps_the_plugins_other_defaults() {
 #[test]
 fn an_override_with_a_kind_the_plugin_never_matches_is_an_error() {
     let factories = config(
-        r#"{ "factories": { "overrides": [
-            { "match": { "kind": "operation_id", "pattern": "^getPet$" }, "naming": { "prefix": "x" } }
+        r#"{ "faker": { "overrides": [
+            { "match": { "kind": "operationId", "pattern": "^getPet$" }, "naming": { "prefix": "x" } }
         ] } }"#,
     );
-    let err = FactoriesOptions::from_config(&factories)
+    let err = FakerOptions::from_config(&factories)
         .unwrap()
         .names()
         .err()
@@ -166,13 +163,13 @@ fn an_override_with_a_kind_the_plugin_never_matches_is_an_error() {
         .to_string();
     assert_eq!(
         err,
-        "config: plugins.factories.overrides: `kind = \"operation_id\"` never applies here; \
-         these overrides match `kind = \"schema_name\"`"
+        "config: plugins.faker.overrides: `kind: \"operationId\"` never applies here; \
+         these overrides match `kind: \"schemaName\"`"
     );
 
     let msw = config(
         r#"{ "msw": { "overrides": [
-            { "match": { "kind": "schema_name", "pattern": "^Pet$" }, "naming": { "prefix": "x" } }
+            { "match": { "kind": "schemaName", "pattern": "^Pet$" }, "naming": { "prefix": "x" } }
         ] } }"#,
     );
     let err = MswOptions::from_config(&msw)
@@ -182,23 +179,23 @@ fn an_override_with_a_kind_the_plugin_never_matches_is_an_error() {
         .unwrap()
         .to_string();
     assert!(
-        err.contains("plugins.msw.overrides: `kind = \"schema_name\"` never applies here"),
+        err.contains("plugins.msw.overrides: `kind: \"schemaName\"` never applies here"),
         "{err}"
     );
 
     let types = config(
-        r#"{ "types": { "overrides": [
-            { "match": { "kind": "operation_id", "pattern": "." }, "enum_style": "literal" }
+        r#"{ "ts": { "overrides": [
+            { "match": { "kind": "operationId", "pattern": "." }, "enum": { "type": "literal" } }
         ] } }"#,
     );
-    let err = TypesOptions::from_config(&types)
+    let err = TsOptions::from_config(&types)
         .unwrap()
         .styles()
         .err()
         .unwrap()
         .to_string();
     assert!(
-        err.contains("plugins.types.overrides: `kind = \"operation_id\"` never applies here"),
+        err.contains("plugins.ts.overrides: `kind: \"operationId\"` never applies here"),
         "{err}"
     );
 }

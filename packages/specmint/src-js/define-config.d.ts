@@ -1,23 +1,18 @@
 export type CaseStyle = "PascalCase" | "CamelCase" | "SnakeCase";
-export type EnumMemberStrategy = "kubb_compat" | "case" | "preserve";
-export type EnumStyle = "enum" | "literal" | "as_const";
-export type ObjectSyntax = "type" | "interface";
-export type OverrideKind = "schema_name" | "operation_id";
+export type EnumMemberStrategy = "kubbCompat" | "case" | "preserve";
+export type EnumType = "enum" | "literal" | "asConst";
+export type SyntaxType = "type" | "interface";
+export type OverrideKind = "schemaName" | "operationId";
 
-export interface SpecmintSourceCache {
+export interface SpecmintCache {
   dir?: string;
-  use_etag?: boolean;
-  use_content_hash?: boolean;
-}
-
-export interface SpecmintSource {
-  /** Local file path **or** an `http(s)://` URL. */
-  input: string;
-  cache?: SpecmintSourceCache;
+  useEtag?: boolean;
+  useContentHash?: boolean;
 }
 
 export interface SpecmintOutput {
   path: string;
+  /** Delete the output folder before writing. Defaults to `false`. */
   clean?: boolean;
   banner?: string;
 }
@@ -30,23 +25,16 @@ export interface SpecmintIdentNamingRule {
   case?: CaseStyle;
   prefix?: string;
   suffix?: string;
-  preserve_valid_identifier?: boolean;
+  preserveValidIdentifier?: boolean;
 }
 
 export interface SpecmintEnumMemberNamingRule {
   strategy?: EnumMemberStrategy;
   /** Used when `strategy` is `"case"`. */
   case?: CaseStyle;
-  digit_prefix?: boolean;
-  preserve_screaming_snake?: boolean;
-  preserve_all_caps?: boolean;
-}
-
-export interface SpecmintIdentNamingPatch {
-  case?: CaseStyle;
-  prefix?: string;
-  suffix?: string;
-  preserve_valid_identifier?: boolean;
+  digitPrefix?: boolean;
+  preserveScreamingSnake?: boolean;
+  preserveAllCaps?: boolean;
 }
 
 export interface SpecmintAffixNamingPatch {
@@ -55,20 +43,11 @@ export interface SpecmintAffixNamingPatch {
   suffix?: string;
 }
 
-export interface SpecmintEnumMemberNamingPatch {
-  strategy?: EnumMemberStrategy;
-  case?: CaseStyle;
-  digit_prefix?: boolean;
-  preserve_screaming_snake?: boolean;
-  preserve_all_caps?: boolean;
-}
-
 export interface SpecmintMatch {
   kind: OverrideKind;
   pattern: string;
 }
 
-/** An affix patch for the names whose `match` applies. */
 export interface SpecmintAffixOverride {
   match: SpecmintMatch;
   naming: SpecmintAffixNamingPatch;
@@ -76,95 +55,82 @@ export interface SpecmintAffixOverride {
 
 export interface SpecmintNamingOverride {
   match: SpecmintMatch;
-  /** Replace the resolved schema/type name entirely. */
+  /** Replace the resolved schema or type name entirely. */
   rename?: string;
-  schema?: SpecmintIdentNamingPatch;
-  enum_member?: SpecmintEnumMemberNamingPatch;
-  operation?: SpecmintIdentNamingPatch;
+  schema?: SpecmintIdentNamingRule;
+  enumMember?: SpecmintEnumMemberNamingRule;
+  operation?: SpecmintIdentNamingRule;
 }
 
 export interface SpecmintNaming {
   schema?: SpecmintIdentNamingRule;
-  enum_member?: SpecmintEnumMemberNamingRule;
+  enumMember?: SpecmintEnumMemberNamingRule;
   operation?: SpecmintIdentNamingRule;
   overrides?: SpecmintNamingOverride[];
 }
 
-export interface SpecmintTypesPlugin {
-  enabled?: boolean;
-  file?: string;
-  enum_style?: EnumStyle;
-  /** Unions / intersections / nullable objects always fall back to `"type"`. */
-  syntax?: ObjectSyntax;
-  strip_readonly?: boolean;
+export interface SpecmintPluginOutput {
+  /** The file the plugin writes, relative to `output.path`. */
+  path: string;
+}
+
+export interface SpecmintTsOptions {
+  output?: SpecmintPluginOutput;
+  enum?: { type?: EnumType };
+  /** Unions, intersections and nullable objects always stay `type`. */
+  syntaxType?: SyntaxType;
+  stripReadonly?: boolean;
   compact?: boolean;
-  /** Per-schema `enum_style` / `syntax`, matched by schema name. */
   overrides?: {
     match: SpecmintMatch;
-    enum_style?: EnumStyle;
-    /** Per-schema object declaration style (`"type"` | `"interface"`). */
-    syntax?: ObjectSyntax;
+    enum?: { type?: EnumType };
+    syntaxType?: SyntaxType;
   }[];
 }
 
-export interface SpecmintFactoriesPlugin {
-  enabled?: boolean;
-  file?: string;
+export interface SpecmintFakerOptions {
+  output?: SpecmintPluginOutput;
   seed?: number;
-  /**
-   * `prefix + type name + suffix`; the type name is used as is, so `case` has no effect.
-   * Keys left out keep their defaults (prefix `"create"`, no suffix).
-   */
+  /** `prefix + type name + suffix`. Defaults to prefix `"create"`, no suffix. */
   naming?: SpecmintAffixNamingPatch;
-  /** Matched (`kind: "schema_name"`) against the type name the factory builds. */
   overrides?: SpecmintAffixOverride[];
 }
 
-export interface SpecmintMswPlugin {
-  enabled?: boolean;
-  file?: string;
-  /**
-   * `"faker"` seeds success bodies from factories and needs the factories
-   * plugin on; `"data"` requires caller data and works without it.
-   */
+export interface SpecmintMswOptions {
+  output?: SpecmintPluginOutput;
+  /** `"faker"` fills success bodies from the faker plugin, which must be on; `"data"` uses the data you pass. */
   parser?: "faker" | "data";
-  base_url?: string;
-  handlers_barrel?: boolean;
-  /**
-   * `prefix + operation id cased by case + suffix`.
-   * Keys left out keep their defaults (`"CamelCase"`, no prefix, `"Handler"`).
-   */
+  baseURL?: string;
+  /** Also export a `handlers` array of every handler. */
+  handlers?: boolean;
+  /** `prefix + operation id cased by case + suffix`. Defaults to `"CamelCase"`, suffix `"Handler"`. */
   naming?: SpecmintAffixNamingPatch;
-  /** Matched (`kind: "operation_id"`) against the operation id. */
   overrides?: SpecmintAffixOverride[];
 }
 
-export interface SpecmintZodPlugin {
-  enabled?: boolean;
-  file?: string;
+export interface SpecmintZodOptions {
+  output?: SpecmintPluginOutput;
   inferred?: boolean;
-  /**
-   * `prefix + type name cased by case + suffix`.
-   * Keys left out keep their defaults (`"CamelCase"`, no prefix, `"Schema"`).
-   */
+  /** `prefix + type name cased by case + suffix`. Defaults to `"CamelCase"`, suffix `"Schema"`. */
   naming?: SpecmintAffixNamingPatch;
 }
 
-/** One section per plugin, keyed by plugin name. */
+/** A plugin is off when missing or `false`, on with defaults when `true`, and on with options when an object. */
 export interface SpecmintPlugins {
-  types?: SpecmintTypesPlugin;
-  factories?: SpecmintFactoriesPlugin;
-  msw?: SpecmintMswPlugin;
-  zod?: SpecmintZodPlugin;
+  ts?: boolean | SpecmintTsOptions;
+  faker?: boolean | SpecmintFakerOptions;
+  msw?: boolean | SpecmintMswOptions;
+  zod?: boolean | SpecmintZodOptions;
 }
 
 export interface SpecmintConfig {
-  source: SpecmintSource;
+  /** A local file path or an `http(s)://` URL. */
+  input: string;
+  cache?: SpecmintCache;
   output: SpecmintOutput;
   adapter?: SpecmintAdapter;
   naming?: SpecmintNaming;
   plugins?: SpecmintPlugins;
 }
 
-/** Identity helper for editor autocomplete — mirrors `defineConfig` in vite/vitest/etc. */
 export declare function defineConfig(config: SpecmintConfig): SpecmintConfig;

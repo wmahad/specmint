@@ -1,6 +1,6 @@
 use serde_json::json;
 use specmint::testing::{PARITY, TINY, assert_imports_resolve, config, files, spec};
-use specmint_plugins::{FactoriesPlugin, MswPlugin, TypesPlugin, ZodPlugin};
+use specmint_plugins::{FakerPlugin, MswPlugin, TsPlugin, ZodPlugin};
 
 #[test]
 fn factories_and_handlers_only_import_names_their_dependencies_export() {
@@ -8,20 +8,16 @@ fn factories_and_handlers_only_import_names_their_dependencies_export() {
         for parser in ["faker", "data"] {
             let cfg = config(json!({
                 "naming": { "overrides": [{
-                    "match": { "kind": "operation_id", "pattern": "." },
+                    "match": { "kind": "operationId", "pattern": "." },
                     "operation": { "prefix": "Api", "suffix": "Op" }
                 }] },
                 "plugins": {
-                    "types": { "file": "api-types.ts" },
-                    "factories": { "file": "fake-data.ts" },
+                    "ts": { "output": { "path": "api-types.ts" } },
+                    "faker": { "output": { "path": "fake-data.ts" } },
                     "msw": { "parser": parser }
                 }
             }));
-            let files = files(
-                &[&TypesPlugin, &FactoriesPlugin, &MswPlugin],
-                &spec(yaml),
-                &cfg,
-            );
+            let files = files(&[&TsPlugin, &FakerPlugin, &MswPlugin], &spec(yaml), &cfg);
 
             let handlers = &files["handlers.ts"];
             assert!(
@@ -52,7 +48,7 @@ paths:
         "202": { description: queued, content: { application/json: { schema: { type: integer } } } }
 "#,
     );
-    let files = files(&[&TypesPlugin, &MswPlugin], &spec, &config(json!({})));
+    let files = files(&[&TsPlugin, &MswPlugin], &spec, &config(json!({})));
     let (types, handlers) = (&files["types.ts"], &files["handlers.ts"]);
 
     let alias_status = regex::Regex::new(r"export type StartJobMutationResponse = StartJob(\w+);")
@@ -74,25 +70,25 @@ paths:
 #[test]
 fn plugin_naming_options_rename_what_each_plugin_writes_and_importers_follow() {
     let cfg = config(json!({ "plugins": {
-        "factories": {
+        "faker": {
             "naming": { "prefix": "make", "suffix": "Fake" },
             "overrides": [{
-                "match": { "kind": "schema_name", "pattern": "^Pet$" },
+                "match": { "kind": "schemaName", "pattern": "^Pet$" },
                 "naming": { "prefix": "build" }
             }]
         },
         "msw": {
-            "handlers_barrel": true,
+            "handlers": true,
             "naming": { "case": "PascalCase", "suffix": "Msw" },
             "overrides": [{
-                "match": { "kind": "operation_id", "pattern": "^getPet$" },
+                "match": { "kind": "operationId", "pattern": "^getPet$" },
                 "naming": { "prefix": "msw", "suffix": "" }
             }]
         },
         "zod": { "naming": { "case": "PascalCase", "suffix": "Zod" } }
     } }));
     let files = files(
-        &[&TypesPlugin, &FactoriesPlugin, &MswPlugin, &ZodPlugin],
+        &[&TsPlugin, &FakerPlugin, &MswPlugin, &ZodPlugin],
         &spec(TINY),
         &cfg,
     );

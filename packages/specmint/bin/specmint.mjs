@@ -35,8 +35,8 @@ function findConfig(cwd) {
     const candidate = path.join(cwd, name);
     if (existsSync(candidate)) return { kind: "js", path: candidate };
   }
-  const tomlPath = path.join(cwd, "specmint.toml");
-  if (existsSync(tomlPath)) return { kind: "toml", path: tomlPath };
+  const jsonPath = path.join(cwd, "specmint.config.json");
+  if (existsSync(jsonPath)) return { kind: "json", path: jsonPath };
   return null;
 }
 
@@ -76,14 +76,14 @@ async function main() {
   const cwd = process.cwd();
   const config = findConfig(cwd);
   if (!config) {
-    console.error(`specmint: no specmint.config.mts/.ts/.js/.mjs or specmint.toml found in ${cwd}`);
+    console.error(`specmint: no specmint.config.mts/.ts/.js/.mjs/.json found in ${cwd}`);
     process.exit(1);
   }
 
   const binding = loadBinding();
   try {
     const report =
-      config.kind === "toml"
+      config.kind === "json"
         ? binding.generateFromPath(config.path)
         : binding.generate(JSON.stringify(await loadJsConfig(config.path)));
     for (const file of report.written) console.log(file);

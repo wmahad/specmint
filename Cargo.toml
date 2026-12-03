@@ -30,4 +30,3 @@ specmint-plugin-ts = { path = "crates/specmint-plugin-ts" }
 specmint-plugin-zod = { path = "crates/specmint-plugin-zod" }
 specmint-plugins = { path = "crates/specmint-plugins" }
 tempfile = "3"
-toml = "1.2"
