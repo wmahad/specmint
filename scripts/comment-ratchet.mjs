@@ -9,11 +9,10 @@ const JS = /\.(?:[cm]?jsx?|[cm]?ts|tsx)$/;
 const HASH = /\.(?:toml|ya?ml)$/;
 
 function sourceFiles(paths) {
-  const args = ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ...paths];
-  const files = execFileSync("git", args, { encoding: "utf8" })
+  return execFileSync("git", ["ls-files", "-z", "--", ...paths], { encoding: "utf8" })
     .split("\0")
-    .filter((file) => (RUST.test(file) || JS.test(file) || HASH.test(file)) && existsSync(file));
-  return [...new Set(files)].sort();
+    .filter((file) => RUST.test(file) || JS.test(file) || HASH.test(file))
+    .sort();
 }
 
 function commentsIn(file) {

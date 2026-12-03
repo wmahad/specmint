@@ -76,7 +76,7 @@ impl FactoriesOptions {
     }
 
     pub fn import_path(&self) -> String {
-        specmint::plugin::relative_import(&self.file)
+        specmint::write::relative_import(&self.file)
     }
 
     pub fn names(&self) -> Result<FactoryNames> {

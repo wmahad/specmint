@@ -64,3 +64,7 @@ pub fn outputs_exist(output_dir: &Path, relative_files: &[PathBuf]) -> bool {
         .iter()
         .all(|rel| output_dir.join(rel).is_file())
 }
+
+pub fn relative_import(file: &str) -> String {
+    format!("./{}", file.trim_end_matches(".ts"))
+}

@@ -1360,7 +1360,6 @@ name = "specmint-plugin-faker"
 version = "0.1.0"
 dependencies = [
  "indexmap",
- "regex",
  "serde",
  "serde_json",
  "specmint",
@@ -1373,7 +1372,6 @@ name = "specmint-plugin-msw"
 version = "0.1.0"
 dependencies = [
  "indexmap",
- "regex",
  "serde",
  "serde_json",
  "specmint",
@@ -1386,7 +1384,6 @@ name = "specmint-plugin-ts"
 version = "0.1.0"
 dependencies = [
  "indexmap",
- "regex",
  "serde",
  "serde_json",
  "specmint",
@@ -1396,7 +1393,6 @@ dependencies = [
 name = "specmint-plugin-zod"
 version = "0.1.0"
 dependencies = [
- "regex",
  "serde",
  "serde_json",
  "specmint",
@@ -1406,7 +1402,6 @@ dependencies = [
 name = "specmint-plugins"
 version = "0.1.0"
 dependencies = [
- "pretty_assertions",
  "regex",
  "serde_json",
  "specmint",

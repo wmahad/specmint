@@ -1,17 +1,16 @@
 [package]
 name = "specmint-plugin-zod"
-version = "0.1.0"
-edition = "2024"
-rust-version = "1.88"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
 description = "Zod plugin: validation schemas"
-license = "MIT"
-publish = false
+license.workspace = true
+publish.workspace = true
 
 [dependencies]
-serde = { version = "1", features = ["derive"] }
-specmint = { path = "../specmint-core" }
+serde.workspace = true
+specmint.workspace = true
 
 [dev-dependencies]
-regex = "1"
-serde_json = "1"
-specmint = { path = "../specmint-core", features = ["testing"] }
+serde_json.workspace = true
+specmint = { workspace = true, features = ["testing"] }

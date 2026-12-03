@@ -1,18 +1,18 @@
 [package]
 name = "specmint-napi"
-version = "0.1.0"
-edition = "2024"
-rust-version = "1.88"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
 description = "napi-rs bindings exposing specmint's generate pipeline to Node.js"
-license = "MIT"
-publish = false
+license.workspace = true
+publish.workspace = true
 
 [lib]
 crate-type = ["cdylib"]
 
 [dependencies]
-specmint = { path = "../specmint-core" }
-specmint-plugins = { path = "../specmint-plugins" }
+specmint.workspace = true
+specmint-plugins.workspace = true
 napi = "3"
 napi-derive = "3"
 

@@ -10,3 +10,24 @@ members = [
     "crates/specmint-cli",
     "crates/specmint-napi",
 ]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+indexmap = "2"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+specmint = { path = "crates/specmint-core" }
+specmint-plugin-faker = { path = "crates/specmint-plugin-faker" }
+specmint-plugin-msw = { path = "crates/specmint-plugin-msw" }
+specmint-plugin-ts = { path = "crates/specmint-plugin-ts" }
+specmint-plugin-zod = { path = "crates/specmint-plugin-zod" }
+specmint-plugins = { path = "crates/specmint-plugins" }
+tempfile = "3"
+toml = "1.2"

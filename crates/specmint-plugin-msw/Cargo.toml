@@ -1,20 +1,19 @@
 [package]
 name = "specmint-plugin-msw"
-version = "0.1.0"
-edition = "2024"
-rust-version = "1.88"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
 description = "MSW plugin: request handlers"
-license = "MIT"
-publish = false
+license.workspace = true
+publish.workspace = true
 
 [dependencies]
-indexmap = { version = "2", features = ["serde"] }
-serde = { version = "1", features = ["derive"] }
-specmint = { path = "../specmint-core" }
-specmint-plugin-ts = { path = "../specmint-plugin-ts" }
-specmint-plugin-faker = { path = "../specmint-plugin-faker" }
+indexmap.workspace = true
+serde.workspace = true
+specmint.workspace = true
+specmint-plugin-faker.workspace = true
+specmint-plugin-ts.workspace = true
 
 [dev-dependencies]
-regex = "1"
-serde_json = "1"
-specmint = { path = "../specmint-core", features = ["testing"] }
+serde_json.workspace = true
+specmint = { workspace = true, features = ["testing"] }

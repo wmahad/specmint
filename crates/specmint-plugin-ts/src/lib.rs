@@ -135,7 +135,7 @@ impl TypesOptions {
     }
 
     pub fn import_path(&self) -> String {
-        specmint::plugin::relative_import(&self.file)
+        specmint::write::relative_import(&self.file)
     }
 }
 

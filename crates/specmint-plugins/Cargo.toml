@@ -1,23 +1,21 @@
 [package]
 name = "specmint-plugins"
-version = "0.1.0"
-edition = "2024"
-rust-version = "1.88"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
 description = "The built-in plugins, in one list for the CLI and the native addon"
-license = "MIT"
-publish = false
+license.workspace = true
+publish.workspace = true
 
 [dependencies]
-specmint = { path = "../specmint-core" }
-specmint-plugin-ts = { path = "../specmint-plugin-ts" }
-specmint-plugin-faker = { path = "../specmint-plugin-faker" }
-specmint-plugin-msw = { path = "../specmint-plugin-msw" }
-specmint-plugin-zod = { path = "../specmint-plugin-zod" }
+specmint.workspace = true
+specmint-plugin-faker.workspace = true
+specmint-plugin-msw.workspace = true
+specmint-plugin-ts.workspace = true
+specmint-plugin-zod.workspace = true
 
 [dev-dependencies]
-pretty_assertions = "1"
-regex = "1"
-serde_json = "1"
-specmint = { path = "../specmint-core", features = ["testing"] }
-tempfile = "3"
-
+regex.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+specmint = { workspace = true, features = ["testing"] }

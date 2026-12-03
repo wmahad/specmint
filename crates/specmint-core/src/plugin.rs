@@ -52,10 +52,6 @@ pub trait Plugin: Send + Sync {
     fn generate(&self, ctx: &PluginContext<'_>) -> Result<Vec<OutputFile>>;
 }
 
-pub fn relative_import(file: &str) -> String {
-    format!("./{}", file.trim_end_matches(".ts"))
-}
-
 pub fn run_plugin(
     plugin: &dyn Plugin,
     config: &Config,
