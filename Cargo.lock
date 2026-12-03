@@ -1340,6 +1340,7 @@ dependencies = [
  "anyhow",
  "clap",
  "specmint",
+ "specmint-plugins",
  "tracing-subscriber",
 ]
 
@@ -1351,6 +1352,69 @@ dependencies = [
  "napi-build",
  "napi-derive",
  "specmint",
+ "specmint-plugins",
+]
+
+[[package]]
+name = "specmint-plugin-faker"
+version = "0.1.0"
+dependencies = [
+ "indexmap",
+ "regex",
+ "serde",
+ "serde_json",
+ "specmint",
+ "specmint-plugin-ts",
+ "toml",
+]
+
+[[package]]
+name = "specmint-plugin-msw"
+version = "0.1.0"
+dependencies = [
+ "indexmap",
+ "regex",
+ "serde",
+ "serde_json",
+ "specmint",
+ "specmint-plugin-faker",
+ "specmint-plugin-ts",
+]
+
+[[package]]
+name = "specmint-plugin-ts"
+version = "0.1.0"
+dependencies = [
+ "indexmap",
+ "regex",
+ "serde",
+ "serde_json",
+ "specmint",
+]
+
+[[package]]
+name = "specmint-plugin-zod"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "serde",
+ "serde_json",
+ "specmint",
+]
+
+[[package]]
+name = "specmint-plugins"
+version = "0.1.0"
+dependencies = [
+ "pretty_assertions",
+ "regex",
+ "serde_json",
+ "specmint",
+ "specmint-plugin-faker",
+ "specmint-plugin-msw",
+ "specmint-plugin-ts",
+ "specmint-plugin-zod",
+ "tempfile",
 ]
 
 [[package]]

@@ -1,7 +1,7 @@
-use crate::adapter::{EnumValue, PrimitiveKind, SchemaMap, SchemaNode};
-use crate::naming::Naming;
-use crate::plugins::cycles::{CycleKind, Cycles, resolve_ref_name, schema_is_array};
-use crate::plugins::factories::FactoryNames;
+use crate::FactoryNames;
+use specmint::adapter::{EnumValue, PrimitiveKind, SchemaMap, SchemaNode};
+use specmint::cycles::{CycleKind, Cycles, resolve_ref_name, schema_is_array};
+use specmint::naming::Naming;
 
 #[derive(Debug, Clone, Copy)]
 pub struct FakerCtx<'a> {
@@ -174,7 +174,7 @@ fn prefer_document_branch<'a>(ref_names: &[&'a str]) -> Option<&'a str> {
 
 fn faker_union_expr(
     items: &[SchemaNode],
-    discriminator: Option<&crate::adapter::Discriminator>,
+    discriminator: Option<&specmint::adapter::Discriminator>,
     naming: &Naming,
     schemas: &SchemaMap,
     ctx: FakerCtx<'_>,

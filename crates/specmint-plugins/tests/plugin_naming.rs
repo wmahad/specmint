@@ -1,7 +1,8 @@
 use specmint::config::Config;
-use specmint::plugins::{
-    EnumStyle, FactoriesOptions, MswOptions, ObjectSyntax, TypesOptions, ZodOptions,
-};
+use specmint_plugin_faker::FactoriesOptions;
+use specmint_plugin_msw::MswOptions;
+use specmint_plugin_ts::{EnumStyle, ObjectSyntax, TypesOptions};
+use specmint_plugin_zod::ZodOptions;
 
 fn config(plugins_json: &str) -> Config {
     let plugins: serde_json::Value = serde_json::from_str(plugins_json).unwrap();

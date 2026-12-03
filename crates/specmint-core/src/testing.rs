@@ -1,15 +1,12 @@
-#![allow(dead_code)]
-
 use std::collections::BTreeMap;
 
-use specmint::adapter::{ParsedSpec, parse_openapi};
-use specmint::config::Config;
-use specmint::plugin::run_plugin;
-use specmint::plugins;
+use crate::adapter::{ParsedSpec, parse_openapi};
+use crate::config::Config;
+use crate::plugin::{Plugin, run_plugin};
 
-pub const TINY: &str = include_str!("../fixtures/tiny.openapi.yaml");
-pub const PARITY: &str = include_str!("../fixtures/parity.openapi.yaml");
-pub const FORMATS: &str = include_str!("../fixtures/formats.openapi.yaml");
+pub const TINY: &str = include_str!("../tests/fixtures/tiny.openapi.yaml");
+pub const PARITY: &str = include_str!("../tests/fixtures/parity.openapi.yaml");
+pub const FORMATS: &str = include_str!("../tests/fixtures/formats.openapi.yaml");
 
 pub fn spec(yaml: &str) -> ParsedSpec {
     parse_openapi(yaml.as_bytes()).unwrap()
@@ -19,14 +16,14 @@ pub fn config(json: serde_json::Value) -> Config {
     Config::for_plugins(json).unwrap()
 }
 
-pub fn files(names: &[&str], spec: &ParsedSpec, config: &Config) -> BTreeMap<String, String> {
+pub fn files(
+    plugins: &[&dyn Plugin],
+    spec: &ParsedSpec,
+    config: &Config,
+) -> BTreeMap<String, String> {
     let mut files = BTreeMap::new();
-    for name in names {
-        let plugin = plugins::builtin()
-            .into_iter()
-            .find(|p| p.name() == *name)
-            .unwrap_or_else(|| panic!("no plugin `{name}`"));
-        for file in run_plugin(plugin.as_ref(), config, spec).unwrap() {
+    for plugin in plugins {
+        for file in run_plugin(*plugin, config, spec).unwrap() {
             files.insert(
                 file.relative_path.to_string_lossy().replace('\\', "/"),
                 file.contents,
@@ -36,14 +33,14 @@ pub fn files(names: &[&str], spec: &ParsedSpec, config: &Config) -> BTreeMap<Str
     files
 }
 
-pub fn one_file(name: &str, spec: &ParsedSpec, config: &Config) -> String {
-    let files = files(&[name], spec, config);
-    assert_eq!(files.len(), 1, "{name} wrote {:?}", files.keys());
+pub fn one_file(plugin: &dyn Plugin, spec: &ParsedSpec, config: &Config) -> String {
+    let files = files(&[plugin], spec, config);
+    assert_eq!(files.len(), 1, "{} wrote {:?}", plugin.name(), files.keys());
     files.into_values().next().unwrap()
 }
 
-pub fn one_file_with_defaults(name: &str, yaml: &str) -> String {
-    one_file(name, &spec(yaml), &config(serde_json::json!({})))
+pub fn one_file_with_defaults(plugin: &dyn Plugin, yaml: &str) -> String {
+    one_file(plugin, &spec(yaml), &config(serde_json::json!({})))
 }
 
 pub fn assert_imports_resolve(files: &BTreeMap<String, String>, importers: &[&str]) {

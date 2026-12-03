@@ -11,6 +11,9 @@ publish = false
 name = "specmint"
 path = "src/lib.rs"
 
+[features]
+testing = []
+
 [dependencies]
 anyhow = "1"
 base64 = "0.23"

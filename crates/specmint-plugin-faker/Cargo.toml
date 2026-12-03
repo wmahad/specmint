@@ -1,0 +1,20 @@
+[package]
+name = "specmint-plugin-faker"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Factories plugin: faker test-data factories"
+license = "MIT"
+publish = false
+
+[dependencies]
+indexmap = { version = "2", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+specmint = { path = "../specmint-core" }
+specmint-plugin-ts = { path = "../specmint-plugin-ts" }
+
+[dev-dependencies]
+regex = "1"
+serde_json = "1"
+specmint = { path = "../specmint-core", features = ["testing"] }
+toml = "1.2"

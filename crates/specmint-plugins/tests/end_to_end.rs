@@ -8,8 +8,8 @@ use specmint::generate::{ConfigSource, GenerateOptions, generate};
 fn generates_every_plugins_file_with_the_banner_and_skips_an_unchanged_spec() {
     let dir = tempdir().unwrap();
     let out = dir.path().join("generated");
-    let fixture =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny.openapi.yaml");
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../specmint-core/tests/fixtures/tiny.openapi.yaml");
     let toml = format!(
         r#"
 [source]
@@ -44,7 +44,7 @@ enabled = true
     let run = |force| {
         generate(GenerateOptions {
             config: ConfigSource::Path(config_path.clone()),
-            plugins: specmint::plugins::builtin(),
+            plugins: specmint_plugins::builtin(),
             mode: None,
             plugin_filter: None,
             force,

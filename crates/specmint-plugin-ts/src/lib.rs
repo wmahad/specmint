@@ -3,16 +3,16 @@ use std::path::PathBuf;
 
 use indexmap::IndexMap;
 
-use crate::adapter::{
+use serde::Deserialize;
+use specmint::adapter::{
     Discriminator, EnumValue, OperationNode, ParameterLocation, ParameterNode, ParsedSpec,
     PrimitiveKind, SchemaNode,
 };
-use serde::Deserialize;
 
-use crate::config::{CaseStyle, Config, OverrideKind, OverrideMatch};
-use crate::error::Result;
-use crate::naming::{Naming, Override, OverrideSet, to_case};
-use crate::plugin::{OutputFile, Plugin, PluginContext};
+use specmint::config::{CaseStyle, Config, OverrideKind, OverrideMatch};
+use specmint::error::Result;
+use specmint::naming::{Naming, Override, OverrideSet, to_case};
+use specmint::plugin::{OutputFile, Plugin, PluginContext};
 
 pub struct TypesPlugin;
 
@@ -135,7 +135,7 @@ impl TypesOptions {
     }
 
     pub fn import_path(&self) -> String {
-        super::relative_import(&self.file)
+        specmint::plugin::relative_import(&self.file)
     }
 }
 
@@ -598,7 +598,7 @@ fn object_interface_body(
         ..
     } = schema
     else {
-        return Err(crate::error::Error::plugin(
+        return Err(specmint::error::Error::plugin(
             "types",
             "interface body requires an object schema",
         ));

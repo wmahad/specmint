@@ -1,0 +1,12 @@
+{
+  "name": "crate-specmint-plugin-zod",
+  "private": true,
+  "description": "Turborepo wrapper for the Rust crate in this folder (Cargo package `specmint-plugin-zod`). Not published.",
+  "scripts": {
+    "test": "cargo test -p specmint-plugin-zod",
+    "lint": "cargo clippy -p specmint-plugin-zod --all-targets -- -D warnings"
+  },
+  "dependencies": {
+    "crate-specmint-core": "workspace:*"
+  }
+}

@@ -12,6 +12,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 specmint = { path = "../specmint-core" }
+specmint-plugins = { path = "../specmint-plugins" }
 napi = "3"
 napi-derive = "3"
 

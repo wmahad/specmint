@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 specmint = { path = "../specmint-core" }
+specmint-plugins = { path = "../specmint-plugins" }
 anyhow = "1"
 clap = { version = "4", features = ["derive", "env"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

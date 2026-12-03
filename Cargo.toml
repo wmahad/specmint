@@ -1,3 +1,12 @@
 [workspace]
 resolver = "2"
-members = ["crates/specmint-core", "crates/specmint-cli", "crates/specmint-napi"]
+members = [
+    "crates/specmint-core",
+    "crates/specmint-plugin-ts",
+    "crates/specmint-plugin-faker",
+    "crates/specmint-plugin-msw",
+    "crates/specmint-plugin-zod",
+    "crates/specmint-plugins",
+    "crates/specmint-cli",
+    "crates/specmint-napi",
+]

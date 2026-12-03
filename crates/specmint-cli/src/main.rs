@@ -100,7 +100,7 @@ fn run() -> anyhow::Result<()> {
                     ModeArg::Full => specmint::config::GenerateMode::Full,
                     ModeArg::Types => specmint::config::GenerateMode::Types,
                 }),
-                plugins: specmint::plugins::builtin(),
+                plugins: specmint_plugins::builtin(),
                 plugin_filter: plugins,
                 force,
                 write_schema,

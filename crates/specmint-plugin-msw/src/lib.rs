@@ -4,13 +4,13 @@ use std::path::PathBuf;
 use indexmap::IndexSet;
 use serde::Deserialize;
 
-use crate::adapter::SchemaNode;
-use crate::config::{AffixNamingPatch, AffixNamingRule, CaseStyle, Config, OverrideKind};
-use crate::error::Result;
-use crate::naming::{AffixNames, AffixOverride, apply_affix_rule};
-use crate::plugin::{ActiveDependency, OutputFile, Plugin, PluginContext};
-use crate::plugins::factories::FactoriesOptions;
-use crate::plugins::types::{OperationTypeNames, TypesOptions};
+use specmint::adapter::SchemaNode;
+use specmint::config::{AffixNamingPatch, AffixNamingRule, CaseStyle, Config, OverrideKind};
+use specmint::error::Result;
+use specmint::naming::{AffixNames, AffixOverride, apply_affix_rule};
+use specmint::plugin::{ActiveDependency, OutputFile, Plugin, PluginContext};
+use specmint_plugin_faker::FactoriesOptions;
+use specmint_plugin_ts::{OperationTypeNames, TypesOptions};
 
 pub struct MswPlugin;
 

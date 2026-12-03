@@ -1,0 +1,18 @@
+[package]
+name = "specmint-plugin-ts"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Types plugin: TypeScript types for a spec"
+license = "MIT"
+publish = false
+
+[dependencies]
+indexmap = { version = "2", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+specmint = { path = "../specmint-core" }
+
+[dev-dependencies]
+regex = "1"
+serde_json = "1"
+specmint = { path = "../specmint-core", features = ["testing"] }
