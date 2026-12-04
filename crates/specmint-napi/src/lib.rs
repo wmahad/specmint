@@ -29,9 +29,6 @@ fn to_napi_err(err: specmint::Error) -> napi::Error {
     napi::Error::from_reason(err.to_string())
 }
 
-/// Runs generation from a config already resolved to JSON (the JS/TS config path —
-/// the caller has already `import()`ed `specmint.config.ts`/`.js` and serialized its
-/// default export).
 #[napi]
 pub fn generate(config_json: String) -> napi::Result<GenerateReportJs> {
     run_generate(GenerateOptions {
@@ -46,7 +43,6 @@ pub fn generate(config_json: String) -> napi::Result<GenerateReportJs> {
     .map_err(to_napi_err)
 }
 
-/// Runs generation from a `specmint.config.json` file, the config the Rust CLI reads.
 #[napi]
 pub fn generate_from_path(config_path: String) -> napi::Result<GenerateReportJs> {
     run_generate(GenerateOptions {

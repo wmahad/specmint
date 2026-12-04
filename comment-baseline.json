@@ -1,5 +1,1 @@
-{
-  "crates/specmint-napi/src/lib.rs": 4,
-  "packages/specmint/src-js/define-config.d.ts": 12,
-  "specmint.config.example.mts": 4
-}
+{}

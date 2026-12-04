@@ -12,7 +12,6 @@ export interface SpecmintCache {
 
 export interface SpecmintOutput {
   path: string;
-  /** Delete the output folder before writing. Defaults to `false`. */
   clean?: boolean;
   banner?: string;
 }
@@ -30,7 +29,6 @@ export interface SpecmintIdentNamingRule {
 
 export interface SpecmintEnumMemberNamingRule {
   strategy?: EnumMemberStrategy;
-  /** Used when `strategy` is `"case"`. */
   case?: CaseStyle;
   digitPrefix?: boolean;
   preserveScreamingSnake?: boolean;
@@ -55,7 +53,6 @@ export interface SpecmintAffixOverride {
 
 export interface SpecmintNamingOverride {
   match: SpecmintMatch;
-  /** Replace the resolved schema or type name entirely. */
   rename?: string;
   schema?: SpecmintIdentNamingRule;
   enumMember?: SpecmintEnumMemberNamingRule;
@@ -70,14 +67,12 @@ export interface SpecmintNaming {
 }
 
 export interface SpecmintPluginOutput {
-  /** The file the plugin writes, relative to `output.path`. */
   path: string;
 }
 
 export interface SpecmintTsOptions {
   output?: SpecmintPluginOutput;
   enum?: { type?: EnumType };
-  /** Unions, intersections and nullable objects always stay `type`. */
   syntaxType?: SyntaxType;
   stripReadonly?: boolean;
   compact?: boolean;
@@ -91,19 +86,15 @@ export interface SpecmintTsOptions {
 export interface SpecmintFakerOptions {
   output?: SpecmintPluginOutput;
   seed?: number;
-  /** `prefix + type name + suffix`. Defaults to prefix `"create"`, no suffix. */
   naming?: SpecmintAffixNamingPatch;
   overrides?: SpecmintAffixOverride[];
 }
 
 export interface SpecmintMswOptions {
   output?: SpecmintPluginOutput;
-  /** `"faker"` fills success bodies from the faker plugin, which must be on; `"data"` uses the data you pass. */
   parser?: "faker" | "data";
   baseURL?: string;
-  /** Also export a `handlers` array of every handler. */
   handlers?: boolean;
-  /** `prefix + operation id cased by case + suffix`. Defaults to `"CamelCase"`, suffix `"Handler"`. */
   naming?: SpecmintAffixNamingPatch;
   overrides?: SpecmintAffixOverride[];
 }
@@ -111,11 +102,9 @@ export interface SpecmintMswOptions {
 export interface SpecmintZodOptions {
   output?: SpecmintPluginOutput;
   inferred?: boolean;
-  /** `prefix + type name cased by case + suffix`. Defaults to `"CamelCase"`, suffix `"Schema"`. */
   naming?: SpecmintAffixNamingPatch;
 }
 
-/** A plugin is off when missing or `false`, on with defaults when `true`, and on with options when an object. */
 export interface SpecmintPlugins {
   ts?: boolean | SpecmintTsOptions;
   faker?: boolean | SpecmintFakerOptions;
@@ -124,7 +113,6 @@ export interface SpecmintPlugins {
 }
 
 export interface SpecmintConfig {
-  /** A local file path or an `http(s)://` URL. */
   input: string;
   cache?: SpecmintCache;
   output: SpecmintOutput;
