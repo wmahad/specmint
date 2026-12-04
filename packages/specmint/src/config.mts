@@ -121,4 +121,6 @@ export interface SpecmintConfig {
   plugins?: SpecmintPlugins;
 }
 
-export declare function defineConfig(config: SpecmintConfig): SpecmintConfig;
+export function defineConfig(config: SpecmintConfig): SpecmintConfig {
+  return config;
+}

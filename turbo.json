@@ -46,7 +46,8 @@
       "outputs": [
         "*.node",
         "index.js",
-        "index.d.ts"
+        "index.d.ts",
+        "dist/**"
       ]
     },
     "test": {

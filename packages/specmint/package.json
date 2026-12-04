@@ -15,12 +15,10 @@
     "url": "https://github.com/wmahad/specmint.git"
   },
   "bin": {
-    "specmint": "bin/specmint.mjs"
+    "specmint": "dist/cli.mjs"
   },
   "files": [
-    "bin",
-    "src-js",
-    "scripts",
+    "dist",
     "index.js",
     "index.d.ts",
     "README.md",
@@ -32,22 +30,27 @@
       "default": "./index.js"
     },
     "./config": {
-      "types": "./src-js/define-config.d.ts",
-      "default": "./src-js/define-config.mjs"
+      "types": "./dist/config.d.mts",
+      "default": "./dist/config.mjs"
     }
   },
   "scripts": {
-    "build": "napi build --manifest-path ../../crates/specmint-napi/Cargo.toml --platform --release --output-dir .",
-    "build:debug": "napi build --manifest-path ../../crates/specmint-napi/Cargo.toml --platform --output-dir .",
-    "lint": "oxlint bin src-js scripts",
+    "build": "napi build --manifest-path ../../crates/specmint-napi/Cargo.toml --platform --release --output-dir . && tsdown",
+    "build:debug": "napi build --manifest-path ../../crates/specmint-napi/Cargo.toml --platform --output-dir . && tsdown",
+    "lint": "oxlint src test tsdown.config.mts",
     "prepack": "node -e \"for (const f of ['README.md', 'LICENSE']) require('node:fs').copyFileSync('../../' + f, f)\"",
-    "clean": "rm -rf *.node index.js index.d.ts node_modules .turbo",
-    "postinstall": "node scripts/postinstall.mjs"
+    "clean": "rm -rf *.node index.js index.d.ts dist node_modules .turbo",
+    "postinstall": "node -e \"if (require('node:fs').existsSync('dist/postinstall.mjs')) import('./dist/postinstall.mjs')\"",
+    "typecheck": "tsc -p .",
+    "test:cli": "node --test test/cli.test.mts"
   },
   "devDependencies": {
     "@napi-rs/cli": "^3.11.1",
+    "@types/node": "22.20.7",
     "crate-specmint-napi": "workspace:*",
-    "oxlint": "^1.95.0"
+    "oxlint": "^1.95.0",
+    "tsdown": "0.23.7",
+    "typescript": "5.9.3"
   },
   "napi": {
     "binaryName": "specmint"

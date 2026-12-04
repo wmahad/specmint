@@ -49,27 +49,34 @@ A plugin is off when it's missing or `false`, on with its defaults when `true`, 
 
 URL inputs use ETag caching under `.cache/openapi/`. Auth via
 `SPECMINT_BASIC_AUTH='user:password'`. Generation is skipped when the parsed spec
-is unchanged and every plugin's files are still there (`--force` overrides on the
-Cargo CLI).
+is unchanged and every plugin's files are still there (`--force` overrides).
 
 ## CLI
 
-**npm bin** — auto-resolves config in the current directory, no flags:
-
 ```bash
-pnpm specmint    # or: yarn specmint / npx specmint / pnpm exec specmint
+pnpm specmint                          # or: yarn specmint / npx specmint
+pnpm specmint -c config/specmint.config.ts
+pnpm specmint ./openapi.yaml --force   # read this spec instead of the config's input
 ```
+
+| Flag | |
+| --- | --- |
+| `[input]` | Spec file or URL to read instead of the config's `input` |
+| `-c, --config <path>` | Config file. Default: the first of `specmint.config.mts`, `.ts`, `.js`, `.mjs`, `.json` in the current folder |
+| `-l, --log-level <level>` | `silent` prints only errors, `info` (default) also prints the files written, `debug` also prints each stage. `RUST_LOG`, when set, wins over this flag |
+| `--mode <mode>` | `full` (default), or `types` to skip the plugins that write test data |
+| `--plugins <names>` | Comma-separated plugins to run, ignoring the config's on/off switches |
+| `--force` | Regenerate even when the spec is unchanged |
+| `--timings` | Print how long each stage took |
 
 Or add a script in the consuming app (`"generate-api": "specmint"`) and run
 `pnpm generate-api` / `yarn generate-api`.
 
-**Cargo binary** — for development and benchmarks. It reads `specmint.config.json`, which has the same shape as a TS config's default export:
+The Rust CLI, for development and benchmarks, takes the same flags after `generate`, except `-v` (it has `--version` at the top level) and with an extra `--write-schema <path>` that saves the fetched spec. It reads only `specmint.config.json`, which has the same shape as a TS config's default export:
 
 ```bash
-export SPECMINT_BASIC_AUTH='user:password'
-cargo run -p specmint-cli -- generate --config specmint.config.json --force --timings
-cargo run -p specmint-cli -- generate --config specmint.config.json --mode types
-cargo run -p specmint-cli -- generate --config specmint.config.json --plugins ts,faker,msw
+cargo run -p specmint-cli -- generate --force --timings
+cargo run -p specmint-cli -- generate -c specmint.config.json --plugins ts,faker,msw
 ```
 
 `--mode types` skips the plugins that write test data (faker and msw), even
@@ -107,7 +114,7 @@ Each Rust crate has a small private `package.json` whose scripts call cargo, so 
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for setup and the main commands (`pnpm install`, `pnpm build`, `pnpm test`, `pnpm lint`).
 
-Generated and not committed: `target/`, and the addon files (`*.node`, `index.js`, `index.d.ts`) in `packages/specmint`.
+Generated and not committed: `target/`, and in `packages/specmint` the addon files (`*.node`, `index.js`, `index.d.ts`) and tsdown's `dist/`.
 
 ## Packaging
 

@@ -45,6 +45,21 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
       - run: pnpm install --frozen-lockfile
       - run: pnpm turbo run lint --filter specmint --only
       - run: pnpm lint:comments
+      - run: pnpm --filter specmint build:debug
+      - run: pnpm --filter specmint typecheck
+      - run: pnpm --filter specmint test:cli
+      - name: Packed package runs and holds only compiled files
+        working-directory: packages/specmint
+        run: |
+          pnpm pack --pack-destination "$RUNNER_TEMP"
+          tar tzf "$RUNNER_TEMP"/specmint-*.tgz | sort
+          if tar tzf "$RUNNER_TEMP"/specmint-*.tgz | grep -E '\.m?ts$' | grep -Eqv '\.d\.m?ts$'; then
+            echo "the package holds TypeScript sources"; exit 1
+          fi
+          mkdir "$RUNNER_TEMP/packed" && tar xzf "$RUNNER_TEMP"/specmint-*.tgz -C "$RUNNER_TEMP/packed"
+          node "$RUNNER_TEMP/packed/package/dist/cli.mjs" --help

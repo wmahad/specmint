@@ -1,16 +1,17 @@
-#!/usr/bin/env node
-const GITHUB_REPO = "wmahad/specmint";
-
 import { existsSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { nodeFileName, platformArchString } from "../src-js/platform.mjs";
+import { nodeFileName, platformArchString } from "./platform.mts";
 
+const GITHUB_REPO = "wmahad/specmint";
 const rootDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 
-function githubToken() {
+type DownloadResult = Pick<Response, "ok" | "status" | "statusText"> &
+  Partial<Pick<Response, "arrayBuffer">>;
+
+function githubToken(): string {
   return (
     process.env.GITHUB_TOKEN ||
     process.env.GH_TOKEN ||
@@ -20,13 +21,13 @@ function githubToken() {
   );
 }
 
-function authHeaders() {
+function authHeaders(): Record<string, string> {
   const token = githubToken();
   if (!token) return {};
   return { Authorization: `Bearer ${token}` };
 }
 
-async function download(url, headers) {
+async function download(url: string, headers: Record<string, string>): Promise<DownloadResult> {
   const res = await fetch(url, {
     headers: {
       Accept: "application/octet-stream",
@@ -38,7 +39,11 @@ async function download(url, headers) {
   return res;
 }
 
-async function downloadViaApi(version, nodeFile, headers) {
+async function downloadViaApi(
+  version: string,
+  nodeFile: string,
+  headers: Record<string, string>,
+): Promise<DownloadResult> {
   const releaseUrl = `https://api.github.com/repos/${GITHUB_REPO}/releases/tags/specmint-v${version}`;
   const releaseRes = await fetch(releaseUrl, {
     headers: {
@@ -50,8 +55,8 @@ async function downloadViaApi(version, nodeFile, headers) {
   if (!releaseRes.ok) {
     return releaseRes;
   }
-  const release = await releaseRes.json();
-  const asset = (release.assets || []).find((a) => a.name === nodeFile);
+  const release = (await releaseRes.json()) as { assets?: { name: string; url: string }[] };
+  const asset = (release.assets ?? []).find((a) => a.name === nodeFile);
   if (!asset) {
     return {
       ok: false,
@@ -82,7 +87,9 @@ async function main() {
     return;
   }
 
-  const { version } = JSON.parse(await readFile(path.join(rootDir, "package.json"), "utf8"));
+  const { version } = JSON.parse(await readFile(path.join(rootDir, "package.json"), "utf8")) as {
+    version: string;
+  };
   const browserUrl = `https://github.com/${GITHUB_REPO}/releases/download/specmint-v${version}/${nodeFile}`;
   const headers = authHeaders();
   const tokenPresent = Boolean(githubToken());
@@ -102,6 +109,10 @@ async function main() {
       ? "Is there a GitHub Release published for this version, and does your token have `repo` (or Contents: Read) access?"
       : "Is there a GitHub Release published for this version? Setting GITHUB_TOKEN can help if you hit the API rate limit.";
     console.error(`specmint: failed to download ${browserUrl} (HTTP ${res.status}). ${hint}`);
+    process.exit(1);
+  }
+  if (!res.arrayBuffer) {
+    console.error(`specmint: failed to download ${browserUrl}.`);
     process.exit(1);
   }
   await writeFile(nodePath, Buffer.from(await res.arrayBuffer()));

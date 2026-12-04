@@ -1,10 +1,10 @@
 use std::process::ExitCode;
-use std::time::Instant;
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Parser, Subcommand};
 use tracing_subscriber::EnvFilter;
 
-use specmint::generate::{ConfigSource, GenerateOptions, generate};
+use specmint::config::GenerateMode;
+use specmint::generate::{ConfigSource, GenerateOptions, LogLevel, generate};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -19,37 +19,47 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
-    #[command(
-        about = "Load the spec, build the parsed spec, run the enabled plugins, write their files"
-    )]
+    #[command(about = "Generate TypeScript files from an OpenAPI spec")]
     Generate {
+        #[arg(help = "Spec file or URL to read instead of the config's input")]
+        input: Option<String>,
+
         #[arg(
             long,
             short = 'c',
             default_value = "specmint.config.json",
-            help = "Path to `specmint.config.json`"
+            help = "Config file"
         )]
         config: std::path::PathBuf,
 
         #[arg(
             long,
-            value_enum,
-            help = "Override generation mode (types-only skips plugins that write test data, such as faker and msw, even if they are on in config)"
+            value_parser = GenerateMode::parse,
+            help = "full (default), or types to skip the plugins that write test data"
         )]
-        mode: Option<ModeArg>,
+        mode: Option<GenerateMode>,
 
         #[arg(
             long,
             value_delimiter = ',',
-            help = "Comma-separated plugin names to run (overrides the config's on/off switches)"
+            help = "Comma-separated plugins to run, ignoring the config's on/off switches"
         )]
         plugins: Option<Vec<String>>,
 
-        #[arg(long, help = "Force re-fetch / re-emit even when caches match")]
+        #[arg(long, help = "Regenerate even when the spec is unchanged")]
         force: bool,
 
-        #[arg(long, help = "Print stage timings to stderr")]
+        #[arg(long, help = "Print how long each stage took")]
         timings: bool,
+
+        #[arg(
+            long,
+            short = 'l',
+            default_value = "info",
+            value_parser = LogLevel::parse,
+            help = "silent prints only errors, info (default) also prints the files written, debug also prints each stage"
+        )]
+        log_level: LogLevel,
 
         #[arg(
             long,
@@ -59,20 +69,7 @@ enum Commands {
     },
 }
 
-#[derive(Debug, Clone, Copy, ValueEnum)]
-enum ModeArg {
-    Full,
-    Types,
-}
-
 fn main() -> ExitCode {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::from_default_env().add_directive("specmint=info".parse().unwrap()),
-        )
-        .with_writer(std::io::stderr)
-        .init();
-
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
@@ -86,53 +83,41 @@ fn run() -> anyhow::Result<()> {
     let cli = Cli::parse();
     match cli.command {
         Commands::Generate {
+            input,
             config,
             mode,
             plugins,
             force,
             timings,
+            log_level,
             write_schema,
         } => {
-            let started = Instant::now();
+            let level = log_level;
+            let filter = EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| EnvFilter::new(level.filter()));
+            tracing_subscriber::fmt()
+                .with_env_filter(filter)
+                .with_writer(std::io::stderr)
+                .init();
+
             let report = generate(GenerateOptions {
                 config: ConfigSource::Path(config),
-                mode: mode.map(|m| match m {
-                    ModeArg::Full => specmint::config::GenerateMode::Full,
-                    ModeArg::Types => specmint::config::GenerateMode::Types,
-                }),
+                input,
+                mode,
                 plugins: specmint_plugins::builtin(),
                 plugin_filter: plugins,
                 force,
                 write_schema,
             })?;
 
-            if timings || report.skipped {
-                let cache = if !report.source_is_url {
-                    "file"
-                } else if report.from_cache {
-                    "hit"
-                } else {
-                    "miss"
-                };
-                eprintln!(
-                    "specmint: fetch={:?} parse={:?} emit={:?} write={:?} total={:?} schema={} KiB cache={}{}",
-                    report.timings.fetch,
-                    report.timings.parse,
-                    report.timings.emit,
-                    report.timings.write,
-                    started.elapsed(),
-                    report.schema_bytes.div_ceil(1024),
-                    cache,
-                    if report.skipped {
-                        " (unchanged, skipped emit)"
-                    } else {
-                        ""
-                    }
-                );
+            if timings || (report.skipped && level.prints_files()) {
+                eprintln!("{}", report.summary());
             }
 
-            for path in &report.written {
-                println!("{}", path.display());
+            if level.prints_files() && !report.skipped {
+                for path in &report.written {
+                    println!("{}", path.display());
+                }
             }
             Ok(())
         }
