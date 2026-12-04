@@ -36,6 +36,8 @@ impl GenerateMode {
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "camelCase")]
 pub struct Config {
+    #[serde(default)]
+    pub root: Option<PathBuf>,
     pub input: String,
     #[serde(default)]
     pub cache: CacheConfig,
@@ -422,6 +424,7 @@ impl Config {
         }
         let raw: PluginsOnly = serde_json::from_value(raw)?;
         let cfg = Self {
+            root: None,
             input: String::new(),
             cache: CacheConfig::default(),
             output: OutputConfig {
@@ -440,6 +443,19 @@ impl Config {
     fn finish(self) -> Result<Self> {
         self.validate()?;
         Ok(self)
+    }
+
+    pub fn resolve_paths(&mut self, config_dir: &Path) {
+        let base = match &self.root {
+            Some(root) => config_dir.join(root),
+            None => config_dir.to_path_buf(),
+        };
+        if !self.input_is_url() {
+            self.input = base.join(self.input.trim()).to_string_lossy().into_owned();
+        }
+        self.output.path = base.join(&self.output.path);
+        self.cache.dir = base.join(&self.cache.dir);
+        self.root = Some(base);
     }
 
     pub fn input_is_url(&self) -> bool {

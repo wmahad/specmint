@@ -47,6 +47,8 @@ export default defineConfig({
 
 A plugin is off when it's missing or `false`, on with its defaults when `true`, and on with options when an object. Option names follow kubb v5 in camelCase (`syntaxType`, `baseURL`, `enum: { type }`, `importPath`); `output.clean` defaults to `false`. The zod plugin writes Zod v4 (`z.uuid()`, `z.iso.datetime({ offset: true })`) and exports `PetSchemaType` types only with `inferred: true`. Full field reference: [`specmint.config.example.mts`](specmint.config.example.mts).
 
+Relative paths in `input`, `output.path` and `cache.dir` resolve from the config file's folder, so specmint reads and writes the same files whichever folder you run it from. Set `root` to resolve them from another folder instead; a relative `root` is itself relative to the config file. URL inputs are left as they are. A spec passed on the command line resolves from the folder you run the command in.
+
 ### MSW handlers
 
 The msw plugin's `parser` picks where a handler's response body comes from:

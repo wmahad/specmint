@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -10,15 +10,17 @@ const packageDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const cli = path.join(packageDir, "dist", "cli.mjs");
 const fixtures = path.join(packageDir, "..", "..", "crates", "specmint-core", "tests", "fixtures");
 
-function project() {
-  const dir = mkdtempSync(path.join(tmpdir(), "specmint-cli-"));
+function project(extra: Record<string, unknown> = {}) {
+  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "specmint-cli-")));
   mkdirSync(path.join(dir, "configs"));
   mkdirSync(path.join(dir, "elsewhere"));
+  copyFileSync(path.join(fixtures, "tiny.openapi.yaml"), path.join(dir, "configs", "spec.yaml"));
   const config = {
-    input: path.join(fixtures, "tiny.openapi.yaml"),
-    cache: { dir: path.join(dir, ".cache") },
-    output: { path: path.join(dir, "gen") },
+    input: "spec.yaml",
+    cache: { dir: ".cache" },
+    output: { path: "gen" },
     plugins: { ts: true, faker: { seed: 2 }, msw: { parser: "faker" } },
+    ...extra,
   };
   writeFileSync(path.join(dir, "configs", "specmint.config.json"), JSON.stringify(config));
   return dir;
@@ -37,14 +39,24 @@ test("--help lists every flag", () => {
   }
 });
 
-test("-c reads a config from another folder", () => {
+test("-c from another folder reads and writes the paths the config's folder would", () => {
   const dir = project();
   const { code, stdout } = run(path.join(dir, "elsewhere"), "-c", "../configs/specmint.config.json");
   assert.equal(code, 0);
-  assert.deepEqual(
-    stdout.trim().split("\n").map((file) => path.basename(file)),
-    ["types.ts", "factories.ts", "handlers.ts"],
-  );
+  assert.deepEqual(stdout.trim().split("\n"), [
+    path.join(dir, "configs", "gen", "types.ts"),
+    path.join(dir, "configs", "gen", "factories.ts"),
+    path.join(dir, "configs", "gen", "handlers.ts"),
+  ]);
+});
+
+test("root replaces the config's folder as the base for relative paths", () => {
+  const dir = project({ root: "../app" });
+  mkdirSync(path.join(dir, "app"));
+  copyFileSync(path.join(fixtures, "tiny.openapi.yaml"), path.join(dir, "app", "spec.yaml"));
+  const { code } = run(path.join(dir, "elsewhere"), "-c", "../configs/specmint.config.json");
+  assert.equal(code, 0);
+  assert.ok(existsSync(path.join(dir, "app", "gen", "types.ts")));
 });
 
 test("an unchanged spec is skipped and --force writes it again", () => {
@@ -66,7 +78,7 @@ test("the input argument replaces the config's input", () => {
   const parity = path.join(fixtures, "parity.openapi.yaml");
   const { code } = run(dir, "-c", "configs/specmint.config.json", parity, "--plugins", "ts");
   assert.equal(code, 0);
-  const types = spawnSync("grep", ["-c", "GetNode", path.join(dir, "gen", "types.ts")], { encoding: "utf8" });
+  const types = spawnSync("grep", ["-c", "GetNode", path.join(dir, "configs", "gen", "types.ts")], { encoding: "utf8" });
   assert.ok(Number(types.stdout) > 0, "types come from parity.openapi.yaml");
 });
 

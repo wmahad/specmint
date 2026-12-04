@@ -125,8 +125,8 @@ async function main(): Promise<void> {
   const configPath = findConfig(process.cwd(), values.config);
   const isJson = configPath.endsWith(".json");
   const options: Binding.GenerateOptionsJs = {
+    configPath,
     configJson: isJson ? undefined : await loadJsConfig(configPath),
-    configPath: isJson ? configPath : undefined,
     input: positionals[0],
     mode: values.mode,
     plugins: values.plugins?.split(",").map((name) => name.trim()),

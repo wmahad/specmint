@@ -291,7 +291,10 @@ fn generate_runs_a_plugin_core_has_never_heard_of() {
 
     let log = RunLog::default();
     let report = generate(GenerateOptions {
-        config: ConfigSource::Json(config_json.to_string()),
+        config: ConfigSource::Json {
+            json: config_json.to_string(),
+            path: dir.path().join("specmint.config.json"),
+        },
         input: None,
         plugins: vec![
             Box::new(FakePlugin {
@@ -329,7 +332,10 @@ fn generate_fails_when_no_plugin_is_on() {
 
     let log = RunLog::default();
     let err = generate(GenerateOptions {
-        config: ConfigSource::Json(config_json.to_string()),
+        config: ConfigSource::Json {
+            json: config_json.to_string(),
+            path: dir.path().join("specmint.config.json"),
+        },
         input: None,
         plugins: vec![Box::new(FakePlugin::new("alpha", &log))],
         mode: None,
@@ -359,7 +365,10 @@ fn core_writes_the_banner_and_header_above_each_plugins_content() {
 
     let log = RunLog::default();
     generate(GenerateOptions {
-        config: ConfigSource::Json(config_json.to_string()),
+        config: ConfigSource::Json {
+            json: config_json.to_string(),
+            path: dir.path().join("specmint.config.json"),
+        },
         input: None,
         plugins: vec![
             Box::new(FakePlugin::new("alpha", &log)),
@@ -581,7 +590,10 @@ fn the_input_argument_replaces_the_configs_input() {
     let log = RunLog::default();
     let run = |input: Option<&str>| {
         generate(GenerateOptions {
-            config: ConfigSource::Json(config_json.to_string()),
+            config: ConfigSource::Json {
+                json: config_json.to_string(),
+                path: dir.path().join("specmint.config.json"),
+            },
             input: input.map(String::from),
             plugins: vec![Box::new(FakePlugin::new("alpha", &log))],
             mode: None,
@@ -598,4 +610,84 @@ fn the_input_argument_replaces_the_configs_input() {
         run(Some("  ")).err().unwrap().to_string(),
         "config: the input argument must not be empty"
     );
+}
+
+fn write_relative_config(dir: &std::path::Path, extra: serde_json::Value) -> PathBuf {
+    let mut config = serde_json::json!({
+        "input": "spec.yaml",
+        "cache": { "dir": ".cache" },
+        "output": { "path": "gen" },
+        "plugins": { "alpha": {} },
+    });
+    config
+        .as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    let path = dir.join("configs/specmint.config.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, config.to_string()).unwrap();
+    path
+}
+
+fn generate_from(config_path: PathBuf) -> specmint::Result<specmint::generate::GenerateReport> {
+    let log = RunLog::default();
+    generate(GenerateOptions {
+        config: ConfigSource::Path(config_path),
+        input: None,
+        plugins: vec![Box::new(FakePlugin::new("alpha", &log))],
+        mode: None,
+        plugin_filter: None,
+        force: true,
+        write_schema: None,
+    })
+}
+
+#[test]
+fn relative_paths_in_a_config_resolve_from_the_configs_folder() {
+    let dir = tempdir().unwrap();
+    let fixture =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny.openapi.yaml");
+    let config_path = write_relative_config(dir.path(), serde_json::json!({}));
+    std::fs::copy(&fixture, dir.path().join("configs/spec.yaml")).unwrap();
+
+    let report = generate_from(config_path).unwrap();
+
+    assert_eq!(report.written, [dir.path().join("configs/gen/alpha.ts")]);
+    assert!(dir.path().join("configs/.cache").exists());
+}
+
+#[test]
+fn root_replaces_the_configs_folder_as_the_base_for_relative_paths() {
+    let dir = tempdir().unwrap();
+    let fixture =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny.openapi.yaml");
+    let config_path = write_relative_config(dir.path(), serde_json::json!({ "root": "../app" }));
+    std::fs::create_dir_all(dir.path().join("app")).unwrap();
+    std::fs::copy(&fixture, dir.path().join("app/spec.yaml")).unwrap();
+
+    let report = generate_from(config_path).unwrap();
+
+    assert_eq!(
+        report.written,
+        [dir.path().join("configs/../app/gen/alpha.ts")]
+    );
+}
+
+#[test]
+fn url_inputs_and_absolute_paths_are_not_resolved_against_the_config() {
+    let mut config = Config::from_json_str(
+        &serde_json::json!({
+            "input": "https://example.com/openapi.json",
+            "output": { "path": "/abs/out" },
+            "cache": { "dir": "/abs/cache" },
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    config.resolve_paths(std::path::Path::new("/configs"));
+
+    assert_eq!(config.input, "https://example.com/openapi.json");
+    assert_eq!(config.output.path, PathBuf::from("/abs/out"));
+    assert_eq!(config.cache.dir, PathBuf::from("/abs/cache"));
 }

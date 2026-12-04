@@ -8,8 +8,8 @@ use specmint::generate::{ConfigSource, GenerateOptions, GenerateReport, LogLevel
 
 #[napi(object)]
 pub struct GenerateOptionsJs {
+    pub config_path: String,
     pub config_json: Option<String>,
-    pub config_path: Option<String>,
     pub input: Option<String>,
     pub mode: Option<String>,
     pub plugins: Option<Vec<String>>,
@@ -69,14 +69,12 @@ pub fn generate(options: GenerateOptionsJs) -> napi::Result<GenerateReportJs> {
         None => LogLevel::default(),
     };
     init_logging(level);
-    let config = match (options.config_json, options.config_path) {
-        (Some(json), None) => ConfigSource::Json(json),
-        (None, Some(path)) => ConfigSource::Path(path.into()),
-        _ => {
-            return Err(napi::Error::from_reason(
-                "generate needs exactly one of configJson and configPath",
-            ));
-        }
+    let config = match options.config_json {
+        Some(json) => ConfigSource::Json {
+            json,
+            path: options.config_path.into(),
+        },
+        None => ConfigSource::Path(options.config_path.into()),
     };
     specmint::generate(GenerateOptions {
         config,

@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use tracing::info;
@@ -13,7 +13,7 @@ use crate::write::{file_header, outputs_exist, write_outputs};
 
 pub enum ConfigSource {
     Path(PathBuf),
-    Json(String),
+    Json { json: String, path: PathBuf },
 }
 
 pub struct GenerateOptions {
@@ -48,10 +48,11 @@ pub struct GenerateReport {
 
 pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
     let started = Instant::now();
-    let mut config = match &opts.config {
-        ConfigSource::Path(path) => Config::load(path)?,
-        ConfigSource::Json(json) => Config::from_json_str(json)?,
+    let (mut config, config_path) = match &opts.config {
+        ConfigSource::Path(path) => (Config::load(path)?, path),
+        ConfigSource::Json { json, path } => (Config::from_json_str(json)?, path),
     };
+    config.resolve_paths(config_path.parent().unwrap_or(Path::new("")));
     if let Some(input) = opts.input {
         if input.trim().is_empty() {
             return Err(Error::config("the input argument must not be empty"));
