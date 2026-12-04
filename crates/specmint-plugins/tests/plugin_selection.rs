@@ -104,10 +104,16 @@ fn an_unknown_option_in_a_plugin_section_names_the_plugin() {
 #[test]
 fn msw_with_the_faker_parser_and_faker_off_names_both_fixes() {
     assert_eq!(
-        error(json!({ "plugins": { "ts": true, "msw": true } })),
+        error(json!({ "plugins": { "ts": true, "msw": { "parser": "faker" } } })),
         "plugin[msw]: needs the `faker` plugin, which is off. \
          Switch on `faker`, or set plugins.msw.parser to \"data\"."
     );
+}
+
+#[test]
+fn msw_without_a_parser_uses_data_and_runs_without_faker() {
+    let cfg = config(json!({ "plugins": { "ts": true, "msw": true } }));
+    assert_eq!(select(&cfg, None, None).unwrap(), ["ts", "msw"]);
 }
 
 #[test]
@@ -150,9 +156,17 @@ fn zod_runs_with_ts_off() {
 #[test]
 fn the_plugin_filter_cannot_leave_out_a_dependency() {
     assert_eq!(
-        select(&all_on(), None, Some(&["ts", "msw"]))
-            .unwrap_err()
-            .to_string(),
+        select(
+            &config(json!({ "plugins": {
+                "ts": true,
+                "faker": true,
+                "msw": { "parser": "faker" }
+            } })),
+            None,
+            Some(&["ts", "msw"])
+        )
+        .unwrap_err()
+        .to_string(),
         "plugin[msw]: needs the `faker` plugin, which is not in --plugins. \
          Add `faker` to --plugins, or set plugins.msw.parser to \"data\"."
     );

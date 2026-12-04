@@ -25,5 +25,5 @@ A generated function that returns realistic fake data for one schema, for use in
 _Avoid_: mock, fixture, builder
 
 **Handler**:
-A generated MSW request handler that answers one operation with fake data.
+A generated MSW request handler that answers one operation with the data a test passes, or with a factory's fake data when the msw plugin's parser is `faker`.
 _Avoid_: mock, stub, route

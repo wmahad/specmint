@@ -78,6 +78,7 @@ fn plugin_naming_options_rename_what_each_plugin_writes_and_importers_follow() {
             }]
         },
         "msw": {
+            "parser": "faker",
             "handlers": true,
             "naming": { "case": "PascalCase", "suffix": "Msw" },
             "overrides": [{
@@ -115,6 +116,10 @@ fn plugin_naming_options_rename_what_each_plugin_writes_and_importers_follow() {
     );
     assert!(
         handlers.contains("makeListPetsQueryResponseFake"),
+        "{handlers}"
+    );
+    assert!(
+        handlers.contains("    mswGetPet(undefined, options),"),
         "{handlers}"
     );
 
