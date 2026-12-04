@@ -28,6 +28,7 @@ pub struct GenerateOptions {
 
 #[derive(Debug, Default)]
 pub struct StageTimings {
+    pub total: Duration,
     pub fetch: Duration,
     pub parse: Duration,
     pub emit: Duration,
@@ -46,6 +47,7 @@ pub struct GenerateReport {
 }
 
 pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
+    let started = Instant::now();
     let mut config = match &opts.config {
         ConfigSource::Path(path) => Config::load(path)?,
         ConfigSource::Json(json) => Config::from_json_str(json)?,
@@ -115,7 +117,10 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
                 .collect(),
             skipped: true,
             spec_hash,
-            timings,
+            timings: StageTimings {
+                total: started.elapsed(),
+                ..timings
+            },
             from_cache: schema.from_cache,
             source_is_url,
             schema_bytes: schema.bytes.len(),
@@ -149,7 +154,10 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
         written,
         skipped: false,
         spec_hash,
-        timings,
+        timings: StageTimings {
+            total: started.elapsed(),
+            ..timings
+        },
         from_cache: schema.from_cache,
         source_is_url,
         schema_bytes: schema.bytes.len(),
@@ -157,7 +165,7 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
 }
 
 impl GenerateReport {
-    pub fn summary(&self, total: Duration) -> String {
+    pub fn summary(&self) -> String {
         let cache = if !self.source_is_url {
             "file"
         } else if self.from_cache {
@@ -172,7 +180,7 @@ impl GenerateReport {
             ms(self.timings.parse),
             ms(self.timings.emit),
             ms(self.timings.write),
-            ms(total),
+            ms(self.timings.total),
             self.schema_bytes.div_ceil(1024),
             if self.skipped {
                 " (unchanged, skipped emit)"

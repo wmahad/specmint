@@ -1,7 +1,7 @@
 {
   "name": "specmint",
   "version": "1.0.3",
-  "description": "OpenAPI \u2192 TypeScript artifacts generator (types, faker factories, MSW handlers)",
+  "description": "OpenAPI → TypeScript artifacts generator (types, faker factories, MSW handlers)",
   "keywords": [
     "codegen",
     "faker",
@@ -37,11 +37,12 @@
   "scripts": {
     "build": "napi build --manifest-path ../../crates/specmint-napi/Cargo.toml --platform --release --output-dir . && tsdown",
     "build:debug": "napi build --manifest-path ../../crates/specmint-napi/Cargo.toml --platform --output-dir . && tsdown",
-    "lint": "oxlint src",
+    "lint": "oxlint src test tsdown.config.mts",
     "prepack": "node -e \"for (const f of ['README.md', 'LICENSE']) require('node:fs').copyFileSync('../../' + f, f)\"",
     "clean": "rm -rf *.node index.js index.d.ts dist node_modules .turbo",
-    "postinstall": "node -e \"import('./dist/postinstall.mjs').catch((e) => { if (e.code !== 'ERR_MODULE_NOT_FOUND') throw e; })\"",
-    "typecheck": "tsc -p ."
+    "postinstall": "node -e \"if (require('node:fs').existsSync('dist/postinstall.mjs')) import('./dist/postinstall.mjs')\"",
+    "typecheck": "tsc -p .",
+    "test:cli": "node --test test/cli.test.mts"
   },
   "devDependencies": {
     "@napi-rs/cli": "^3.11.1",

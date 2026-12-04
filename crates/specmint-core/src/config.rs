@@ -22,6 +22,16 @@ pub enum GenerateMode {
     Types,
 }
 
+impl GenerateMode {
+    pub fn parse(value: &str) -> std::result::Result<Self, String> {
+        match value {
+            "full" => Ok(Self::Full),
+            "types" => Ok(Self::Types),
+            other => Err(format!("unknown mode `{other}` (expected full or types)")),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "camelCase")]

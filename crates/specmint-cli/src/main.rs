@@ -1,9 +1,9 @@
 use std::process::ExitCode;
-use std::time::Instant;
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Parser, Subcommand};
 use tracing_subscriber::EnvFilter;
 
+use specmint::config::GenerateMode;
 use specmint::generate::{ConfigSource, GenerateOptions, LogLevel, generate};
 
 #[derive(Debug, Parser)]
@@ -19,49 +19,47 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
-    #[command(
-        about = "Load the spec, build the parsed spec, run the enabled plugins, write their files"
-    )]
+    #[command(about = "Generate TypeScript files from an OpenAPI spec")]
     Generate {
-        #[arg(help = "Spec file or URL to read instead of the config's `input`")]
+        #[arg(help = "Spec file or URL to read instead of the config's input")]
         input: Option<String>,
 
         #[arg(
             long,
             short = 'c',
             default_value = "specmint.config.json",
-            help = "Path to `specmint.config.json`"
+            help = "Config file"
         )]
         config: std::path::PathBuf,
 
         #[arg(
             long,
-            value_enum,
-            help = "Override generation mode (types-only skips plugins that write test data, such as faker and msw, even if they are on in config)"
+            value_parser = GenerateMode::parse,
+            help = "full (default), or types to skip the plugins that write test data"
         )]
-        mode: Option<ModeArg>,
+        mode: Option<GenerateMode>,
 
         #[arg(
             long,
             value_delimiter = ',',
-            help = "Comma-separated plugin names to run (overrides the config's on/off switches)"
+            help = "Comma-separated plugins to run, ignoring the config's on/off switches"
         )]
         plugins: Option<Vec<String>>,
 
-        #[arg(long, help = "Force re-fetch / re-emit even when caches match")]
+        #[arg(long, help = "Regenerate even when the spec is unchanged")]
         force: bool,
 
-        #[arg(long, help = "Print stage timings to stderr")]
+        #[arg(long, help = "Print how long each stage took")]
         timings: bool,
 
         #[arg(
             long,
             short = 'l',
             default_value = "info",
-            value_parser = ["silent", "info", "debug"],
-            help = "silent prints only errors, info also prints the files written, debug also prints each stage"
+            value_parser = LogLevel::parse,
+            help = "silent prints only errors, info (default) also prints the files written, debug also prints each stage"
         )]
-        log_level: String,
+        log_level: LogLevel,
 
         #[arg(
             long,
@@ -69,12 +67,6 @@ enum Commands {
         )]
         write_schema: Option<std::path::PathBuf>,
     },
-}
-
-#[derive(Debug, Clone, Copy, ValueEnum)]
-enum ModeArg {
-    Full,
-    Types,
 }
 
 fn main() -> ExitCode {
@@ -100,7 +92,7 @@ fn run() -> anyhow::Result<()> {
             log_level,
             write_schema,
         } => {
-            let level = LogLevel::parse(&log_level).map_err(anyhow::Error::msg)?;
+            let level = log_level;
             let filter = EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| EnvFilter::new(level.filter()));
             tracing_subscriber::fmt()
@@ -108,14 +100,10 @@ fn run() -> anyhow::Result<()> {
                 .with_writer(std::io::stderr)
                 .init();
 
-            let started = Instant::now();
             let report = generate(GenerateOptions {
                 config: ConfigSource::Path(config),
                 input,
-                mode: mode.map(|m| match m {
-                    ModeArg::Full => specmint::config::GenerateMode::Full,
-                    ModeArg::Types => specmint::config::GenerateMode::Types,
-                }),
+                mode,
                 plugins: specmint_plugins::builtin(),
                 plugin_filter: plugins,
                 force,
@@ -123,10 +111,10 @@ fn run() -> anyhow::Result<()> {
             })?;
 
             if timings || (report.skipped && level.prints_files()) {
-                eprintln!("{}", report.summary(started.elapsed()));
+                eprintln!("{}", report.summary());
             }
 
-            if level.prints_files() {
+            if level.prints_files() && !report.skipped {
                 for path in &report.written {
                     println!("{}", path.display());
                 }

@@ -142,7 +142,7 @@ async function main(): Promise<void> {
   }
   const silent = values["log-level"] === "silent";
   if (values.timings || (report.skipped && !silent)) console.error(report.summary);
-  if (!silent) for (const file of report.written) console.log(file);
+  if (!silent && !report.skipped) for (const file of report.written) console.log(file);
 }
 
 await main();

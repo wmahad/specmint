@@ -52,6 +52,7 @@ jobs:
       - run: pnpm lint:comments
       - run: pnpm --filter specmint build:debug
       - run: pnpm --filter specmint typecheck
+      - run: pnpm --filter specmint test:cli
       - name: Packed package runs and holds only compiled files
         working-directory: packages/specmint
         run: |

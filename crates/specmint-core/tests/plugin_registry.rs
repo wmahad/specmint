@@ -566,3 +566,36 @@ fn plugins_keep_registration_order_unless_a_dependency_forces_a_move() {
         ["a", "c", "d", "b", "e"]
     );
 }
+
+#[test]
+fn the_input_argument_replaces_the_configs_input() {
+    let dir = tempdir().unwrap();
+    let fixture =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny.openapi.yaml");
+    let config_json = serde_json::json!({
+        "input": dir.path().join("missing.yaml"),
+        "cache": { "dir": dir.path().join("cache") },
+        "output": { "path": dir.path().join("out") },
+        "plugins": { "alpha": {} },
+    });
+    let log = RunLog::default();
+    let run = |input: Option<&str>| {
+        generate(GenerateOptions {
+            config: ConfigSource::Json(config_json.to_string()),
+            input: input.map(String::from),
+            plugins: vec![Box::new(FakePlugin::new("alpha", &log))],
+            mode: None,
+            plugin_filter: None,
+            force: true,
+            write_schema: None,
+        })
+    };
+
+    assert!(run(None).is_err(), "the config's input does not exist");
+    let report = run(Some(fixture.to_str().unwrap())).unwrap();
+    assert_eq!(report.written, [dir.path().join("out/alpha.ts")]);
+    assert_eq!(
+        run(Some("  ")).err().unwrap().to_string(),
+        "config: the input argument must not be empty"
+    );
+}

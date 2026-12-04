@@ -63,7 +63,7 @@ pnpm specmint ./openapi.yaml --force   # read this spec instead of the config's 
 | --- | --- |
 | `[input]` | Spec file or URL to read instead of the config's `input` |
 | `-c, --config <path>` | Config file. Default: the first of `specmint.config.mts`, `.ts`, `.js`, `.mjs`, `.json` in the current folder |
-| `-l, --log-level <level>` | `silent` prints only errors, `info` (default) also prints the files written, `debug` also prints each stage |
+| `-l, --log-level <level>` | `silent` prints only errors, `info` (default) also prints the files written, `debug` also prints each stage. `RUST_LOG`, when set, wins over this flag |
 | `--mode <mode>` | `full` (default), or `types` to skip the plugins that write test data |
 | `--plugins <names>` | Comma-separated plugins to run, ignoring the config's on/off switches |
 | `--force` | Regenerate even when the spec is unchanged |
@@ -72,7 +72,7 @@ pnpm specmint ./openapi.yaml --force   # read this spec instead of the config's 
 Or add a script in the consuming app (`"generate-api": "specmint"`) and run
 `pnpm generate-api` / `yarn generate-api`.
 
-The Rust CLI takes the same flags after `generate`, for development and benchmarks. It reads only `specmint.config.json`, which has the same shape as a TS config's default export:
+The Rust CLI, for development and benchmarks, takes the same flags after `generate`, except `-v` (it has `--version` at the top level) and with an extra `--write-schema <path>` that saves the fetched spec. It reads only `specmint.config.json`, which has the same shape as a TS config's default export:
 
 ```bash
 cargo run -p specmint-cli -- generate --force --timings
@@ -114,7 +114,7 @@ Each Rust crate has a small private `package.json` whose scripts call cargo, so 
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for setup and the main commands (`pnpm install`, `pnpm build`, `pnpm test`, `pnpm lint`).
 
-Generated and not committed: `target/`, and the addon files (`*.node`, `index.js`, `index.d.ts`) in `packages/specmint`.
+Generated and not committed: `target/`, and in `packages/specmint` the addon files (`*.node`, `index.js`, `index.d.ts`) and tsdown's `dist/`.
 
 ## Packaging
 

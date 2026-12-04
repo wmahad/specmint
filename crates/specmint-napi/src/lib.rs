@@ -1,5 +1,4 @@
 use std::sync::Once;
-use std::time::Instant;
 
 use napi_derive::napi;
 use tracing_subscriber::EnvFilter;
@@ -31,9 +30,9 @@ fn to_napi_err(err: specmint::Error) -> napi::Error {
     napi::Error::from_reason(err.to_string())
 }
 
-fn report_js(report: GenerateReport, started: Instant) -> GenerateReportJs {
+fn report_js(report: GenerateReport) -> GenerateReportJs {
     GenerateReportJs {
-        summary: report.summary(started.elapsed()),
+        summary: report.summary(),
         written: report
             .written
             .iter()
@@ -58,14 +57,9 @@ fn init_logging(level: LogLevel) {
 }
 
 fn parse_mode(mode: Option<&str>) -> napi::Result<Option<GenerateMode>> {
-    match mode {
-        None => Ok(None),
-        Some("full") => Ok(Some(GenerateMode::Full)),
-        Some("types") => Ok(Some(GenerateMode::Types)),
-        Some(other) => Err(napi::Error::from_reason(format!(
-            "unknown mode `{other}` (expected full or types)"
-        ))),
-    }
+    mode.map(GenerateMode::parse)
+        .transpose()
+        .map_err(napi::Error::from_reason)
 }
 
 #[napi]
@@ -76,15 +70,14 @@ pub fn generate(options: GenerateOptionsJs) -> napi::Result<GenerateReportJs> {
     };
     init_logging(level);
     let config = match (options.config_json, options.config_path) {
-        (Some(json), _) => ConfigSource::Json(json),
+        (Some(json), None) => ConfigSource::Json(json),
         (None, Some(path)) => ConfigSource::Path(path.into()),
-        (None, None) => {
+        _ => {
             return Err(napi::Error::from_reason(
-                "generate needs configJson or configPath",
+                "generate needs exactly one of configJson and configPath",
             ));
         }
     };
-    let started = Instant::now();
     specmint::generate(GenerateOptions {
         config,
         input: options.input,
@@ -94,6 +87,6 @@ pub fn generate(options: GenerateOptionsJs) -> napi::Result<GenerateReportJs> {
         force: options.force.unwrap_or(false),
         write_schema: None,
     })
-    .map(|report| report_js(report, started))
+    .map(report_js)
     .map_err(to_napi_err)
 }
