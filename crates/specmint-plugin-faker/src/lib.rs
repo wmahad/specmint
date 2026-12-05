@@ -16,7 +16,7 @@ use specmint::cycles::Cycles;
 use specmint::error::Result;
 use specmint::naming::{AffixNames, AffixOverride, Naming};
 use specmint::plugin::{OutputFile, Plugin, PluginContext};
-use specmint_plugin_ts::{EnumShape, OperationTypeNames, SchemaTypeNames, TsOptions};
+use specmint_plugin_ts::{EnumShape, OperationTypes, SchemaTypeNames, TsOptions};
 
 pub struct FakerPlugin;
 
@@ -148,8 +148,9 @@ fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<Strin
     for (name, _) in schemas {
         type_names.insert(schema_types.reference_type_name(name));
     }
-    for operation in &spec.operations {
-        let names = OperationTypeNames::new(naming, operation);
+    let operation_types = OperationTypes::new(naming, spec);
+    for names in operation_types.iter() {
+        let operation = names.operation();
         for status_code in operation.responses.keys() {
             type_names.insert(names.response(status_code));
         }
@@ -183,8 +184,8 @@ fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<Strin
         out.push('\n');
     }
 
-    for operation in &spec.operations {
-        let names = OperationTypeNames::new(naming, operation);
+    for names in operation_types.iter() {
+        let operation = names.operation();
         for (status_code, schema) in &operation.responses {
             let type_name = names.response(status_code);
             let factory = factory_names.name(&type_name);

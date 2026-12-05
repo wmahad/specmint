@@ -139,10 +139,7 @@ fn without_a_parser_handlers_return_data_and_import_no_factories() {
         &config(json!({ "plugins": { "msw": true } })),
     );
     assert!(!handlers.contains("./factories"), "{handlers}");
-    assert!(
-        !handlers.contains("createListPetsQueryResponse"),
-        "{handlers}"
-    );
+    assert!(!handlers.contains("createListPetsResponse"), "{handlers}");
     assert!(handlers.contains("from './types'"), "{handlers}");
 }
 
@@ -180,7 +177,7 @@ paths:
     );
 
     assert!(
-        handlers.contains("input?: HandlerInput<GetPetQueryResponse, 200 | 404 | number>,"),
+        handlers.contains("input?: HandlerInput<GetPetResponse, 200 | 404 | number>,"),
         "`default` is not a status, so any status goes:\n{handlers}"
     );
     assert!(
@@ -190,7 +187,7 @@ paths:
     assert!(!handlers.contains("[default]"), "{handlers}");
     assert!(
         handlers.contains(
-            "  default: (data: GetPetdefault, status = 500) => HttpResponse.json(data, { status }),"
+            "  default: (data: GetPetStatusDefault, status = 500) => HttpResponse.json(data, { status }),"
         ),
         "{handlers}"
     );
@@ -206,7 +203,7 @@ paths:
 fn handlers_without_a_default_response_keep_their_exact_status_type() {
     let handlers = one_file_with_defaults(&MswPlugin, TINY);
     assert!(
-        handlers.contains("input?: HandlerInput<ListPetsQueryResponse, 200 | 400>,"),
+        handlers.contains("input?: HandlerInput<ListPetsResponse, 200 | 400>,"),
         "{handlers}"
     );
     assert!(!handlers.contains("| number>"), "{handlers}");
