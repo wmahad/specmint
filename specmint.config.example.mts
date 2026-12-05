@@ -8,6 +8,8 @@ export default defineConfig({
   output: {
     path: "./src/gen",
     clean: false,
+    defaultBanner: "simple",
+    footer: "// {title} {version}, from {source}",
   },
 
   adapter: { validate: true },
@@ -20,7 +22,7 @@ export default defineConfig({
 
   plugins: {
     ts: {
-      output: { path: "types.ts" },
+      output: { path: "types.ts", banner: "/* oxlint-disable */" },
       enum: { type: "enum" },
       syntaxType: "type",
       overrides: [{ match: { kind: "schemaName", pattern: "Discriminator$" }, enum: { type: "literal" } }],

@@ -8,15 +8,6 @@ use serde::de::DeserializeOwned;
 
 use crate::error::{Error, Result};
 
-const DEFAULT_BANNER: &str = r#"/* oxlint-disable typescript/no-unused-vars */
-// @ts-nocheck
-/*
- * ---------------------------------------------------------------
- * ## THIS FILE WAS GENERATED FROM API
- * ## Do not edit manually.
- * ---------------------------------------------------------------
- */"#;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GenerateMode {
     Full,
@@ -104,12 +95,57 @@ pub struct OutputConfig {
     pub path: PathBuf,
     #[serde(default)]
     pub clean: bool,
-    #[serde(default = "default_banner")]
-    pub banner: String,
+    #[serde(default)]
+    pub banner: Option<String>,
+    #[serde(default)]
+    pub footer: Option<String>,
+    #[serde(default)]
+    pub default_banner: DefaultBanner,
 }
 
-fn default_banner() -> String {
-    DEFAULT_BANNER.to_string()
+impl OutputConfig {
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            clean: false,
+            banner: None,
+            footer: None,
+            default_banner: DefaultBanner::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DefaultBanner {
+    #[default]
+    Simple,
+    Full,
+    Off,
+}
+
+impl<'de> Deserialize<'de> for DefaultBanner {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        match serde_json::Value::deserialize(deserializer)? {
+            serde_json::Value::String(name) if name == "simple" => Ok(Self::Simple),
+            serde_json::Value::String(name) if name == "full" => Ok(Self::Full),
+            serde_json::Value::Bool(false) => Ok(Self::Off),
+            other => Err(serde::de::Error::custom(format!(
+                "expected \"simple\", \"full\" or false, got {other}"
+            ))),
+        }
+    }
+}
+
+impl JsonSchema for DefaultBanner {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "DefaultBanner".into()
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({ "enum": ["simple", "full", false], "default": "simple" })
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -362,11 +398,19 @@ impl OverrideKind {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct PluginOutput {
     pub path: String,
+    #[serde(default)]
+    pub banner: Option<String>,
+    #[serde(default)]
+    pub footer: Option<String>,
 }
 
 impl PluginOutput {
     pub fn new(path: &str) -> Self {
-        Self { path: path.into() }
+        Self {
+            path: path.into(),
+            banner: None,
+            footer: None,
+        }
     }
 }
 
@@ -391,6 +435,17 @@ impl PluginsConfig {
 
     pub fn section_or_default<T: DeserializeOwned + Default>(&self, name: &str) -> Result<T> {
         Ok(self.section(name)?.unwrap_or_default())
+    }
+
+    pub fn output(&self, name: &str) -> Result<Option<PluginOutput>> {
+        #[derive(Deserialize)]
+        struct OutputOnly {
+            #[serde(default)]
+            output: Option<PluginOutput>,
+        }
+        Ok(self
+            .section::<OutputOnly>(name)?
+            .and_then(|section| section.output))
     }
 
     pub fn is_on(&self, name: &str) -> bool {
@@ -451,11 +506,7 @@ impl Config {
             root: None,
             input: String::new(),
             cache: CacheConfig::default(),
-            output: OutputConfig {
-                path: PathBuf::new(),
-                clean: false,
-                banner: String::new(),
-            },
+            output: OutputConfig::new(PathBuf::new()),
             adapter: AdapterConfig::default(),
             naming: raw.naming,
             plugins: raw.plugins,

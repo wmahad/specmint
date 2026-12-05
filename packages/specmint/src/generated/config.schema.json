@@ -67,6 +67,14 @@
       ],
       "type": "string"
     },
+    "DefaultBanner": {
+      "default": "simple",
+      "enum": [
+        "simple",
+        "full",
+        false
+      ]
+    },
     "EnumMemberNamingPatch": {
       "additionalProperties": false,
       "properties": {
@@ -302,12 +310,19 @@
       "additionalProperties": false,
       "properties": {
         "banner": {
-          "default": "/* oxlint-disable typescript/no-unused-vars */\n// @ts-nocheck\n/*\n * ---------------------------------------------------------------\n * ## THIS FILE WAS GENERATED FROM API\n * ## Do not edit manually.\n * ---------------------------------------------------------------\n */",
+          "default": null,
           "type": "string"
         },
         "clean": {
           "default": false,
           "type": "boolean"
+        },
+        "defaultBanner": {
+          "$ref": "#/$defs/DefaultBanner"
+        },
+        "footer": {
+          "default": null,
+          "type": "string"
         },
         "path": {
           "type": "string"
@@ -344,6 +359,14 @@
     "PluginOutput": {
       "additionalProperties": false,
       "properties": {
+        "banner": {
+          "default": null,
+          "type": "string"
+        },
+        "footer": {
+          "default": null,
+          "type": "string"
+        },
         "path": {
           "type": "string"
         }

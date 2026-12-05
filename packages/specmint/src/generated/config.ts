@@ -1,6 +1,7 @@
 export type CaseStyle = "PascalCase" | "CamelCase" | "SnakeCase";
 export type EnumMemberStrategy = "kubbCompat" | "case" | "preserve";
 export type OverrideKind = "schemaName" | "operationId";
+export type DefaultBanner = "simple" | "full" | false;
 export type MswParser = "faker" | "data";
 export type EnumStyle = "enum" | "literal" | "asConst";
 export type ObjectSyntax = "type" | "interface";
@@ -73,6 +74,8 @@ export interface IdentNamingPatch {
 export interface OutputConfig {
   banner?: string;
   clean?: boolean;
+  defaultBanner?: DefaultBanner;
+  footer?: string;
   path: string;
 }
 export interface FakerOptions {
@@ -87,6 +90,8 @@ export interface AffixNamingPatch {
   suffix?: string;
 }
 export interface PluginOutput {
+  banner?: string;
+  footer?: string;
   path: string;
 }
 export interface AffixOverride {

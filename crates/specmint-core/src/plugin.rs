@@ -5,6 +5,7 @@ use crate::adapter::ParsedSpec;
 use crate::config::{Config, GenerateMode};
 use crate::error::{Error, Result};
 use crate::naming::Naming;
+use crate::write::Frame;
 
 pub struct OutputFile {
     pub relative_path: PathBuf,
@@ -223,7 +224,11 @@ impl Selection<'_> {
         let mut files = Vec::new();
         for plugin in &self.plugins {
             tracing::info!(plugin = plugin.name(), "running plugin");
-            files.extend(plugin.generate(ctx)?);
+            let frame = Frame::for_plugin(ctx.config, &ctx.spec.meta, plugin.name())?;
+            files.extend(plugin.generate(ctx)?.into_iter().map(|file| OutputFile {
+                contents: frame.apply(&file.contents),
+                ..file
+            }));
         }
         Ok(files)
     }
