@@ -1,127 +1,43 @@
-export type CaseStyle = "PascalCase" | "CamelCase" | "SnakeCase";
-export type EnumMemberStrategy = "kubbCompat" | "case" | "preserve";
-export type EnumType = "enum" | "literal" | "asConst";
-export type SyntaxType = "type" | "interface";
-export type OverrideKind = "schemaName" | "operationId";
+import type { Config, FakerOptions, MswOptions, TsOptions, ZodOptions } from "./generated/config.ts";
 
-export interface SpecmintCache {
-  dir?: string;
-  useEtag?: boolean;
-  useContentHash?: boolean;
-}
+export type { Config, FakerOptions, MswOptions, TsOptions, ZodOptions };
+export type SpecmintConfig = Config;
 
-export interface SpecmintOutput {
-  path: string;
-  clean?: boolean;
-  banner?: string;
-}
+type PluginsOf<C> = C extends { plugins?: infer P } ? NonNullable<P> : {};
 
-export interface SpecmintAdapter {
-  validate?: boolean;
-}
+type IsOn<P, Name extends string> = Name extends keyof P
+  ? P[Name] extends false | undefined
+    ? false
+    : true
+  : false;
 
-export interface SpecmintIdentNamingRule {
-  case?: CaseStyle;
-  prefix?: string;
-  suffix?: string;
-  preserveValidIdentifier?: boolean;
-}
+type MswParserOf<P> = "msw" extends keyof P
+  ? P["msw" & keyof P] extends { parser: "faker" }
+    ? "faker"
+    : "data"
+  : "data";
 
-export interface SpecmintEnumMemberNamingRule {
-  strategy?: EnumMemberStrategy;
-  case?: CaseStyle;
-  digitPrefix?: boolean;
-  preserveScreamingSnake?: boolean;
-  preserveAllCaps?: boolean;
-}
+type NeedsTs<Plugin extends string> =
+  `plugin[${Plugin}]: needs the \`ts\` plugin, which is off. Switch on \`ts\`.`;
 
-export interface SpecmintAffixNamingPatch {
-  case?: CaseStyle;
-  prefix?: string;
-  suffix?: string;
-}
+type MswNeedsFaker =
+  'plugin[msw]: needs the `faker` plugin, which is off. Switch on `faker`, or set plugins.msw.parser to "data".';
 
-export interface SpecmintMatch {
-  kind: OverrideKind;
-  pattern: string;
-}
+export type PluginRuleError<C> =
+  PluginsOf<C> extends infer P
+    ? [IsOn<P, "faker">, IsOn<P, "ts">] extends [true, false]
+      ? NeedsTs<"faker">
+      : [IsOn<P, "msw">, IsOn<P, "ts">] extends [true, false]
+        ? NeedsTs<"msw">
+        : [IsOn<P, "msw">, MswParserOf<P>, IsOn<P, "faker">] extends [true, "faker", false]
+          ? MswNeedsFaker
+          : never
+    : never;
 
-export interface SpecmintAffixOverride {
-  match: SpecmintMatch;
-  naming: SpecmintAffixNamingPatch;
-}
+type ValidConfig<C> = [PluginRuleError<C>] extends [never]
+  ? C
+  : C & { specmintError: PluginRuleError<C> };
 
-export interface SpecmintNamingOverride {
-  match: SpecmintMatch;
-  rename?: string;
-  schema?: SpecmintIdentNamingRule;
-  enumMember?: SpecmintEnumMemberNamingRule;
-  operation?: SpecmintIdentNamingRule;
-}
-
-export interface SpecmintNaming {
-  schema?: SpecmintIdentNamingRule;
-  enumMember?: SpecmintEnumMemberNamingRule;
-  operation?: SpecmintIdentNamingRule;
-  overrides?: SpecmintNamingOverride[];
-}
-
-export interface SpecmintPluginOutput {
-  path: string;
-}
-
-export interface SpecmintTsOptions {
-  output?: SpecmintPluginOutput;
-  enum?: { type?: EnumType };
-  syntaxType?: SyntaxType;
-  stripReadonly?: boolean;
-  compact?: boolean;
-  overrides?: {
-    match: SpecmintMatch;
-    enum?: { type?: EnumType };
-    syntaxType?: SyntaxType;
-  }[];
-}
-
-export interface SpecmintFakerOptions {
-  output?: SpecmintPluginOutput;
-  seed?: number;
-  naming?: SpecmintAffixNamingPatch;
-  overrides?: SpecmintAffixOverride[];
-}
-
-export interface SpecmintMswOptions {
-  output?: SpecmintPluginOutput;
-  parser?: "faker" | "data";
-  baseURL?: string;
-  handlers?: boolean;
-  naming?: SpecmintAffixNamingPatch;
-  overrides?: SpecmintAffixOverride[];
-}
-
-export interface SpecmintZodOptions {
-  output?: SpecmintPluginOutput;
-  inferred?: boolean;
-  naming?: SpecmintAffixNamingPatch;
-}
-
-export interface SpecmintPlugins {
-  ts?: boolean | SpecmintTsOptions;
-  faker?: boolean | SpecmintFakerOptions;
-  msw?: boolean | SpecmintMswOptions;
-  zod?: boolean | SpecmintZodOptions;
-}
-
-export interface SpecmintConfig {
-  root?: string;
-  input: string;
-  cache?: SpecmintCache;
-  output: SpecmintOutput;
-  adapter?: SpecmintAdapter;
-  naming?: SpecmintNaming;
-  plugins?: SpecmintPlugins;
-}
-
-export function defineConfig(config: SpecmintConfig): SpecmintConfig {
+export function defineConfig<const C extends Config>(config: ValidConfig<C>): C {
   return config;
 }

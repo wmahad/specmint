@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use regex::Regex;
+use schemars::JsonSchema;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
@@ -32,7 +33,7 @@ impl GenerateMode {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "camelCase")]
 pub struct Config {
@@ -68,7 +69,7 @@ pub fn is_http_url(value: &str) -> bool {
     trimmed.starts_with("http://") || trimmed.starts_with("https://")
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CacheConfig {
     #[serde(default = "default_cache_dir")]
@@ -97,7 +98,7 @@ impl Default for CacheConfig {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct OutputConfig {
     pub path: PathBuf,
@@ -111,7 +112,7 @@ fn default_banner() -> String {
     DEFAULT_BANNER.to_string()
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct AdapterConfig {
     #[serde(default = "default_true")]
@@ -124,7 +125,7 @@ impl Default for AdapterConfig {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct NamingConfig {
     #[serde(default = "IdentNamingRule::schema_default")]
@@ -152,7 +153,7 @@ impl Default for NamingConfig {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct IdentNamingRule {
     #[serde(default = "default_pascal")]
@@ -202,7 +203,7 @@ impl IdentNamingRule {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct AffixNamingRule {
     #[serde(default)]
@@ -233,7 +234,7 @@ impl AffixNamingRule {
     }
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
 pub enum EnumMemberStrategy {
     #[default]
@@ -242,7 +243,7 @@ pub enum EnumMemberStrategy {
     Preserve,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct EnumMemberNamingRule {
     #[serde(default)]
@@ -283,7 +284,7 @@ impl EnumMemberNamingRule {
     }
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema, PartialEq, Eq, Default)]
 #[serde(rename_all = "PascalCase")]
 pub enum CaseStyle {
     #[default]
@@ -292,7 +293,7 @@ pub enum CaseStyle {
     SnakeCase,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct NamingOverride {
     #[serde(rename = "match")]
@@ -307,7 +308,7 @@ pub struct NamingOverride {
     pub operation: Option<IdentNamingPatch>,
 }
 
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, Deserialize, JsonSchema, Default)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct IdentNamingPatch {
     pub case: Option<CaseStyle>,
@@ -316,7 +317,7 @@ pub struct IdentNamingPatch {
     pub preserve_valid_identifier: Option<bool>,
 }
 
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, Deserialize, JsonSchema, Default)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct AffixNamingPatch {
     pub case: Option<CaseStyle>,
@@ -324,7 +325,7 @@ pub struct AffixNamingPatch {
     pub suffix: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, Deserialize, JsonSchema, Default)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct EnumMemberNamingPatch {
     pub strategy: Option<EnumMemberStrategy>,
@@ -334,14 +335,14 @@ pub struct EnumMemberNamingPatch {
     pub preserve_all_caps: Option<bool>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct OverrideMatch {
     pub kind: OverrideKind,
     pub pattern: String,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum OverrideKind {
     SchemaName,
@@ -357,7 +358,7 @@ impl OverrideKind {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct PluginOutput {
     pub path: String,
@@ -372,6 +373,16 @@ impl PluginOutput {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(transparent)]
 pub struct PluginsConfig(BTreeMap<String, serde_json::Value>);
+
+impl JsonSchema for PluginsConfig {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "PluginsConfig".into()
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({ "type": "object" })
+    }
+}
 
 impl PluginsConfig {
     pub fn names(&self) -> impl Iterator<Item = &str> {

@@ -1,0 +1,84 @@
+[
+  {
+    "plugins": {
+      "ts": true,
+      "faker": true,
+      "msw": {
+        "parser": "faker"
+      },
+      "zod": true
+    },
+    "error": null
+  },
+  {
+    "plugins": {
+      "ts": true,
+      "msw": true
+    },
+    "error": null
+  },
+  {
+    "plugins": {
+      "ts": true,
+      "msw": {
+        "parser": "data"
+      }
+    },
+    "error": null
+  },
+  {
+    "plugins": {
+      "zod": true
+    },
+    "error": null
+  },
+  {
+    "plugins": {
+      "faker": true
+    },
+    "error": "plugin[faker]: needs the `ts` plugin, which is off. Switch on `ts`."
+  },
+  {
+    "plugins": {
+      "ts": false,
+      "faker": {
+        "seed": 2
+      }
+    },
+    "error": "plugin[faker]: needs the `ts` plugin, which is off. Switch on `ts`."
+  },
+  {
+    "plugins": {
+      "msw": true
+    },
+    "error": "plugin[msw]: needs the `ts` plugin, which is off. Switch on `ts`."
+  },
+  {
+    "plugins": {
+      "ts": true,
+      "msw": {
+        "parser": "faker"
+      }
+    },
+    "error": "plugin[msw]: needs the `faker` plugin, which is off. Switch on `faker`, or set plugins.msw.parser to \"data\"."
+  },
+  {
+    "plugins": {
+      "ts": true,
+      "faker": false,
+      "msw": {
+        "parser": "faker"
+      }
+    },
+    "error": "plugin[msw]: needs the `faker` plugin, which is off. Switch on `faker`, or set plugins.msw.parser to \"data\"."
+  },
+  {
+    "plugins": {
+      "faker": true,
+      "msw": {
+        "parser": "faker"
+      }
+    },
+    "error": "plugin[faker]: needs the `ts` plugin, which is off. Switch on `ts`."
+  }
+]

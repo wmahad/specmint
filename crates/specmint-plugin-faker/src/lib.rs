@@ -4,6 +4,7 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use indexmap::IndexSet;
+use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::faker_expr::{FakerCtx, enum_literal_list, faker_expr};
@@ -19,7 +20,7 @@ use specmint_plugin_ts::{EnumStyle, OperationTypeNames, TsOptions, TypeStyles};
 
 pub struct FakerPlugin;
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct FakerOptions {
     #[serde(default = "default_output")]
@@ -95,6 +96,10 @@ impl Plugin for FakerPlugin {
 
     fn dependencies(&self) -> &'static [&'static str] {
         &["ts"]
+    }
+
+    fn options_schema(&self, generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        generator.subschema_for::<FakerOptions>()
     }
 
     fn check_options(&self, config: &Config) -> Result<()> {

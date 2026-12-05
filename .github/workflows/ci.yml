@@ -53,6 +53,10 @@ jobs:
       - run: pnpm --filter specmint build:debug
       - run: pnpm --filter specmint typecheck
       - run: pnpm --filter specmint test:cli
+      - name: Generated config types match the Rust config
+        run: |
+          pnpm --filter specmint generate:types
+          git diff --exit-code packages/specmint/src/generated
       - name: Packed package runs and holds only compiled files
         working-directory: packages/specmint
         run: |

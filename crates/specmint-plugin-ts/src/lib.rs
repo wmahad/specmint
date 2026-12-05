@@ -3,6 +3,7 @@ use std::path::PathBuf;
 
 use indexmap::IndexMap;
 
+use schemars::JsonSchema;
 use serde::Deserialize;
 use specmint::adapter::{
     Discriminator, EnumValue, OperationNode, ParameterLocation, ParameterNode, ParsedSpec,
@@ -16,7 +17,7 @@ use specmint::plugin::{OutputFile, Plugin, PluginContext};
 
 pub struct TsPlugin;
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct TsOptions {
     #[serde(default = "default_output")]
@@ -33,7 +34,7 @@ pub struct TsOptions {
     pub overrides: Vec<TsOverride>,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct EnumOptions {
     #[serde(rename = "type", default = "default_enum_style")]
@@ -48,14 +49,14 @@ impl Default for EnumOptions {
     }
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct EnumOverride {
     #[serde(rename = "type", default)]
     pub style: Option<EnumStyle>,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum EnumStyle {
     Enum,
@@ -63,7 +64,7 @@ pub enum EnumStyle {
     AsConst,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
 pub enum ObjectSyntax {
     #[default]
@@ -71,7 +72,7 @@ pub enum ObjectSyntax {
     Interface,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct TsOverride {
     #[serde(rename = "match")]
@@ -221,6 +222,10 @@ impl<'a> OperationTypeNames<'a> {
 impl Plugin for TsPlugin {
     fn name(&self) -> &'static str {
         "ts"
+    }
+
+    fn options_schema(&self, generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        generator.subschema_for::<TsOptions>()
     }
 
     fn check_options(&self, config: &Config) -> Result<()> {
