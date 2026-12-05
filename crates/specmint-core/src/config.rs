@@ -455,7 +455,6 @@ impl Config {
         }
         self.output.path = base.join(&self.output.path);
         self.cache.dir = base.join(&self.cache.dir);
-        self.root = Some(base);
     }
 
     pub fn input_is_url(&self) -> bool {

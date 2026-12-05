@@ -1,6 +1,7 @@
 import { defineConfig } from "specmint/config";
 
 export default defineConfig({
+  root: ".",
   input: "https://petstore3.swagger.io/api/v3/openapi.json",
   cache: { dir: ".cache/openapi", useEtag: true, useContentHash: true },
 

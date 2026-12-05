@@ -82,6 +82,15 @@ test("the input argument replaces the config's input", () => {
   assert.ok(Number(types.stdout) > 0, "types come from parity.openapi.yaml");
 });
 
+test("a spec passed on the command line resolves from the current folder", () => {
+  const dir = project();
+  copyFileSync(path.join(fixtures, "parity.openapi.yaml"), path.join(dir, "elsewhere", "parity.yaml"));
+  const { code } = run(path.join(dir, "elsewhere"), "-c", "../configs/specmint.config.json", "parity.yaml", "--plugins", "ts");
+  assert.equal(code, 0);
+  const types = spawnSync("grep", ["-c", "GetNode", path.join(dir, "configs", "gen", "types.ts")], { encoding: "utf8" });
+  assert.ok(Number(types.stdout) > 0, "types come from elsewhere/parity.yaml");
+});
+
 test("silent prints nothing and a bad flag value names the allowed ones", () => {
   const dir = project();
   const silent = run(dir, "-c", "configs/specmint.config.json", "-l", "silent");

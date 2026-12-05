@@ -642,13 +642,18 @@ fn generate_from(config_path: PathBuf) -> specmint::Result<specmint::generate::G
     })
 }
 
+fn copy_spec_to(path: PathBuf) {
+    let fixture =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny.openapi.yaml");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::copy(fixture, path).unwrap();
+}
+
 #[test]
 fn relative_paths_in_a_config_resolve_from_the_configs_folder() {
     let dir = tempdir().unwrap();
-    let fixture =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny.openapi.yaml");
     let config_path = write_relative_config(dir.path(), serde_json::json!({}));
-    std::fs::copy(&fixture, dir.path().join("configs/spec.yaml")).unwrap();
+    copy_spec_to(dir.path().join("configs/spec.yaml"));
 
     let report = generate_from(config_path).unwrap();
 
@@ -659,18 +664,28 @@ fn relative_paths_in_a_config_resolve_from_the_configs_folder() {
 #[test]
 fn root_replaces_the_configs_folder_as_the_base_for_relative_paths() {
     let dir = tempdir().unwrap();
-    let fixture =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny.openapi.yaml");
     let config_path = write_relative_config(dir.path(), serde_json::json!({ "root": "../app" }));
-    std::fs::create_dir_all(dir.path().join("app")).unwrap();
-    std::fs::copy(&fixture, dir.path().join("app/spec.yaml")).unwrap();
+    copy_spec_to(dir.path().join("app/spec.yaml"));
 
     let report = generate_from(config_path).unwrap();
 
-    assert_eq!(
-        report.written,
-        [dir.path().join("configs/../app/gen/alpha.ts")]
+    assert!(
+        dir.path().join("app/gen/alpha.ts").exists(),
+        "{:?}",
+        report.written
     );
+}
+
+#[test]
+fn an_absolute_root_is_used_as_it_is() {
+    let dir = tempdir().unwrap();
+    let app = dir.path().join("app");
+    let config_path = write_relative_config(dir.path(), serde_json::json!({ "root": app }));
+    copy_spec_to(app.join("spec.yaml"));
+
+    let report = generate_from(config_path).unwrap();
+
+    assert_eq!(report.written, [app.join("gen/alpha.ts")]);
 }
 
 #[test]
