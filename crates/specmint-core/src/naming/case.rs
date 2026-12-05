@@ -95,6 +95,142 @@ fn transform_key_kubb_compat(str: &str, rule: &EnumMemberNamingRule) -> String {
         .collect()
 }
 
+pub fn enum_object_name(type_name: &str) -> String {
+    let name = kubb_camel_case(type_name);
+    let starts_with_digit = name.chars().next().is_none_or(|c| c.is_ascii_digit());
+    if starts_with_digit || RESERVED_VAR_NAMES.contains(&name.as_str()) {
+        format!("_{name}")
+    } else {
+        name
+    }
+}
+
+fn kubb_camel_case(text: &str) -> String {
+    let chars: Vec<char> = text.trim().chars().collect();
+    let mut spaced = String::with_capacity(chars.len() * 2);
+    for (i, &c) in chars.iter().enumerate() {
+        let prev = i.checked_sub(1).map(|p| chars[p]);
+        let next = chars.get(i + 1).copied();
+        let lower_or_digit_then_upper = prev
+            .is_some_and(|p| p.is_ascii_lowercase() || p.is_ascii_digit())
+            && c.is_ascii_uppercase();
+        let acronym_then_word = prev.is_some_and(|p| p.is_ascii_uppercase())
+            && c.is_ascii_uppercase()
+            && next.is_some_and(|n| n.is_ascii_lowercase());
+        if lower_or_digit_then_upper || acronym_then_word {
+            spaced.push(' ');
+        }
+        spaced.push(c);
+    }
+    spaced
+        .split(|c: char| c.is_whitespace() || "-_./\\:".contains(c))
+        .filter(|word| !word.is_empty())
+        .enumerate()
+        .map(|(i, word)| {
+            if word.chars().count() > 1 && word == word.to_uppercase() {
+                return word.to_string();
+            }
+            let mut rest = word.chars();
+            let head = rest.next().map_or_else(String::new, |h| {
+                if i == 0 {
+                    h.to_lowercase().collect()
+                } else {
+                    h.to_uppercase().collect()
+                }
+            });
+            head + rest.as_str()
+        })
+        .collect::<String>()
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .collect()
+}
+
+const RESERVED_VAR_NAMES: &[&str] = &[
+    "abstract",
+    "arguments",
+    "await",
+    "boolean",
+    "break",
+    "byte",
+    "case",
+    "catch",
+    "char",
+    "class",
+    "const",
+    "continue",
+    "debugger",
+    "default",
+    "delete",
+    "do",
+    "double",
+    "else",
+    "enum",
+    "eval",
+    "export",
+    "extends",
+    "false",
+    "final",
+    "finally",
+    "float",
+    "for",
+    "function",
+    "goto",
+    "if",
+    "implements",
+    "import",
+    "in",
+    "instanceof",
+    "int",
+    "interface",
+    "let",
+    "long",
+    "native",
+    "new",
+    "null",
+    "package",
+    "private",
+    "protected",
+    "public",
+    "return",
+    "short",
+    "static",
+    "super",
+    "switch",
+    "synchronized",
+    "this",
+    "throw",
+    "throws",
+    "transient",
+    "true",
+    "try",
+    "typeof",
+    "var",
+    "void",
+    "volatile",
+    "while",
+    "with",
+    "yield",
+    "Array",
+    "Date",
+    "hasOwnProperty",
+    "Infinity",
+    "isFinite",
+    "isNaN",
+    "isPrototypeOf",
+    "length",
+    "Math",
+    "name",
+    "NaN",
+    "Number",
+    "Object",
+    "prototype",
+    "String",
+    "toString",
+    "undefined",
+    "valueOf",
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -16,7 +16,7 @@ use specmint::cycles::Cycles;
 use specmint::error::Result;
 use specmint::naming::{AffixNames, AffixOverride, Naming};
 use specmint::plugin::{OutputFile, Plugin, PluginContext};
-use specmint_plugin_ts::{EnumStyle, OperationTypeNames, TsOptions, TypeStyles};
+use specmint_plugin_ts::{EnumShape, OperationTypeNames, SchemaTypeNames, TsOptions};
 
 pub struct FakerPlugin;
 
@@ -132,6 +132,7 @@ fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<Strin
     let types = TsOptions::from_config(ctx.config)?;
     let types_file = types.import_path();
     let type_styles = types.styles()?;
+    let schema_types = SchemaTypeNames::new(naming, &type_styles, &spec.schemas);
     let schemas: &SchemaMap = &spec.schemas;
     let cycles = Cycles::new(schemas);
     let factory_names = cfg.names()?;
@@ -140,12 +141,12 @@ fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<Strin
         schemas,
         cycles: &cycles,
         factory_names: &factory_names,
-        type_styles: &type_styles,
+        schema_types: &schema_types,
     };
 
     let mut type_names: IndexSet<String> = IndexSet::new();
     for (name, _) in schemas {
-        type_names.insert(naming.schema_type_name(name));
+        type_names.insert(schema_types.reference_type_name(name));
     }
     for operation in &spec.operations {
         let names = OperationTypeNames::new(naming, operation);
@@ -169,8 +170,8 @@ fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<Strin
     out.push('\n');
 
     for (schema_name, schema) in schemas {
-        let type_name = naming.schema_type_name(schema_name);
-        let factory = factory_names.name(&type_name);
+        let factory = factory_names.name(&naming.schema_type_name(schema_name));
+        let type_name = schema_types.reference_type_name(schema_name);
         write_schema_factory(
             &mut out,
             &factory,
@@ -226,7 +227,7 @@ struct FactoryWriteCtx<'a> {
     schemas: &'a SchemaMap,
     cycles: &'a Cycles<'a>,
     factory_names: &'a FactoryNames,
-    type_styles: &'a TypeStyles,
+    schema_types: &'a SchemaTypeNames<'a>,
 }
 
 fn write_schema_factory(
@@ -243,7 +244,7 @@ fn write_schema_factory(
         SchemaNode::Enum { values, .. } => {
             let literals = enum_literal_list(values);
             let cast = match root_schema_name {
-                Some(name) if ctx.type_styles.enum_style(name) == EnumStyle::Enum => {
+                Some(name) if ctx.schema_types.enum_shape(name) == Some(EnumShape::TsEnum) => {
                     format!(" as {type_name}[]")
                 }
                 _ => String::new(),
@@ -271,7 +272,14 @@ fn write_schema_factory(
                     out,
                     "export function {factory}(value?: {type_name}): {type_name} {{"
                 );
-                let _ = writeln!(out, "  return {target_factory}(value);");
+                if ctx.schema_types.reference_adds_null(name) {
+                    let _ = writeln!(
+                        out,
+                        "  return value === undefined ? {target_factory}() : value;"
+                    );
+                } else {
+                    let _ = writeln!(out, "  return {target_factory}(value);");
+                }
                 let _ = writeln!(out, "}}");
             } else {
                 let _ = writeln!(

@@ -71,6 +71,8 @@ pub enum SchemaNode {
         values: Vec<EnumValue>,
         nullable: bool,
         description: Option<String>,
+        #[serde(default)]
+        is_const: bool,
     },
     Primitive {
         primitive: PrimitiveKind,
