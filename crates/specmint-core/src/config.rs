@@ -6,6 +6,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
+use crate::adapter::SpecFilter;
 use crate::error::{Error, Result};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,6 +39,10 @@ pub struct Config {
     pub adapter: AdapterConfig,
     #[serde(default)]
     pub naming: NamingConfig,
+    #[serde(default)]
+    pub include: Vec<Filter>,
+    #[serde(default)]
+    pub exclude: Vec<Filter>,
     #[serde(default)]
     pub plugins: PluginsConfig,
 }
@@ -411,6 +416,25 @@ impl OverrideKind {
 
 #[derive(Debug, Clone, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Filter {
+    #[serde(rename = "type")]
+    pub kind: FilterKind,
+    pub pattern: String,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum FilterKind {
+    Tag,
+    OperationId,
+    Path,
+    Method,
+    ContentType,
+    SchemaName,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct PluginOutput {
     pub path: String,
     #[serde(flatten)]
@@ -521,6 +545,8 @@ impl Config {
             output: OutputConfig::new(PathBuf::new()),
             adapter: AdapterConfig::default(),
             naming: raw.naming,
+            include: Vec::new(),
+            exclude: Vec::new(),
             plugins: raw.plugins,
         };
         cfg.validate_naming()?;
@@ -555,6 +581,7 @@ impl Config {
         if self.input.trim().is_empty() {
             return Err(Error::config("input must not be empty".to_string()));
         }
+        SpecFilter::new(&self.include, &self.exclude)?;
         self.validate_naming()
     }
 

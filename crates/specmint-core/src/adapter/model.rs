@@ -25,6 +25,8 @@ pub struct OperationNode {
     pub tags: Vec<String>,
     pub parameters: Vec<ParameterNode>,
     pub request_body: Option<SchemaNode>,
+    #[serde(default)]
+    pub request_content_types: Vec<String>,
     pub responses: IndexMap<String, SchemaNode>,
 }
 

@@ -72,3 +72,42 @@ fn generates_every_plugins_file_with_its_banner_and_footer_and_skips_an_unchange
     assert!(second.skipped);
     assert_eq!(second.written, first.written);
 }
+
+#[test]
+fn changing_a_filter_regenerates_an_unchanged_spec() {
+    let dir = tempdir().unwrap();
+    let out = dir.path().join("generated");
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../specmint-core/tests/fixtures/filters.openapi.yaml");
+    let config_path = dir.path().join("specmint.config.json");
+    let run = |tag: &str| {
+        let config = serde_json::json!({
+            "input": fixture,
+            "cache": { "dir": dir.path().join("cache") },
+            "output": { "path": out },
+            "include": [{ "type": "tag", "pattern": tag }],
+            "plugins": { "ts": true }
+        });
+        std::fs::write(&config_path, config.to_string()).unwrap();
+        let report = generate(GenerateOptions {
+            config: ConfigSource::Path(config_path.clone()),
+            input: None,
+            plugins: specmint_plugins::builtin(),
+            mode: None,
+            plugin_filter: None,
+            force: false,
+            write_schema: None,
+        })
+        .unwrap();
+        let types = std::fs::read_to_string(out.join("types.ts")).unwrap();
+        (report.skipped, types)
+    };
+
+    let (_, pets) = run("pets");
+    assert!(pets.contains("Pet") && !pets.contains("Order"));
+    let (skipped, store) = run("store");
+    assert!(!skipped);
+    assert!(store.contains("Order") && !store.contains("Pet"));
+    let (skipped, _) = run("store");
+    assert!(skipped);
+}

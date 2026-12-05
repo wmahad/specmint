@@ -1,6 +1,31 @@
 use serde_json::json;
-use specmint::testing::{PARITY, TINY, assert_imports_resolve, config, files, spec};
+use specmint::adapter::SpecFilter;
+use specmint::config::Filter;
+use specmint::testing::{FILTERS, PARITY, TINY, assert_imports_resolve, config, files, spec};
 use specmint_plugins::{FakerPlugin, MswPlugin, TsPlugin, ZodPlugin};
+
+#[test]
+fn an_include_by_tag_leaves_every_plugins_files_without_the_filtered_types() {
+    let include: Vec<Filter> =
+        serde_json::from_value(json!([{ "type": "tag", "pattern": "pets" }])).unwrap();
+    let spec = SpecFilter::new(&include, &[]).unwrap().apply(spec(FILTERS));
+    let cfg = config(json!({
+        "plugins": { "ts": true, "faker": true, "msw": { "parser": "faker" }, "zod": true }
+    }));
+    let files = files(
+        &[&TsPlugin, &FakerPlugin, &MswPlugin, &ZodPlugin],
+        &spec,
+        &cfg,
+    );
+
+    for (path, contents) in &files {
+        for filtered in ["Order", "Inventory", "Unused"] {
+            assert!(!contents.contains(filtered), "{path} mentions `{filtered}`");
+        }
+    }
+    assert!(files["types.ts"].contains("Category"));
+    assert_imports_resolve(&files, &["factories.ts", "handlers.ts"]);
+}
 
 #[test]
 fn factories_and_handlers_only_import_names_their_dependencies_export() {

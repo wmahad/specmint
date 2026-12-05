@@ -49,6 +49,27 @@ A plugin is off when it's missing or `false`, on with its defaults when `true`, 
 
 Relative paths in `input`, `output.path` and `cache.dir` resolve from the config file's folder (its parent when the config sits in a `.config/` or `configs/` folder, as in kubb), so specmint reads and writes the same files whichever folder you run it from. Set `root` to resolve them from another folder instead; a relative `root` is itself relative to the config file. URL inputs are left as they are. A spec passed on the command line resolves from the folder you run the command in.
 
+### Include and exclude
+
+`include` and `exclude` pick which operations and schemas every plugin generates. Each entry is `{ type, pattern }`, where `type` is `tag`, `operationId`, `path`, `method`, `contentType` (each request body content type) or `schemaName`. A string `pattern` is an unanchored regular expression, as in kubb, so `"pet"` also matches `"petType"`; write `"^pet$"` for an exact match. `method` ignores case.
+
+```ts
+export default defineConfig({
+  input: "https://petstore3.swagger.io/api/v3/openapi.json",
+  output: { path: "./src/gen" },
+  include: [{ type: "tag", pattern: "pet" }],
+  exclude: [{ type: "operationId", pattern: /^delete/i }],
+  plugins: { ts: true },
+});
+```
+
+- An operation is generated when no `exclude` entry matches it and, if there is an `include`, an `include` entry does.
+- `include` keeps only the schemas the kept operations use, directly or through other schemas, plus the schemas a `schemaName` entry matches and the schemas those use. An `include` with only `schemaName` entries generates no operations.
+- `exclude` with operation entries keeps every schema. A `schemaName` entry drops the matched schemas and the schemas only they use.
+- A schema that a generated operation or schema references is always kept, even when an `exclude` entry matches it, so the generated files never reference a type that is missing.
+
+kubb v5 sets these per plugin; specmint sets them once for every plugin. A `RegExp` pattern is sent to the Rust core as its `source`, with its `i`, `m` and `s` flags written inline (`/^pets$/i` becomes `"(?i)^pets$"`); other flags are dropped. Patterns use Rust's [regex syntax](https://docs.rs/regex/latest/regex/#syntax), which has no lookaround or backreferences; a pattern that doesn't compile fails the run and names the entry.
+
 ### MSW handlers
 
 The msw plugin's `parser` picks where a handler's response body comes from:

@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use tracing::info;
 
-use crate::adapter::{ParseOptions, parse_openapi_with_options};
+use crate::adapter::{ParseOptions, SpecFilter, parse_openapi_with_options};
 use crate::config::{Config, GenerateMode};
 use crate::error::{Error, Result};
 use crate::naming::Naming;
@@ -95,6 +95,7 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
             validate: config.adapter.validate,
         },
     )?;
+    let spec = SpecFilter::new(&config.include, &config.exclude)?.apply(spec);
     timings.parse = t1.elapsed();
     let spec_hash = spec.content_hash();
     info!(
