@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -103,4 +103,19 @@ test("silent prints nothing and a bad flag value names the allowed ones", () => 
   const unknown = run(dir, "--bogus");
   assert.equal(unknown.code, 2);
   assert.match(unknown.stderr, /specmint --help/);
+});
+
+test("a plain JS config with a plugin dependency off fails with the same message", () => {
+  const dependencies = JSON.parse(readFileSync(path.join(packageDir, "test", "plugin-dependencies.json"), "utf8")) as {
+    plugins: Record<string, unknown>;
+    error: string | null;
+  }[];
+  for (const { plugins, error } of dependencies.filter((dependency) => dependency.error !== null)) {
+    const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "specmint-dependency-")));
+    const config = { input: "spec.yaml", output: { path: "gen" }, plugins };
+    writeFileSync(path.join(dir, "specmint.config.mjs"), `export default ${JSON.stringify(config)};\n`);
+    const { code, stderr } = run(dir);
+    assert.equal(code, 1, JSON.stringify(plugins));
+    assert.equal(stderr.trim(), `specmint: ${error}`, JSON.stringify(plugins));
+  }
 });

@@ -2,6 +2,7 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use indexmap::IndexSet;
+use schemars::JsonSchema;
 use serde::Deserialize;
 
 use specmint::adapter::SchemaNode;
@@ -16,7 +17,7 @@ use specmint_plugin_ts::{OperationTypeNames, TsOptions};
 
 pub struct MswPlugin;
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct MswOptions {
     #[serde(default = "default_output")]
@@ -54,7 +55,7 @@ fn default_output() -> PluginOutput {
     PluginOutput::new("handlers.ts")
 }
 
-#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum MswParser {
     Faker,
@@ -101,6 +102,10 @@ impl Plugin for MswPlugin {
 
     fn dependencies(&self) -> &'static [&'static str] {
         &["ts", "faker"]
+    }
+
+    fn options_schema(&self, generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        generator.subschema_for::<MswOptions>()
     }
 
     fn check_options(&self, config: &Config) -> Result<()> {

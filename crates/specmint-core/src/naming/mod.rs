@@ -2,6 +2,7 @@ mod case;
 
 use regex::Regex;
 
+use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::config::{
@@ -76,7 +77,7 @@ impl<O> Default for OverrideSet<O> {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AffixOverride {
     #[serde(rename = "match")]

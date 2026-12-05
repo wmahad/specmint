@@ -37,17 +37,19 @@
   "scripts": {
     "build": "napi build --manifest-path ../../crates/specmint-napi/Cargo.toml --platform --release --output-dir . && tsdown",
     "build:debug": "napi build --manifest-path ../../crates/specmint-napi/Cargo.toml --platform --output-dir . && tsdown",
-    "lint": "oxlint src test tsdown.config.mts",
+    "lint": "oxlint src test scripts tsdown.config.mts",
     "prepack": "node -e \"for (const f of ['README.md', 'LICENSE']) require('node:fs').copyFileSync('../../' + f, f)\"",
     "clean": "rm -rf *.node index.js index.d.ts dist node_modules .turbo",
     "postinstall": "node -e \"if (require('node:fs').existsSync('dist/postinstall.mjs')) import('./dist/postinstall.mjs')\"",
     "typecheck": "tsc -p .",
-    "test:cli": "node --test test/cli.test.mts"
+    "test:cli": "node --test test/cli.test.mts test/plugin-dependencies.test.mts",
+    "generate:types": "node scripts/generate-config-types.mts"
   },
   "devDependencies": {
     "@napi-rs/cli": "^3.11.1",
     "@types/node": "26.6.11",
     "crate-specmint-napi": "workspace:*",
+    "json-schema-to-typescript": "16.0.0",
     "oxlint": "^1.96.0",
     "tsdown": "0.23.7",
     "typescript": "7.0.2"

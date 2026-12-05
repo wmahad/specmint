@@ -45,6 +45,10 @@ pub trait Plugin: Send + Sync {
         Ok(())
     }
 
+    fn options_schema(&self, _generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({ "type": "object" })
+    }
+
     fn writes_test_data(&self) -> bool {
         false
     }

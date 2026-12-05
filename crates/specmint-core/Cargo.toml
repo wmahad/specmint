@@ -15,6 +15,7 @@ path = "src/lib.rs"
 testing = []
 
 [dependencies]
+schemars.workspace = true
 anyhow = "1"
 base64 = "0.23"
 heck = "0.5"

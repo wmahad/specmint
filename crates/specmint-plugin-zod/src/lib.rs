@@ -1,6 +1,7 @@
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
+use schemars::JsonSchema;
 use serde::Deserialize;
 use specmint::adapter::{EnumValue, ParsedSpec, PrimitiveKind, SchemaNode};
 
@@ -12,7 +13,7 @@ use specmint::plugin::{OutputFile, Plugin, PluginContext};
 
 pub struct ZodPlugin;
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ZodOptions {
     #[serde(default = "default_output")]
@@ -80,6 +81,10 @@ impl ZodOptions {
 impl Plugin for ZodPlugin {
     fn name(&self) -> &'static str {
         "zod"
+    }
+
+    fn options_schema(&self, generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        generator.subschema_for::<ZodOptions>()
     }
 
     fn check_options(&self, config: &Config) -> Result<()> {
