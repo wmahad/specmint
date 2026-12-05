@@ -95,12 +95,28 @@ pub struct OutputConfig {
     pub path: PathBuf,
     #[serde(default)]
     pub clean: bool,
+    #[serde(flatten)]
+    pub banner_and_footer: BannerAndFooter,
+    #[serde(default)]
+    pub default_banner: DefaultBanner,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BannerAndFooter {
     #[serde(default)]
     pub banner: Option<String>,
     #[serde(default)]
     pub footer: Option<String>,
-    #[serde(default)]
-    pub default_banner: DefaultBanner,
+}
+
+impl BannerAndFooter {
+    pub fn or(self, fallback: &Self) -> Self {
+        Self {
+            banner: self.banner.or_else(|| fallback.banner.clone()),
+            footer: self.footer.or_else(|| fallback.footer.clone()),
+        }
+    }
 }
 
 impl OutputConfig {
@@ -108,8 +124,7 @@ impl OutputConfig {
         Self {
             path: path.into(),
             clean: false,
-            banner: None,
-            footer: None,
+            banner_and_footer: BannerAndFooter::default(),
             default_banner: DefaultBanner::default(),
         }
     }
@@ -398,18 +413,15 @@ impl OverrideKind {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct PluginOutput {
     pub path: String,
-    #[serde(default)]
-    pub banner: Option<String>,
-    #[serde(default)]
-    pub footer: Option<String>,
+    #[serde(flatten)]
+    pub banner_and_footer: BannerAndFooter,
 }
 
 impl PluginOutput {
     pub fn new(path: &str) -> Self {
         Self {
             path: path.into(),
-            banner: None,
-            footer: None,
+            banner_and_footer: BannerAndFooter::default(),
         }
     }
 }

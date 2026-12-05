@@ -24,6 +24,14 @@ _Avoid_: requirement, peer
 A generated function that returns realistic fake data for one schema, for use in tests and mocks.
 _Avoid_: mock, fixture, builder
 
+**Banner**:
+The text core writes at the top of every generated file: the default banner that `output.defaultBanner` picks, or the user's own `banner` when one is set.
+_Avoid_: header, notice, frame
+
+**Footer**:
+The user's text core writes at the bottom of every generated file, after the plugin's content.
+_Avoid_: trailer
+
 **Handler**:
 A generated MSW request handler that answers one operation with the data a test passes, or with a factory's fake data when the msw plugin's parser is `faker`.
 _Avoid_: mock, stub, route

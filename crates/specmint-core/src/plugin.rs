@@ -2,10 +2,10 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use crate::adapter::ParsedSpec;
+use crate::banner;
 use crate::config::{Config, GenerateMode};
 use crate::error::{Error, Result};
 use crate::naming::Naming;
-use crate::write::Frame;
 
 pub struct OutputFile {
     pub relative_path: PathBuf,
@@ -70,6 +70,34 @@ pub fn run_plugin(
         naming: &naming,
         spec,
     })
+}
+
+pub fn run_plugin_as_written(
+    plugin: &dyn Plugin,
+    config: &Config,
+    spec: &ParsedSpec,
+) -> Result<Vec<OutputFile>> {
+    let naming = Naming::new(config.naming.clone())?;
+    generate_as_written(
+        plugin,
+        &PluginContext {
+            config,
+            naming: &naming,
+            spec,
+        },
+    )
+}
+
+fn generate_as_written(plugin: &dyn Plugin, ctx: &PluginContext<'_>) -> Result<Vec<OutputFile>> {
+    let banner_and_footer = banner::for_plugin(ctx.config, &ctx.spec.meta, plugin.name())?;
+    Ok(plugin
+        .generate(ctx)?
+        .into_iter()
+        .map(|file| OutputFile {
+            contents: banner_and_footer.wrap(&file.contents),
+            ..file
+        })
+        .collect())
 }
 
 pub struct PluginRegistry {
@@ -224,11 +252,7 @@ impl Selection<'_> {
         let mut files = Vec::new();
         for plugin in &self.plugins {
             tracing::info!(plugin = plugin.name(), "running plugin");
-            let frame = Frame::for_plugin(ctx.config, &ctx.spec.meta, plugin.name())?;
-            files.extend(plugin.generate(ctx)?.into_iter().map(|file| OutputFile {
-                contents: frame.apply(&file.contents),
-                ..file
-            }));
+            files.extend(generate_as_written(*plugin, ctx)?);
         }
         Ok(files)
     }
