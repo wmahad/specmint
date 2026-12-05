@@ -224,17 +224,18 @@ fn convert_operation(
         }
     }
 
-    let request_body = match &op.request_body {
-        Some(ReferenceOr::Item(body)) => first_media_schema(&body.content)
-            .map(|schema| convert_ref_or_schema(schema, &format!("{operation_id}Request")))
-            .transpose()?,
-        Some(ReferenceOr::Reference { reference }) => components
-            .request_body(reference)
-            .and_then(|body| first_media_schema(&body.content))
-            .map(|schema| convert_ref_or_schema(schema, &format!("{operation_id}Request")))
-            .transpose()?,
+    let body = match &op.request_body {
+        Some(ReferenceOr::Item(body)) => Some(body),
+        Some(ReferenceOr::Reference { reference }) => components.request_body(reference),
         None => None,
     };
+    let request_body = body
+        .and_then(|body| first_media_schema(&body.content))
+        .map(|schema| convert_ref_or_schema(schema, &format!("{operation_id}Request")))
+        .transpose()?;
+    let request_content_types = body
+        .map(|body| body.content.keys().cloned().collect())
+        .unwrap_or_default();
 
     let mut responses = IndexMap::new();
     for (code, response) in &op.responses.responses {
@@ -254,6 +255,7 @@ fn convert_operation(
         tags: op.tags.clone(),
         parameters,
         request_body,
+        request_content_types,
         responses,
     })
 }
