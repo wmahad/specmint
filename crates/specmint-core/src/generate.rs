@@ -9,7 +9,7 @@ use crate::error::{Error, Result};
 use crate::naming::Naming;
 use crate::plugin::{Plugin, PluginContext, PluginRegistry};
 use crate::source::{GenerateFingerprint, SourceLoader};
-use crate::write::{file_header, outputs_exist, write_outputs};
+use crate::write::{outputs_exist, write_outputs};
 
 pub enum ConfigSource {
     Path(PathBuf),
@@ -141,12 +141,7 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
 
     let t3 = Instant::now();
     let clean = config.output.clean && opts.mode != Some(GenerateMode::Types);
-    let written = write_outputs(
-        &config.output.path,
-        clean,
-        &file_header(&config.output.banner),
-        &files,
-    )?;
+    let written = write_outputs(&config.output.path, clean, &files)?;
     timings.write = t3.elapsed();
 
     fingerprint.write_spec_hash(&spec_hash)?;

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use crate::adapter::{ParsedSpec, parse_openapi};
 use crate::config::Config;
-use crate::plugin::{Plugin, run_plugin};
+use crate::plugin::{Plugin, run_plugin, run_plugin_as_written};
 
 pub const TINY: &str = include_str!("../tests/fixtures/tiny.openapi.yaml");
 pub const PARITY: &str = include_str!("../tests/fixtures/parity.openapi.yaml");
@@ -24,6 +24,23 @@ pub fn files(
     let mut files = BTreeMap::new();
     for plugin in plugins {
         for file in run_plugin(*plugin, config, spec).unwrap() {
+            files.insert(
+                file.relative_path.to_string_lossy().replace('\\', "/"),
+                file.contents,
+            );
+        }
+    }
+    files
+}
+
+pub fn written_files(
+    plugins: &[&dyn Plugin],
+    spec: &ParsedSpec,
+    config: &Config,
+) -> BTreeMap<String, String> {
+    let mut files = BTreeMap::new();
+    for plugin in plugins {
+        for file in run_plugin_as_written(*plugin, config, spec).unwrap() {
             files.insert(
                 file.relative_path.to_string_lossy().replace('\\', "/"),
                 file.contents,
