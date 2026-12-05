@@ -49,6 +49,21 @@ A plugin is off when it's missing or `false`, on with its defaults when `true`, 
 
 Relative paths in `input`, `output.path` and `cache.dir` resolve from the config file's folder (its parent when the config sits in a `.config/` or `configs/` folder, as in kubb), so specmint reads and writes the same files whichever folder you run it from. Set `root` to resolve them from another folder instead; a relative `root` is itself relative to the config file. URL inputs are left as they are. A spec passed on the command line resolves from the folder you run the command in.
 
+### Operation type names
+
+The ts plugin names each operation's types as kubb v5 does. Factories take the same names (`createListPetsStatus200`, `createListPetsResponse`), and handlers import them. For an operation `listPets`:
+
+| Type                          | kubb v5 (specmint)          | kubb v2 to v4 (specmint before) |
+| ----------------------------- | --------------------------- | ------------------------------- |
+| A response, per status        | `ListPetsStatus200`, `ListPetsStatusDefault` | `ListPets200`, `ListPetsdefault` |
+| The success response          | `ListPetsResponse`          | `ListPetsQueryResponse`, or `MutationResponse` for non-GET |
+| The request body              | `ListPetsBody`              | `ListPetsMutationRequest`, or `QueryRequest` for GET |
+| Query parameters              | `ListPetsQuery`             | `ListPetsQueryParams`           |
+| Path parameters               | `ListPetsPath`              | `ListPetsPathParams`            |
+| Header parameters             | `ListPetsHeaders`           | `ListPetsHeaderParams`          |
+
+Inline parameter and error-code enums are named after the type they sit in (`ListPetsQueryStatus`, `ListPetsStatus400ErrorCode`). When an operation type's name is already a schema's, it gets a number (`ListPetsBody2`), and the success response is left out when it would only alias the schema it references, both as in kubb v5.
+
 ### MSW handlers
 
 The msw plugin's `parser` picks where a handler's response body comes from:

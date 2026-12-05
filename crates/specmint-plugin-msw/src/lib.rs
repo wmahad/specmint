@@ -13,7 +13,7 @@ use specmint::error::Result;
 use specmint::naming::{AffixNames, AffixOverride, apply_affix_rule};
 use specmint::plugin::{ActiveDependency, OutputFile, Plugin, PluginContext};
 use specmint_plugin_faker::FakerOptions;
-use specmint_plugin_ts::{OperationTypeNames, TsOptions};
+use specmint_plugin_ts::{OperationTypes, TsOptions};
 
 pub struct MswPlugin;
 
@@ -160,12 +160,13 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
     let mut factory_imports: IndexSet<String> = IndexSet::new();
     let mut handler_names: Vec<String> = Vec::new();
 
-    for op in &spec.operations {
-        let names = OperationTypeNames::new(naming, op);
+    let operation_types = OperationTypes::new(naming, spec);
+    for names in operation_types.iter() {
+        let op = names.operation();
         for code in op.responses.keys() {
             type_imports.insert(names.response(code));
         }
-        if let Some(success) = names.success_response() {
+        if let Some(success) = names.success_type() {
             if use_faker {
                 factory_imports.insert(factory_names.name(&success));
             }
@@ -194,10 +195,10 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
     out.push_str(PRELUDE);
     out.push('\n');
 
-    for op in &spec.operations {
+    for names in operation_types.iter() {
+        let op = names.operation();
         let handler = handler_names_for.name(&op.operation_id);
         handler_names.push(handler.clone());
-        let names = OperationTypeNames::new(naming, op);
         let method = op.method.to_ascii_lowercase();
         let http_method = msw_http_method(&method);
         let url = HandlerUrl::new(&msw_cfg.base_url, &op.path);
@@ -206,7 +207,7 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
         let primary = names
             .success_status()
             .map(|code| (code, &op.responses[code]));
-        let success_type = names.success_response();
+        let success_type = names.success_type();
         let success_factory = primary.and_then(|(_code, schema)| {
             if matches!(schema, SchemaNode::Unknown { .. }) {
                 None
