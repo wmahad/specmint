@@ -1,7 +1,9 @@
+mod filter;
 mod model;
 mod parse;
 mod validate;
 
+pub use filter::SpecFilter;
 pub use model::*;
 pub use parse::{ParseOptions, parse_openapi, parse_openapi_with_options};
 pub use validate::validate_openapi;

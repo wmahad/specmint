@@ -107,7 +107,12 @@ async function loadJsConfig(configPath: string): Promise<string> {
   if (typeof config !== "object" || config === null || Array.isArray(config)) {
     fail(`${configPath} must have a default export that is a config object.`);
   }
-  return JSON.stringify(config);
+  return JSON.stringify(config, (_key, value: unknown) => (value instanceof RegExp ? regexPattern(value) : value));
+}
+
+function regexPattern(regex: RegExp): string {
+  const flags = [...regex.flags].filter((flag) => "ims".includes(flag)).join("");
+  return flags ? `(?${flags})${regex.source}` : regex.source;
 }
 
 async function main(): Promise<void> {

@@ -7,6 +7,7 @@ use crate::plugin::{Plugin, run_plugin};
 pub const TINY: &str = include_str!("../tests/fixtures/tiny.openapi.yaml");
 pub const PARITY: &str = include_str!("../tests/fixtures/parity.openapi.yaml");
 pub const FORMATS: &str = include_str!("../tests/fixtures/formats.openapi.yaml");
+pub const FILTERS: &str = include_str!("../tests/fixtures/filters.openapi.yaml");
 
 pub fn spec(yaml: &str) -> ParsedSpec {
     parse_openapi(yaml.as_bytes()).unwrap()

@@ -105,6 +105,28 @@ test("silent prints nothing and a bad flag value names the allowed ones", () => 
   assert.match(unknown.stderr, /specmint --help/);
 });
 
+test("a RegExp filter pattern reaches the native core with its case-insensitive flag", () => {
+  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "specmint-filter-")));
+  copyFileSync(path.join(fixtures, "filters.openapi.yaml"), path.join(dir, "spec.yaml"));
+  writeFileSync(
+    path.join(dir, "specmint.config.mjs"),
+    [
+      "export default {",
+      '  input: "spec.yaml",',
+      '  output: { path: "gen" },',
+      '  include: [{ type: "tag", pattern: /^PETS$/i }],',
+      '  exclude: [{ type: "operationId", pattern: /^list/ }],',
+      "  plugins: { ts: true },",
+      "};",
+    ].join("\n"),
+  );
+  const { code, stderr } = run(dir);
+  assert.equal(code, 0, stderr);
+  const types = readFileSync(path.join(dir, "gen", "types.ts"), "utf8");
+  assert.match(types, /CreatePet/);
+  assert.doesNotMatch(types, /ListPets|Order|Inventory/);
+});
+
 test("a plain JS config with a plugin dependency off fails with the same message", () => {
   const dependencies = JSON.parse(readFileSync(path.join(packageDir, "test", "plugin-dependencies.json"), "utf8")) as {
     plugins: Record<string, unknown>;
