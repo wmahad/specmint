@@ -51,7 +51,7 @@ paths:
     let files = files(&[&TsPlugin, &MswPlugin], &spec, &config(json!({})));
     let (types, handlers) = (&files["types.ts"], &files["handlers.ts"]);
 
-    let alias_status = regex::Regex::new(r"export type StartJobMutationResponse = StartJob(\w+);")
+    let alias_status = regex::Regex::new(r"export type StartJobResponse = StartJobStatus(\w+);")
         .unwrap()
         .captures(types)
         .unwrap_or_else(|| panic!("no success alias:\n{types}"))[1]
@@ -114,10 +114,7 @@ fn plugin_naming_options_rename_what_each_plugin_writes_and_importers_follow() {
         handlers.contains("export function mswGetPet("),
         "{handlers}"
     );
-    assert!(
-        handlers.contains("makeListPetsQueryResponseFake"),
-        "{handlers}"
-    );
+    assert!(handlers.contains("makeListPetsResponseFake"), "{handlers}");
     assert!(
         handlers.contains("    mswGetPet(undefined, options),"),
         "{handlers}"
@@ -126,5 +123,94 @@ fn plugin_naming_options_rename_what_each_plugin_writes_and_importers_follow() {
     let zod = &files["zod.ts"];
     assert!(zod.contains("export const PetZod ="), "{zod}");
 
+    assert_imports_resolve(&files, &["factories.ts", "handlers.ts"]);
+}
+
+#[test]
+fn types_factories_and_handlers_share_the_kubb_v5_operation_type_names() {
+    let files = files(
+        &[&TsPlugin, &FakerPlugin, &MswPlugin],
+        &spec(TINY),
+        &config(json!({ "plugins": { "msw": { "parser": "faker" } } })),
+    );
+    let (types, factories, handlers) = (
+        &files["types.ts"],
+        &files["factories.ts"],
+        &files["handlers.ts"],
+    );
+
+    for declared in [
+        "export type ListPetsQuery = {",
+        "export type ListPetsStatus200 = ",
+        "export type ListPetsResponse = ListPetsStatus200;",
+        "export type CreatePetBody = ",
+    ] {
+        assert!(types.contains(declared), "missing {declared}:\n{types}");
+    }
+    for factory in [
+        "export function createListPetsStatus200(",
+        "export function createListPetsResponse(",
+        "export function createCreatePetBody(",
+    ] {
+        assert!(
+            factories.contains(factory),
+            "missing {factory}:\n{factories}"
+        );
+    }
+    assert!(
+        handlers.contains("HandlerInput<ListPetsResponse, "),
+        "{handlers}"
+    );
+    assert!(handlers.contains("createListPetsResponse"), "{handlers}");
+    assert_imports_resolve(&files, &["factories.ts", "handlers.ts"]);
+}
+
+#[test]
+fn an_operation_type_that_collides_with_a_schema_name_is_declared_once() {
+    let files = files(
+        &[&TsPlugin, &FakerPlugin, &MswPlugin],
+        &spec(
+            r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths:
+  /things:
+    get:
+      operationId: getThing
+      responses:
+        "200":
+          description: ok
+          content: { application/json: { schema: { $ref: "#/components/schemas/GetThingResponse" } } }
+    post:
+      operationId: addThing
+      requestBody:
+        content: { application/json: { schema: { type: string } } }
+      responses:
+        "201": { description: ok, content: { application/json: { schema: { type: string } } } }
+components:
+  schemas:
+    GetThingResponse: { type: object, properties: { id: { type: string } } }
+    AddThingBody: { type: string }
+"##,
+        ),
+        &config(json!({ "plugins": { "msw": { "parser": "faker" } } })),
+    );
+    let (types, handlers) = (&files["types.ts"], &files["handlers.ts"]);
+
+    for name in ["GetThingResponse", "AddThingBody"] {
+        assert_eq!(
+            types.matches(&format!("export type {name} =")).count(),
+            1,
+            "{name} declared more than once:\n{types}"
+        );
+    }
+    assert!(
+        types.contains("export type AddThingBody2 = string;"),
+        "{types}"
+    );
+    assert!(
+        handlers.contains("HandlerInput<GetThingStatus200, 200>"),
+        "{handlers}"
+    );
     assert_imports_resolve(&files, &["factories.ts", "handlers.ts"]);
 }

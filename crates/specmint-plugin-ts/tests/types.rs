@@ -26,10 +26,10 @@ fn writes_enums_schemas_and_operation_types() {
     assert!(types.contains("NoAdditives = 'no_additives'"));
     assert!(types.contains("export type CardTypeDocumentDiscriminator = 'document'"));
     assert!(types.contains("export type Pet = {"));
-    assert!(types.contains("export type ListPetsQueryParams"));
-    assert!(types.contains("export type ListPetsQueryResponse = ListPets200"));
-    assert!(types.contains("export type CreatePetMutationResponse = CreatePet201"));
-    assert!(types.contains("export type ListPets400"));
+    assert!(types.contains("export type ListPetsQuery"));
+    assert!(types.contains("export type ListPetsResponse = ListPetsStatus200"));
+    assert!(types.contains("export type CreatePetResponse = CreatePetStatus201"));
+    assert!(types.contains("export type ListPetsStatus400"));
 }
 
 #[test]
@@ -82,11 +82,11 @@ fn parity_fixture_covers_kubb_critical_behaviors() {
     );
 
     assert!(
-        types.contains("export type GetNodePathParams") && types.contains("nodeId: string"),
+        types.contains("export type GetNodePath") && types.contains("nodeId: string"),
         "path-item parameter $ref must resolve:\n{types}"
     );
     assert!(
-        types.contains("export type GetNode200"),
+        types.contains("export type GetNodeStatus200"),
         "response $ref must resolve to schema type:\n{types}"
     );
 
@@ -118,8 +118,8 @@ fn parity_fixture_covers_kubb_critical_behaviors() {
     );
 
     let request_idx = types
-        .find("export type CreateEntityMutationRequest")
-        .unwrap_or_else(|| panic!("missing CreateEntityMutationRequest:\n{types}"));
+        .find("export type CreateEntityBody")
+        .unwrap_or_else(|| panic!("missing CreateEntityBody:\n{types}"));
     let request_slice = &types[request_idx..];
     let request_end = request_slice
         .find("\nexport ")
@@ -139,9 +139,8 @@ fn parity_fixture_covers_kubb_critical_behaviors() {
     );
 
     assert!(
-        types.contains("export type GetNodeHeaderParams")
-            && types.contains("'X-Client-Token'?: string"),
-        "header parameters should emit HeaderParams:\n{types}"
+        types.contains("export type GetNodeHeaders") && types.contains("'X-Client-Token'?: string"),
+        "header parameters should emit Headers:\n{types}"
     );
 
     assert!(
@@ -174,7 +173,7 @@ fn parity_fixture_covers_kubb_critical_behaviors() {
         "named schemas must keep writeOnly fields:\n{types}"
     );
     let inline_idx = types
-        .find("export type GetSecretInline200")
+        .find("export type GetSecretInlineStatus200")
         .expect("inlined response type");
     let inline_slice = &types[inline_idx..];
     let inline_end = inline_slice
@@ -360,17 +359,17 @@ fn inline_parameter_and_error_code_enums_are_as_const_objects_by_default() {
 
     assert!(
         types.contains(
-            "export const findPetsQueryParamsStatus = {\n  available: 'available',\n  sold: 'sold',\n} as const;\nexport type FindPetsQueryParamsStatusKey = (typeof findPetsQueryParamsStatus)[keyof typeof findPetsQueryParamsStatus];"
+            "export const findPetsQueryStatus = {\n  available: 'available',\n  sold: 'sold',\n} as const;\nexport type FindPetsQueryStatusKey = (typeof findPetsQueryStatus)[keyof typeof findPetsQueryStatus];"
         ),
         "{types}"
     );
     assert!(
-        types.contains("  status?: FindPetsQueryParamsStatusKey;"),
+        types.contains("  status?: FindPetsQueryStatusKey;"),
         "{types}"
     );
     assert!(
-        types.contains("export const findPets400ErrorCode = {")
-            && types.contains("  error_code: FindPets400ErrorCodeKey;"),
+        types.contains("export const findPetsStatus400ErrorCode = {")
+            && types.contains("  error_code: FindPetsStatus400ErrorCodeKey;"),
         "{types}"
     );
     assert!(!types.contains("export enum"), "{types}");
@@ -381,9 +380,9 @@ fn inline_enums_stay_typescript_enums_for_the_enum_and_literal_styles() {
     for style in ["enum", "literal"] {
         let types = inline_enum_types(json!({ "enum": { "type": style } }));
         assert!(
-            types.contains("export enum FindPetsQueryParamsStatus {")
-                && types.contains("  status?: FindPetsQueryParamsStatus;")
-                && types.contains("export enum FindPets400ErrorCode {"),
+            types.contains("export enum FindPetsQueryStatus {")
+                && types.contains("  status?: FindPetsQueryStatus;")
+                && types.contains("export enum FindPetsStatus400ErrorCode {"),
             "{style}: {types}"
         );
     }
@@ -405,7 +404,7 @@ fn a_nullable_as_const_enum_adds_null_where_kubb_merges_the_reference() {
         "array items keep only their own nullability:\n{types}"
     );
     assert!(
-        types.contains("export type FindPets200 = NullableKindKey | null;"),
+        types.contains("export type FindPetsStatus200 = NullableKindKey | null;"),
         "{types}"
     );
 }

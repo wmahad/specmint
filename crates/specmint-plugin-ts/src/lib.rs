@@ -232,25 +232,126 @@ impl TsOptions {
     }
 }
 
+pub struct OperationTypes<'a> {
+    operations: Vec<OperationTypeNames<'a>>,
+}
+
+impl<'a> OperationTypes<'a> {
+    pub fn new(naming: &Naming, spec: &'a ParsedSpec) -> Self {
+        let mut taken = TakenNames::default();
+        for schema_name in spec.schemas.keys() {
+            taken.reserve(naming.schema_type_name(schema_name));
+        }
+        let operations = spec
+            .operations
+            .iter()
+            .map(|operation| OperationTypeNames::allocate(naming, operation, &mut taken))
+            .collect();
+        Self { operations }
+    }
+
+    pub fn iter(&self) -> std::slice::Iter<'_, OperationTypeNames<'a>> {
+        self.operations.iter()
+    }
+
+    pub fn of(&self, operation_id: &str) -> Option<&OperationTypeNames<'a>> {
+        self.operations
+            .iter()
+            .find(|names| names.operation.operation_id == operation_id)
+    }
+}
+
+#[derive(Default)]
+struct TakenNames {
+    names: indexmap::IndexSet<String>,
+}
+
+impl TakenNames {
+    fn reserve(&mut self, name: String) {
+        self.names.insert(name);
+    }
+
+    fn contains(&self, name: &str) -> bool {
+        self.names.contains(name)
+    }
+
+    fn assign(&mut self, name: String) -> String {
+        let mut candidate = name.clone();
+        let mut counter = 2;
+        while self.names.contains(&candidate) {
+            candidate = format!("{name}{counter}");
+            counter += 1;
+        }
+        self.names.insert(candidate.clone());
+        candidate
+    }
+}
+
 pub struct OperationTypeNames<'a> {
-    base: String,
     operation: &'a OperationNode,
+    path: Option<String>,
+    query: Option<String>,
+    headers: Option<String>,
+    statuses: IndexMap<String, String>,
+    body: Option<String>,
+    response: Option<String>,
 }
 
 impl<'a> OperationTypeNames<'a> {
-    pub fn new(naming: &Naming, operation: &'a OperationNode) -> Self {
+    fn allocate(naming: &Naming, operation: &'a OperationNode, taken: &mut TakenNames) -> Self {
+        let base = naming.operation_type_base(&operation.operation_id);
+        let mut param_group = |location: ParameterLocation, group: &str| {
+            operation
+                .parameters
+                .iter()
+                .any(|p| p.location == location)
+                .then(|| taken.assign(format!("{base}{group}")))
+        };
+        let path = param_group(ParameterLocation::Path, "Path");
+        let query = param_group(ParameterLocation::Query, "Query");
+        let headers = param_group(ParameterLocation::Header, "Headers");
+        let statuses = operation
+            .responses
+            .keys()
+            .map(|code| {
+                let name = taken.assign(format!("{base}Status{}", status_word(code)));
+                (code.clone(), name)
+            })
+            .collect();
+        let body = operation
+            .request_body
+            .as_ref()
+            .map(|_| taken.assign(format!("{base}Body")));
+        let has_success = operation.responses.keys().any(|code| code.starts_with('2'));
+        let response_name = format!("{base}Response");
+        let response = if !has_success
+            || (taken.contains(&response_name)
+                && responses_reference(naming, operation, &response_name))
+        {
+            None
+        } else {
+            Some(taken.assign(response_name))
+        };
         Self {
-            base: naming.operation_type_base(&operation.operation_id),
             operation,
+            path,
+            query,
+            headers,
+            statuses,
+            body,
+            response,
         }
     }
 
-    fn is_query(&self) -> bool {
-        self.operation.method.eq_ignore_ascii_case("get")
+    pub fn operation(&self) -> &'a OperationNode {
+        self.operation
     }
 
     pub fn response(&self, status: &str) -> String {
-        format!("{}{status}", self.base)
+        self.statuses
+            .get(status)
+            .cloned()
+            .unwrap_or_else(|| panic!("operation has no {status} response"))
     }
 
     pub fn success_status(&self) -> Option<&'a str> {
@@ -262,33 +363,41 @@ impl<'a> OperationTypeNames<'a> {
     }
 
     pub fn success_response(&self) -> Option<String> {
-        self.success_status()?;
-        let kind = if self.is_query() {
-            "QueryResponse"
-        } else {
-            "MutationResponse"
-        };
-        Some(format!("{}{kind}", self.base))
+        self.response.clone()
+    }
+
+    pub fn success_type(&self) -> Option<String> {
+        self.success_response()
+            .or_else(|| self.success_status().map(|code| self.response(code)))
     }
 
     pub fn request(&self) -> Option<String> {
-        self.operation.request_body.as_ref()?;
-        let kind = if self.is_query() {
-            "QueryRequest"
-        } else {
-            "MutationRequest"
-        };
-        Some(format!("{}{kind}", self.base))
+        self.body.clone()
     }
 
     pub fn params(&self, location: ParameterLocation) -> Option<String> {
-        let group = match location {
-            ParameterLocation::Query => "QueryParams",
-            ParameterLocation::Path => "PathParams",
-            ParameterLocation::Header => "HeaderParams",
-            ParameterLocation::Cookie => return None,
-        };
-        Some(format!("{}{group}", self.base))
+        match location {
+            ParameterLocation::Query => self.query.clone(),
+            ParameterLocation::Path => self.path.clone(),
+            ParameterLocation::Header => self.headers.clone(),
+            ParameterLocation::Cookie => None,
+        }
+    }
+}
+
+fn responses_reference(naming: &Naming, operation: &OperationNode, type_name: &str) -> bool {
+    operation.responses.values().any(|schema| {
+        specmint::cycles::collect_refs(schema)
+            .iter()
+            .any(|name| naming.schema_type_name(name) == type_name)
+    })
+}
+
+fn status_word(status: &str) -> String {
+    let mut chars = status.chars();
+    match chars.next() {
+        Some(first) => first.to_ascii_uppercase().to_string() + chars.as_str(),
+        None => String::new(),
     }
 }
 
@@ -342,17 +451,17 @@ fn render_types(
         out.push('\n');
     }
 
-    for op in &spec.operations {
-        let op_names = OperationTypeNames::new(schema_types.naming, op);
+    for op_names in OperationTypes::new(schema_types.naming, spec).iter() {
+        let op = op_names.operation();
 
         for location in [
             ParameterLocation::Query,
             ParameterLocation::Path,
             ParameterLocation::Header,
         ] {
-            let group_name = op_names
-                .params(location)
-                .expect("written locations have a name");
+            let Some(group_name) = op_names.params(location) else {
+                continue;
+            };
             write_param_group(
                 &mut out,
                 &group_name,

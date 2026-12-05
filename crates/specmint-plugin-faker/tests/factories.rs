@@ -243,10 +243,10 @@ paths:
 "#,
     );
 
-    let response = factory_body(&factories, "createCreateSecret201");
+    let response = factory_body(&factories, "createCreateSecretStatus201");
     assert!(response.contains("public_id:"), "{response}");
     assert!(!response.contains("password"), "{response}");
-    let request = factory_body(&factories, "createCreateSecretMutationRequest");
+    let request = factory_body(&factories, "createCreateSecretBody");
     assert!(request.contains("password:"), "{request}");
 }
 
