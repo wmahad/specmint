@@ -113,6 +113,7 @@ export interface SpecmintPlugins {
 }
 
 export interface SpecmintConfig {
+  root?: string;
   input: string;
   cache?: SpecmintCache;
   output: SpecmintOutput;

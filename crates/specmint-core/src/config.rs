@@ -36,6 +36,8 @@ impl GenerateMode {
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "camelCase")]
 pub struct Config {
+    #[serde(default)]
+    pub root: Option<PathBuf>,
     pub input: String,
     #[serde(default)]
     pub cache: CacheConfig,
@@ -46,6 +48,19 @@ pub struct Config {
     pub naming: NamingConfig,
     #[serde(default)]
     pub plugins: PluginsConfig,
+}
+
+fn default_root(config_dir: &Path) -> PathBuf {
+    match config_dir.file_name().and_then(|name| name.to_str()) {
+        Some(".config" | "configs") => config_dir.parent().unwrap_or(config_dir).to_path_buf(),
+        _ => config_dir.to_path_buf(),
+    }
+}
+
+fn without_current_dir(path: &Path) -> PathBuf {
+    path.components()
+        .filter(|part| *part != std::path::Component::CurDir)
+        .collect()
 }
 
 pub fn is_http_url(value: &str) -> bool {
@@ -422,6 +437,7 @@ impl Config {
         }
         let raw: PluginsOnly = serde_json::from_value(raw)?;
         let cfg = Self {
+            root: None,
             input: String::new(),
             cache: CacheConfig::default(),
             output: OutputConfig {
@@ -440,6 +456,21 @@ impl Config {
     fn finish(self) -> Result<Self> {
         self.validate()?;
         Ok(self)
+    }
+
+    pub fn resolve_paths(&mut self, config_dir: &Path) {
+        let base = match &self.root {
+            Some(root) => config_dir.join(root),
+            None => default_root(config_dir),
+        };
+        let resolve = |path: &Path| without_current_dir(&base.join(path));
+        if !self.input_is_url() {
+            self.input = resolve(Path::new(self.input.trim()))
+                .to_string_lossy()
+                .into_owned();
+        }
+        self.output.path = resolve(&self.output.path);
+        self.cache.dir = resolve(&self.cache.dir);
     }
 
     pub fn input_is_url(&self) -> bool {
