@@ -198,6 +198,10 @@ impl Naming {
         case::enum_member_name(type_name, raw, &self.enum_member_rule(schema_name))
     }
 
+    pub fn enum_object_name(&self, type_name: &str) -> String {
+        case::enum_object_name(type_name)
+    }
+
     pub fn operation_type_base(&self, operation_id: &str) -> String {
         if let Some(rename) = self
             .overrides

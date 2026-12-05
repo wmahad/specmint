@@ -1,4 +1,4 @@
-use specmint::adapter::parse_openapi;
+use specmint::adapter::{SchemaNode, parse_openapi};
 use specmint::config::{EnumMemberNamingRule, NamingConfig};
 use specmint::naming::{Naming, enum_member_name_with_rule};
 
@@ -41,4 +41,40 @@ fn naming_config_applies_schema_prefix_and_rename_override() {
     let naming = Naming::new(cfg).unwrap();
     assert_eq!(naming.schema_type_name("pet_status"), "IPetStatusDto");
     assert_eq!(naming.schema_type_name("LegacyFoo"), "ModernName");
+}
+
+#[test]
+fn a_const_schema_parses_as_a_const_enum_and_an_enum_schema_does_not() {
+    let spec = parse_openapi(
+        br#"
+openapi: 3.0.3
+info: { title: consts, version: "1" }
+paths: {}
+components:
+  schemas:
+    Status:
+      type: string
+      const: active
+    Mode:
+      type: string
+      enum: [only]
+"#,
+    )
+    .unwrap();
+    let is_const = |name: &str| match &spec.schemas[name] {
+        SchemaNode::Enum { is_const, .. } => *is_const,
+        other => panic!("{name} parsed as {other:?}"),
+    };
+    assert!(is_const("Status"));
+    assert!(!is_const("Mode"));
+}
+
+#[test]
+fn enum_object_names_follow_kubb_camel_case() {
+    let naming = Naming::new(NamingConfig::default()).unwrap();
+    assert_eq!(naming.enum_object_name("PetStatus"), "petStatus");
+    assert_eq!(naming.enum_object_name("ProxyHostALPN"), "proxyHostALPN");
+    assert_eq!(naming.enum_object_name("HTTPHeader"), "HTTPHeader");
+    assert_eq!(naming.enum_object_name("Default"), "_default");
+    assert_eq!(naming.enum_object_name("Name"), "_name");
 }
