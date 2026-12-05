@@ -27,17 +27,45 @@ pub fn config_schema() -> serde_json::Value {
         .collect();
     root.insert(
         "$defs".into(),
-        serde_json::to_value(generator.definitions()).unwrap(),
+        serde_json::to_value(generator.definitions()).expect("schema definitions are plain JSON"),
     );
     let mut schema = root.to_value();
     schema["$defs"]
         .as_object_mut()
-        .unwrap()
+        .expect("root_schema_for writes $defs as an object")
         .remove("PluginsConfig");
     schema["properties"]["plugins"] = serde_json::json!({
         "type": "object",
         "properties": plugins,
         "additionalProperties": false,
     });
+    without_null(&mut schema);
     schema
+}
+
+fn without_null(schema: &mut serde_json::Value) {
+    match schema {
+        serde_json::Value::Object(map) => {
+            if let Some(serde_json::Value::Array(types)) = map.get_mut("type") {
+                types.retain(|t| t != "null");
+                if let [only] = types.as_slice() {
+                    let only = only.clone();
+                    map.insert("type".into(), only);
+                }
+            }
+            if let Some(serde_json::Value::Array(choices)) = map.get_mut("anyOf") {
+                choices.retain(|choice| choice != &serde_json::json!({ "type": "null" }));
+                if let [only] = choices.as_slice() {
+                    let only = only.clone();
+                    map.remove("anyOf");
+                    if let serde_json::Value::Object(fields) = only {
+                        map.extend(fields);
+                    }
+                }
+            }
+            map.values_mut().for_each(without_null);
+        }
+        serde_json::Value::Array(items) => items.iter_mut().for_each(without_null),
+        _ => {}
+    }
 }

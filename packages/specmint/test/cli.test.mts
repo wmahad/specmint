@@ -105,13 +105,13 @@ test("silent prints nothing and a bad flag value names the allowed ones", () => 
   assert.match(unknown.stderr, /specmint --help/);
 });
 
-test("a plain JS config that breaks a plugin rule fails with the rule's message", () => {
-  const rules = JSON.parse(readFileSync(path.join(packageDir, "test", "plugin-rules.json"), "utf8")) as {
+test("a plain JS config with a plugin dependency off fails with the same message", () => {
+  const dependencies = JSON.parse(readFileSync(path.join(packageDir, "test", "plugin-dependencies.json"), "utf8")) as {
     plugins: Record<string, unknown>;
     error: string | null;
   }[];
-  for (const { plugins, error } of rules.filter((rule) => rule.error !== null)) {
-    const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "specmint-rule-")));
+  for (const { plugins, error } of dependencies.filter((dependency) => dependency.error !== null)) {
+    const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "specmint-dependency-")));
     const config = { input: "spec.yaml", output: { path: "gen" }, plugins };
     writeFileSync(path.join(dir, "specmint.config.mjs"), `export default ${JSON.stringify(config)};\n`);
     const { code, stderr } = run(dir);

@@ -80,5 +80,13 @@
       }
     },
     "error": "plugin[faker]: needs the `ts` plugin, which is off. Switch on `ts`."
+  },
+  {
+    "plugins": {
+      "msw": {
+        "parser": "faker"
+      }
+    },
+    "error": "plugin[msw]: needs the `ts` plugin, which is off. Switch on `ts`."
   }
 ]

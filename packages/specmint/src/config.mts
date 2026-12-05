@@ -23,7 +23,7 @@ type NeedsTs<Plugin extends string> =
 type MswNeedsFaker =
   'plugin[msw]: needs the `faker` plugin, which is off. Switch on `faker`, or set plugins.msw.parser to "data".';
 
-export type PluginRuleError<C> =
+export type PluginDependencyError<C> =
   PluginsOf<C> extends infer P
     ? [IsOn<P, "faker">, IsOn<P, "ts">] extends [true, false]
       ? NeedsTs<"faker">
@@ -34,10 +34,15 @@ export type PluginRuleError<C> =
           : never
     : never;
 
-type ValidConfig<C> = [PluginRuleError<C>] extends [never]
-  ? C
-  : C & { specmintError: PluginRuleError<C> };
+type KnownPlugins = NonNullable<Config["plugins"]>;
 
-export function defineConfig<const C extends Config>(config: ValidConfig<C>): C {
+type NoUnknownKeys<C> = Record<Exclude<keyof C, keyof Config>, never> &
+  (C extends { plugins: infer P } ? { plugins: Record<Exclude<keyof P, keyof KnownPlugins>, never> } : unknown);
+
+type WithDependencyError<C> = [PluginDependencyError<C>] extends [never]
+  ? unknown
+  : { plugins: { specmintError: PluginDependencyError<C> } };
+
+export function defineConfig<const C extends Config>(config: C & NoUnknownKeys<C> & WithDependencyError<C>): C {
   return config;
 }

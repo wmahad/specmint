@@ -17,7 +17,7 @@ export interface Config {
     ts?: boolean | TsOptions;
     zod?: boolean | ZodOptions;
   };
-  root?: string | null;
+  root?: string;
 }
 export interface AdapterConfig {
   validate?: boolean;
@@ -47,28 +47,28 @@ export interface IdentNamingRule {
   suffix?: string;
 }
 export interface NamingOverride {
-  enumMember?: EnumMemberNamingPatch | null;
+  enumMember?: EnumMemberNamingPatch;
   match: OverrideMatch;
-  operation?: IdentNamingPatch | null;
-  rename?: string | null;
-  schema?: IdentNamingPatch | null;
+  operation?: IdentNamingPatch;
+  rename?: string;
+  schema?: IdentNamingPatch;
 }
 export interface EnumMemberNamingPatch {
-  case?: CaseStyle | null;
-  digitPrefix?: boolean | null;
-  preserveAllCaps?: boolean | null;
-  preserveScreamingSnake?: boolean | null;
-  strategy?: EnumMemberStrategy | null;
+  case?: CaseStyle;
+  digitPrefix?: boolean;
+  preserveAllCaps?: boolean;
+  preserveScreamingSnake?: boolean;
+  strategy?: EnumMemberStrategy;
 }
 export interface OverrideMatch {
   kind: OverrideKind;
   pattern: string;
 }
 export interface IdentNamingPatch {
-  case?: CaseStyle | null;
-  prefix?: string | null;
-  preserveValidIdentifier?: boolean | null;
-  suffix?: string | null;
+  case?: CaseStyle;
+  prefix?: string;
+  preserveValidIdentifier?: boolean;
+  suffix?: string;
 }
 export interface OutputConfig {
   banner?: string;
@@ -82,9 +82,9 @@ export interface FakerOptions {
   seed?: number;
 }
 export interface AffixNamingPatch {
-  case?: CaseStyle | null;
-  prefix?: string | null;
-  suffix?: string | null;
+  case?: CaseStyle;
+  prefix?: string;
+  suffix?: string;
 }
 export interface PluginOutput {
   path: string;
@@ -113,12 +113,12 @@ export interface EnumOptions {
   type?: EnumStyle;
 }
 export interface TsOverride {
-  enum?: EnumOverride | null;
+  enum?: EnumOverride;
   match: OverrideMatch;
-  syntaxType?: ObjectSyntax | null;
+  syntaxType?: ObjectSyntax;
 }
 export interface EnumOverride {
-  type?: EnumStyle | null;
+  type?: EnumStyle;
 }
 export interface ZodOptions {
   importPath?: string;

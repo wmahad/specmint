@@ -14,26 +14,13 @@
       "additionalProperties": false,
       "properties": {
         "case": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/CaseStyle"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/CaseStyle"
         },
         "prefix": {
-          "type": [
-            "string",
-            "null"
-          ]
+          "type": "string"
         },
         "suffix": {
-          "type": [
-            "string",
-            "null"
-          ]
+          "type": "string"
         }
       },
       "type": "object"
@@ -84,42 +71,19 @@
       "additionalProperties": false,
       "properties": {
         "case": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/CaseStyle"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/CaseStyle"
         },
         "digitPrefix": {
-          "type": [
-            "boolean",
-            "null"
-          ]
+          "type": "boolean"
         },
         "preserveAllCaps": {
-          "type": [
-            "boolean",
-            "null"
-          ]
+          "type": "boolean"
         },
         "preserveScreamingSnake": {
-          "type": [
-            "boolean",
-            "null"
-          ]
+          "type": "boolean"
         },
         "strategy": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/EnumMemberStrategy"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/EnumMemberStrategy"
         }
       },
       "type": "object"
@@ -169,14 +133,7 @@
       "additionalProperties": false,
       "properties": {
         "type": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/EnumStyle"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/EnumStyle"
         }
       },
       "type": "object"
@@ -217,32 +174,16 @@
       "additionalProperties": false,
       "properties": {
         "case": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/CaseStyle"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/CaseStyle"
         },
         "prefix": {
-          "type": [
-            "string",
-            "null"
-          ]
+          "type": "string"
         },
         "preserveValidIdentifier": {
-          "type": [
-            "boolean",
-            "null"
-          ]
+          "type": "boolean"
         },
         "suffix": {
-          "type": [
-            "string",
-            "null"
-          ]
+          "type": "string"
         }
       },
       "type": "object"
@@ -329,44 +270,20 @@
       "additionalProperties": false,
       "properties": {
         "enumMember": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/EnumMemberNamingPatch"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/EnumMemberNamingPatch"
         },
         "match": {
           "$ref": "#/$defs/OverrideMatch"
         },
         "operation": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/IdentNamingPatch"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/IdentNamingPatch"
         },
         "rename": {
           "default": null,
-          "type": [
-            "string",
-            "null"
-          ]
+          "type": "string"
         },
         "schema": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/IdentNamingPatch"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/IdentNamingPatch"
         }
       },
       "required": [
@@ -469,27 +386,13 @@
       "additionalProperties": false,
       "properties": {
         "enum": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/EnumOverride"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/EnumOverride"
         },
         "match": {
           "$ref": "#/$defs/OverrideMatch"
         },
         "syntaxType": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ObjectSyntax"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/ObjectSyntax"
         }
       },
       "required": [
@@ -584,10 +487,7 @@
     },
     "root": {
       "default": null,
-      "type": [
-        "string",
-        "null"
-      ]
+      "type": "string"
     }
   },
   "required": [
