@@ -296,3 +296,116 @@ fn enum_and_literal_styles_still_write_their_own_shapes() {
     assert!(literals.contains("  status: PetStatus;"), "{literals}");
     assert!(!literals.contains("as const"), "{literals}");
 }
+
+const INLINE_AND_NULLABLE_ENUM_SPEC: &str = r##"
+openapi: 3.0.3
+info: { title: inline enums, version: "1" }
+paths:
+  /pets:
+    get:
+      operationId: findPets
+      parameters:
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [available, sold]
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NullableKind"
+        "400":
+          description: bad
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error_code]
+                properties:
+                  error_code:
+                    type: string
+                    enum: [invalid, missing]
+components:
+  schemas:
+    NullableKind:
+      type: string
+      nullable: true
+      enum: [a, b, null]
+    Pet:
+      type: object
+      required: [kind]
+      properties:
+        kind:
+          $ref: "#/components/schemas/NullableKind"
+        kinds:
+          type: array
+          items:
+            $ref: "#/components/schemas/NullableKind"
+"##;
+
+fn inline_enum_types(ts: serde_json::Value) -> String {
+    one_file(
+        &TsPlugin,
+        &spec(INLINE_AND_NULLABLE_ENUM_SPEC),
+        &config(json!({ "plugins": { "ts": ts } })),
+    )
+}
+
+#[test]
+fn inline_parameter_and_error_code_enums_are_as_const_objects_by_default() {
+    let types = inline_enum_types(json!({}));
+
+    assert!(
+        types.contains(
+            "export const findPetsQueryParamsStatus = {\n  available: 'available',\n  sold: 'sold',\n} as const;\nexport type FindPetsQueryParamsStatusKey = (typeof findPetsQueryParamsStatus)[keyof typeof findPetsQueryParamsStatus];"
+        ),
+        "{types}"
+    );
+    assert!(
+        types.contains("  status?: FindPetsQueryParamsStatusKey;"),
+        "{types}"
+    );
+    assert!(
+        types.contains("export const findPets400ErrorCode = {")
+            && types.contains("  error_code: FindPets400ErrorCodeKey;"),
+        "{types}"
+    );
+    assert!(!types.contains("export enum"), "{types}");
+}
+
+#[test]
+fn inline_enums_stay_typescript_enums_for_the_enum_and_literal_styles() {
+    for style in ["enum", "literal"] {
+        let types = inline_enum_types(json!({ "enum": { "type": style } }));
+        assert!(
+            types.contains("export enum FindPetsQueryParamsStatus {")
+                && types.contains("  status?: FindPetsQueryParamsStatus;")
+                && types.contains("export enum FindPets400ErrorCode {"),
+            "{style}: {types}"
+        );
+    }
+}
+
+#[test]
+fn a_nullable_as_const_enum_adds_null_where_kubb_merges_the_reference() {
+    let types = inline_enum_types(json!({}));
+
+    assert!(
+        types.contains(
+            "export type NullableKindKey = (typeof nullableKind)[keyof typeof nullableKind];"
+        ),
+        "the Key type itself stays without null:\n{types}"
+    );
+    assert!(types.contains("  kind: NullableKindKey | null;"), "{types}");
+    assert!(
+        types.contains("  kinds?: NullableKindKey[];"),
+        "array items keep only their own nullability:\n{types}"
+    );
+    assert!(
+        types.contains("export type FindPets200 = NullableKindKey | null;"),
+        "{types}"
+    );
+}

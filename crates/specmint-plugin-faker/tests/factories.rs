@@ -267,3 +267,37 @@ fn an_override_with_the_wrong_kind_is_an_error() {
         "{err}"
     );
 }
+
+#[test]
+fn an_alias_of_a_nullable_as_const_enum_keeps_a_null_value_it_is_given() {
+    let factories = one_file(
+        &FakerPlugin,
+        &spec(
+            r##"
+openapi: 3.0.3
+info: { title: nullable enum, version: "1" }
+paths: {}
+components:
+  schemas:
+    NullableKind:
+      type: string
+      nullable: true
+      enum: [a, b, null]
+    KindAlias:
+      $ref: "#/components/schemas/NullableKind"
+"##,
+        ),
+        &config(json!({ "plugins": { "ts": true } })),
+    );
+
+    assert!(
+        factory_body(&factories, "createKindAlias")
+            .contains("  return value === undefined ? createNullableKind() : value;"),
+        "{factories}"
+    );
+    assert!(
+        factory_body(&factories, "createNullableKind")
+            .contains("(value?: NullableKindKey): NullableKindKey"),
+        "{factories}"
+    );
+}

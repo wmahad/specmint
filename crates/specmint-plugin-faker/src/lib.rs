@@ -272,7 +272,14 @@ fn write_schema_factory(
                     out,
                     "export function {factory}(value?: {type_name}): {type_name} {{"
                 );
-                let _ = writeln!(out, "  return {target_factory}(value);");
+                if ctx.schema_types.reference_adds_null(name) {
+                    let _ = writeln!(
+                        out,
+                        "  return value === undefined ? {target_factory}() : value;"
+                    );
+                } else {
+                    let _ = writeln!(out, "  return {target_factory}(value);");
+                }
                 let _ = writeln!(out, "}}");
             } else {
                 let _ = writeln!(
