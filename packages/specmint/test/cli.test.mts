@@ -12,9 +12,9 @@ const fixtures = path.join(packageDir, "..", "..", "crates", "specmint-core", "t
 
 function project(extra: Record<string, unknown> = {}) {
   const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "specmint-cli-")));
-  mkdirSync(path.join(dir, "configs"));
+  mkdirSync(path.join(dir, "settings"));
   mkdirSync(path.join(dir, "elsewhere"));
-  copyFileSync(path.join(fixtures, "tiny.openapi.yaml"), path.join(dir, "configs", "spec.yaml"));
+  copyFileSync(path.join(fixtures, "tiny.openapi.yaml"), path.join(dir, "settings", "spec.yaml"));
   const config = {
     input: "spec.yaml",
     cache: { dir: ".cache" },
@@ -22,7 +22,7 @@ function project(extra: Record<string, unknown> = {}) {
     plugins: { ts: true, faker: { seed: 2 }, msw: { parser: "faker" } },
     ...extra,
   };
-  writeFileSync(path.join(dir, "configs", "specmint.config.json"), JSON.stringify(config));
+  writeFileSync(path.join(dir, "settings", "specmint.config.json"), JSON.stringify(config));
   return dir;
 }
 
@@ -41,12 +41,12 @@ test("--help lists every flag", () => {
 
 test("-c from another folder reads and writes the paths the config's folder would", () => {
   const dir = project();
-  const { code, stdout } = run(path.join(dir, "elsewhere"), "-c", "../configs/specmint.config.json");
+  const { code, stdout } = run(path.join(dir, "elsewhere"), "-c", "../settings/specmint.config.json");
   assert.equal(code, 0);
   assert.deepEqual(stdout.trim().split("\n"), [
-    path.join(dir, "configs", "gen", "types.ts"),
-    path.join(dir, "configs", "gen", "factories.ts"),
-    path.join(dir, "configs", "gen", "handlers.ts"),
+    path.join(dir, "settings", "gen", "types.ts"),
+    path.join(dir, "settings", "gen", "factories.ts"),
+    path.join(dir, "settings", "gen", "handlers.ts"),
   ]);
 });
 
@@ -54,7 +54,7 @@ test("root replaces the config's folder as the base for relative paths", () => {
   const dir = project({ root: "../app" });
   mkdirSync(path.join(dir, "app"));
   copyFileSync(path.join(fixtures, "tiny.openapi.yaml"), path.join(dir, "app", "spec.yaml"));
-  const { code } = run(path.join(dir, "elsewhere"), "-c", "../configs/specmint.config.json");
+  const { code } = run(path.join(dir, "elsewhere"), "-c", "../settings/specmint.config.json");
   assert.equal(code, 0);
   assert.ok(existsSync(path.join(dir, "app", "gen", "types.ts")));
 });
@@ -62,13 +62,13 @@ test("root replaces the config's folder as the base for relative paths", () => {
 test("an unchanged spec is skipped and --force writes it again", () => {
   const dir = project();
   const elsewhere = path.join(dir, "elsewhere");
-  run(elsewhere, "-c", "../configs/specmint.config.json");
+  run(elsewhere, "-c", "../settings/specmint.config.json");
 
-  const skipped = run(elsewhere, "-c", "../configs/specmint.config.json");
+  const skipped = run(elsewhere, "-c", "../settings/specmint.config.json");
   assert.equal(skipped.stdout, "", "a skipped run writes nothing, so it lists no files");
   assert.match(skipped.stderr, /\(unchanged, skipped emit\)/);
 
-  const forced = run(elsewhere, "-c", "../configs/specmint.config.json", "--force", "--timings");
+  const forced = run(elsewhere, "-c", "../settings/specmint.config.json", "--force", "--timings");
   assert.equal(forced.stdout.trim().split("\n").length, 3);
   assert.match(forced.stderr, /^specmint: fetch=[\d.]+ms .* total=[\d.]+ms /);
 });
@@ -76,27 +76,27 @@ test("an unchanged spec is skipped and --force writes it again", () => {
 test("the input argument replaces the config's input", () => {
   const dir = project();
   const parity = path.join(fixtures, "parity.openapi.yaml");
-  const { code } = run(dir, "-c", "configs/specmint.config.json", parity, "--plugins", "ts");
+  const { code } = run(dir, "-c", "settings/specmint.config.json", parity, "--plugins", "ts");
   assert.equal(code, 0);
-  const types = spawnSync("grep", ["-c", "GetNode", path.join(dir, "configs", "gen", "types.ts")], { encoding: "utf8" });
+  const types = spawnSync("grep", ["-c", "GetNode", path.join(dir, "settings", "gen", "types.ts")], { encoding: "utf8" });
   assert.ok(Number(types.stdout) > 0, "types come from parity.openapi.yaml");
 });
 
 test("a spec passed on the command line resolves from the current folder", () => {
   const dir = project();
   copyFileSync(path.join(fixtures, "parity.openapi.yaml"), path.join(dir, "elsewhere", "parity.yaml"));
-  const { code } = run(path.join(dir, "elsewhere"), "-c", "../configs/specmint.config.json", "parity.yaml", "--plugins", "ts");
+  const { code } = run(path.join(dir, "elsewhere"), "-c", "../settings/specmint.config.json", "parity.yaml", "--plugins", "ts");
   assert.equal(code, 0);
-  const types = spawnSync("grep", ["-c", "GetNode", path.join(dir, "configs", "gen", "types.ts")], { encoding: "utf8" });
+  const types = spawnSync("grep", ["-c", "GetNode", path.join(dir, "settings", "gen", "types.ts")], { encoding: "utf8" });
   assert.ok(Number(types.stdout) > 0, "types come from elsewhere/parity.yaml");
 });
 
 test("silent prints nothing and a bad flag value names the allowed ones", () => {
   const dir = project();
-  const silent = run(dir, "-c", "configs/specmint.config.json", "-l", "silent");
+  const silent = run(dir, "-c", "settings/specmint.config.json", "-l", "silent");
   assert.deepEqual([silent.code, silent.stdout, silent.stderr], [0, "", ""]);
 
-  const loud = run(dir, "-c", "configs/specmint.config.json", "-l", "loud");
+  const loud = run(dir, "-c", "settings/specmint.config.json", "-l", "loud");
   assert.equal(loud.code, 1);
   assert.match(loud.stderr, /unknown log level `loud` \(expected silent, info or debug\)/);
 

@@ -50,6 +50,19 @@ pub struct Config {
     pub plugins: PluginsConfig,
 }
 
+fn default_root(config_dir: &Path) -> PathBuf {
+    match config_dir.file_name().and_then(|name| name.to_str()) {
+        Some(".config" | "configs") => config_dir.parent().unwrap_or(config_dir).to_path_buf(),
+        _ => config_dir.to_path_buf(),
+    }
+}
+
+fn without_current_dir(path: &Path) -> PathBuf {
+    path.components()
+        .filter(|part| *part != std::path::Component::CurDir)
+        .collect()
+}
+
 pub fn is_http_url(value: &str) -> bool {
     let trimmed = value.trim();
     trimmed.starts_with("http://") || trimmed.starts_with("https://")
@@ -448,13 +461,16 @@ impl Config {
     pub fn resolve_paths(&mut self, config_dir: &Path) {
         let base = match &self.root {
             Some(root) => config_dir.join(root),
-            None => config_dir.to_path_buf(),
+            None => default_root(config_dir),
         };
+        let resolve = |path: &Path| without_current_dir(&base.join(path));
         if !self.input_is_url() {
-            self.input = base.join(self.input.trim()).to_string_lossy().into_owned();
+            self.input = resolve(Path::new(self.input.trim()))
+                .to_string_lossy()
+                .into_owned();
         }
-        self.output.path = base.join(&self.output.path);
-        self.cache.dir = base.join(&self.cache.dir);
+        self.output.path = resolve(&self.output.path);
+        self.cache.dir = resolve(&self.cache.dir);
     }
 
     pub fn input_is_url(&self) -> bool {

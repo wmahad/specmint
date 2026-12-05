@@ -612,7 +612,11 @@ fn the_input_argument_replaces_the_configs_input() {
     );
 }
 
-fn write_relative_config(dir: &std::path::Path, extra: serde_json::Value) -> PathBuf {
+fn write_relative_config_in(
+    dir: &std::path::Path,
+    folder: &str,
+    extra: serde_json::Value,
+) -> PathBuf {
     let mut config = serde_json::json!({
         "input": "spec.yaml",
         "cache": { "dir": ".cache" },
@@ -623,10 +627,14 @@ fn write_relative_config(dir: &std::path::Path, extra: serde_json::Value) -> Pat
         .as_object_mut()
         .unwrap()
         .extend(extra.as_object().unwrap().clone());
-    let path = dir.join("configs/specmint.config.json");
+    let path = dir.join(folder).join("specmint.config.json");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, config.to_string()).unwrap();
     path
+}
+
+fn write_relative_config(dir: &std::path::Path, extra: serde_json::Value) -> PathBuf {
+    write_relative_config_in(dir, "app", extra)
 }
 
 fn generate_from(config_path: PathBuf) -> specmint::Result<specmint::generate::GenerateReport> {
@@ -653,12 +661,29 @@ fn copy_spec_to(path: PathBuf) {
 fn relative_paths_in_a_config_resolve_from_the_configs_folder() {
     let dir = tempdir().unwrap();
     let config_path = write_relative_config(dir.path(), serde_json::json!({}));
-    copy_spec_to(dir.path().join("configs/spec.yaml"));
+    copy_spec_to(dir.path().join("app/spec.yaml"));
 
     let report = generate_from(config_path).unwrap();
 
-    assert_eq!(report.written, [dir.path().join("configs/gen/alpha.ts")]);
-    assert!(dir.path().join("configs/.cache").exists());
+    assert_eq!(report.written, [dir.path().join("app/gen/alpha.ts")]);
+    assert!(dir.path().join("app/.cache").exists());
+}
+
+#[test]
+fn a_config_in_a_configs_or_dot_config_folder_resolves_from_that_folders_parent() {
+    for folder in ["configs", ".config"] {
+        let dir = tempdir().unwrap();
+        let config_path = write_relative_config_in(dir.path(), folder, serde_json::json!({}));
+        copy_spec_to(dir.path().join("spec.yaml"));
+
+        let report = generate_from(config_path).unwrap();
+
+        assert_eq!(
+            report.written,
+            [dir.path().join("gen/alpha.ts")],
+            "{folder}"
+        );
+    }
 }
 
 #[test]
@@ -679,13 +704,13 @@ fn root_replaces_the_configs_folder_as_the_base_for_relative_paths() {
 #[test]
 fn an_absolute_root_is_used_as_it_is() {
     let dir = tempdir().unwrap();
-    let app = dir.path().join("app");
-    let config_path = write_relative_config(dir.path(), serde_json::json!({ "root": app }));
-    copy_spec_to(app.join("spec.yaml"));
+    let other = dir.path().join("other");
+    let config_path = write_relative_config(dir.path(), serde_json::json!({ "root": other }));
+    copy_spec_to(other.join("spec.yaml"));
 
     let report = generate_from(config_path).unwrap();
 
-    assert_eq!(report.written, [app.join("gen/alpha.ts")]);
+    assert_eq!(report.written, [other.join("gen/alpha.ts")]);
 }
 
 #[test]
@@ -700,7 +725,7 @@ fn url_inputs_and_absolute_paths_are_not_resolved_against_the_config() {
     )
     .unwrap();
 
-    config.resolve_paths(std::path::Path::new("/configs"));
+    config.resolve_paths(std::path::Path::new("/settings"));
 
     assert_eq!(config.input, "https://example.com/openapi.json");
     assert_eq!(config.output.path, PathBuf::from("/abs/out"));
