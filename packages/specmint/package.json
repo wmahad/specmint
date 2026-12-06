@@ -51,7 +51,7 @@
     "crate-specmint-napi": "workspace:*",
     "json-schema-to-typescript": "16.0.0",
     "oxlint": "^1.96.0",
-    "tsdown": "0.23.7",
+    "tsdown": "0.23.8",
     "typescript": "7.0.2"
   },
   "napi": {
