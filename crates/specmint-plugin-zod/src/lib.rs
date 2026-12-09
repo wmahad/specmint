@@ -3,17 +3,16 @@ use std::path::PathBuf;
 
 use schemars::JsonSchema;
 use serde::Deserialize;
-use specmint::adapter::{
-    EnumValue, LengthBounds, NumberBounds, ParsedSpec, PrimitiveKind, SchemaNode,
-};
+use specmint::adapter::{EnumValue, LengthBounds, NumberBounds, PrimitiveKind, SchemaNode};
 
 use specmint::config::{
     AffixNamingPatch, AffixNamingRule, CaseStyle, Config, OutputConfig, PluginOutput,
 };
 use specmint::cycles::{CycleKind, Cycles};
 use specmint::error::Result;
-use specmint::naming::{Naming, apply_affix_rule};
+use specmint::naming::{Naming, apply_affix_rule, is_valid_ts_identifier};
 use specmint::plugin::{OutputFile, Plugin, PluginContext};
+use specmint_plugin_ts::{SchemaTypeNames, TsOptions, TsPlugin};
 
 pub struct ZodPlugin;
 
@@ -145,6 +144,14 @@ impl ZodOptions {
         apply_affix_rule(type_name, &default_naming().apply_patch(&self.naming))
     }
 
+    fn type_annotation(&self, output: &OutputConfig) -> &'static str {
+        if specmint::write::import_specifier(output, &self.import_path) == ZOD_PACKAGE_PATHS[1] {
+            "z.ZodMiniType"
+        } else {
+            "z.ZodType"
+        }
+    }
+
     fn import_line(&self, output: &OutputConfig) -> String {
         let path = specmint::write::import_specifier(output, &self.import_path);
         if ZOD_PACKAGE_PATHS.contains(&path.as_str()) {
@@ -176,7 +183,7 @@ impl Plugin for ZodPlugin {
 
     fn generate(&self, ctx: &PluginContext<'_>) -> Result<Vec<OutputFile>> {
         let options = ZodOptions::from_config(ctx.config)?;
-        let body = render_zod(ctx.spec, ctx.naming, &ctx.config.output, &options)?;
+        let body = render_zod(ctx, &options)?;
         Ok(vec![OutputFile {
             relative_path: PathBuf::from(options.output.path),
             contents: body,
@@ -184,17 +191,54 @@ impl Plugin for ZodPlugin {
     }
 }
 
-fn render_zod(
-    spec: &ParsedSpec,
-    naming: &Naming,
-    output: &OutputConfig,
-    zod: &ZodOptions,
-) -> Result<String> {
+fn render_zod(plugin: &PluginContext<'_>, zod: &ZodOptions) -> Result<String> {
+    let spec = plugin.spec;
+    let naming = plugin.naming;
+    let output = &plugin.config.output;
+    let ts = TsOptions::from_config(plugin.config)?;
+    let styles = ts.styles()?;
+    let type_names = SchemaTypeNames::new(naming, &styles, &spec.schemas);
+    let cycles = Cycles::new(&spec.schemas);
+    let annotated: Vec<&str> = spec
+        .schemas
+        .keys()
+        .map(String::as_str)
+        .filter(|name| cycles.is_circular_without_objects(name))
+        .collect();
+
     let mut out = String::new();
     let _ = writeln!(out, "{}", zod.import_line(output));
+    let types_on = plugin.config.plugins.is_on(TsPlugin.name());
+    if !annotated.is_empty() && types_on {
+        let names = annotated
+            .iter()
+            .map(|name| type_names.reference_type_name(name))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let _ = writeln!(
+            out,
+            "import type {{ {names} }} from '{}';",
+            ts.import_path(output)
+        );
+    } else if !annotated.is_empty() {
+        out.push('\n');
+        let writer = TypeWriter {
+            naming,
+            zod,
+            type_names: &type_names,
+            annotated: &annotated,
+        };
+        for name in &annotated {
+            let _ = writeln!(
+                out,
+                "type {} = {};",
+                type_names.reference_type_name(name),
+                writer.type_of(&spec.schemas[*name])
+            );
+        }
+    }
     out.push('\n');
 
-    let cycles = Cycles::new(&spec.schemas);
     for (name, schema) in &spec.schemas {
         let zod_name = zod.schema_name(&naming.schema_type_name(name));
         let ctx = ZodCtx {
@@ -206,7 +250,16 @@ fn render_zod(
             inlined: None,
         };
         let expr = schema_to_zod(schema, ctx)?;
-        let _ = writeln!(out, "export const {zod_name} = {expr};");
+        let annotation = if annotated.contains(&name.as_str()) {
+            format!(
+                ": {}<{}>",
+                zod.type_annotation(output),
+                type_names.reference_type_name(name)
+            )
+        } else {
+            String::new()
+        };
+        let _ = writeln!(out, "export const {zod_name}{annotation} = {expr};");
         if zod.inferred {
             let type_name = inferred_type_name(&naming.schema_type_name(name));
             let _ = writeln!(out, "export type {type_name} = z.infer<typeof {zod_name}>;");
@@ -215,6 +268,132 @@ fn render_zod(
     }
 
     Ok(out)
+}
+
+struct TypeWriter<'a> {
+    naming: &'a Naming,
+    zod: &'a ZodOptions,
+    type_names: &'a SchemaTypeNames<'a>,
+    annotated: &'a [&'a str],
+}
+
+impl TypeWriter<'_> {
+    fn type_of(&self, schema: &SchemaNode) -> String {
+        let (base, nullable) = match schema {
+            SchemaNode::Ref { name } if self.annotated.contains(&name.as_str()) => {
+                (self.type_names.reference_type_name(name), false)
+            }
+            SchemaNode::Ref { name } => (
+                format!(
+                    "z.infer<typeof {}>",
+                    self.zod.schema_name(&self.naming.schema_type_name(name))
+                ),
+                false,
+            ),
+            SchemaNode::Primitive {
+                primitive,
+                nullable,
+                ..
+            } => {
+                let base = match primitive {
+                    PrimitiveKind::String => "string",
+                    PrimitiveKind::Integer | PrimitiveKind::Number => "number",
+                    PrimitiveKind::Boolean => "boolean",
+                    PrimitiveKind::Null => "null",
+                };
+                (base.to_string(), *nullable)
+            }
+            SchemaNode::Enum {
+                values, nullable, ..
+            } => {
+                let literals = values
+                    .iter()
+                    .map(|value| match value {
+                        EnumValue::String(s) => string_literal(s),
+                        EnumValue::Number(n) => n.to_string(),
+                        EnumValue::Bool(b) => b.to_string(),
+                        EnumValue::Null => "null".into(),
+                    })
+                    .collect::<Vec<_>>();
+                (join_or(&literals, " | ", "never"), *nullable)
+            }
+            SchemaNode::Array {
+                items, nullable, ..
+            } => (format!("Array<{}>", self.type_of(items)), *nullable),
+            SchemaNode::Object {
+                properties,
+                required,
+                additional_properties,
+                nullable,
+                ..
+            } => {
+                let mut fields: Vec<String> = properties
+                    .iter()
+                    .map(|(prop, prop_schema)| {
+                        let key = if is_valid_ts_identifier(prop) {
+                            prop.clone()
+                        } else {
+                            string_literal(prop)
+                        };
+                        let optional = if required.iter().any(|r| r == prop) {
+                            ""
+                        } else {
+                            "?"
+                        };
+                        format!("{key}{optional}: {}", self.type_of(prop_schema))
+                    })
+                    .collect();
+                if let Some(ap) = additional_properties {
+                    fields.push(format!("[key: string]: {}", self.type_of(ap)));
+                }
+                (format!("{{ {} }}", fields.join("; ")), *nullable)
+            }
+            SchemaNode::AllOf { items, nullable } => {
+                let parts = items
+                    .iter()
+                    .map(|item| self.grouped(item))
+                    .collect::<Vec<_>>();
+                (join_or(&parts, " & ", "unknown"), *nullable)
+            }
+            SchemaNode::OneOf {
+                items, nullable, ..
+            }
+            | SchemaNode::AnyOf { items, nullable } => {
+                let parts = items
+                    .iter()
+                    .map(|item| self.grouped(item))
+                    .collect::<Vec<_>>();
+                (join_or(&parts, " | ", "never"), *nullable)
+            }
+            SchemaNode::Unknown { .. } => ("unknown".to_string(), false),
+        };
+        if nullable {
+            format!("{base} | null")
+        } else {
+            base
+        }
+    }
+
+    fn grouped(&self, schema: &SchemaNode) -> String {
+        let inner = self.type_of(schema);
+        if inner.contains(" | ") || inner.contains(" & ") {
+            format!("({inner})")
+        } else {
+            inner
+        }
+    }
+}
+
+fn string_literal(value: &str) -> String {
+    format!("'{}'", value.replace('\\', "\\\\").replace('\'', "\\'"))
+}
+
+fn join_or(parts: &[String], separator: &str, empty: &str) -> String {
+    if parts.is_empty() {
+        empty.to_string()
+    } else {
+        parts.join(separator)
+    }
 }
 
 #[derive(Clone, Copy)]

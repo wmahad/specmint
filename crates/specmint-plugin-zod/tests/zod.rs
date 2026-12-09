@@ -1,5 +1,6 @@
 use serde_json::json;
-use specmint::testing::{TINY, config, one_file, one_file_with_defaults, spec};
+use specmint::testing::{TINY, config, files, one_file, one_file_with_defaults, spec};
+use specmint_plugin_ts::TsPlugin;
 use specmint_plugin_zod::{ZodOptions, ZodPlugin};
 
 const EVERY_FORMAT: &str = r##"
@@ -227,6 +228,112 @@ components:
     assert!(
         zod.contains(
             "  get shape() { return z.union([circleSchema.strict(), groupSchema]).optional(); }"
+        ),
+        "{zod}"
+    );
+}
+
+const CYCLES_WITHOUT_OBJECTS: &str = r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:
+    Forest:
+      type: array
+      items: { $ref: "#/components/schemas/Forest" }
+    Json:
+      oneOf:
+        - { type: string }
+        - { $ref: "#/components/schemas/JsonList" }
+    JsonList:
+      type: array
+      items: { $ref: "#/components/schemas/Json" }
+    Tree:
+      type: object
+      properties:
+        woods: { $ref: "#/components/schemas/Woods" }
+    Woods:
+      type: array
+      items: { $ref: "#/components/schemas/Tree" }
+    Nest:
+      type: array
+      items:
+        type: object
+        properties:
+          nest: { $ref: "#/components/schemas/Nest" }
+    Bag:
+      type: array
+      items:
+        oneOf:
+          - { $ref: "#/components/schemas/Bag" }
+          - { $ref: "#/components/schemas/Leaf" }
+          - { type: string, enum: [a, b] }
+    Leaf:
+      type: object
+      properties:
+        id: { type: integer }
+"##;
+
+#[test]
+fn a_cycle_with_no_object_on_it_writes_its_own_types_when_the_ts_plugin_is_off() {
+    let zod = one_file_with_defaults(&ZodPlugin, CYCLES_WITHOUT_OBJECTS);
+
+    for line in [
+        "import * as z from 'zod';\n\ntype Forest = Array<Forest>;\ntype Json = string | JsonList;\ntype JsonList = Array<Json>;\ntype Bag = Array<Bag | z.infer<typeof leafSchema> | ('a' | 'b')>;\n\n",
+        "export const forestSchema: z.ZodType<Forest> = z.array(z.lazy(() => forestSchema));",
+        "export const jsonSchema: z.ZodType<Json> = z.union([z.string(), z.lazy(() => jsonListSchema)]);",
+        "export const jsonListSchema: z.ZodType<JsonList> = z.array(z.lazy(() => jsonSchema));",
+        "export const treeSchema = z.object({",
+        "export const woodsSchema = z.array(z.lazy(() => treeSchema));",
+        "export const nestSchema = z.array(z.object({",
+        "export const leafSchema = z.object({",
+    ] {
+        assert!(zod.contains(line), "missing {line}:\n{zod}");
+    }
+    assert!(!zod.contains("import type"), "{zod}");
+    assert!(!zod.contains("type Tree "), "{zod}");
+}
+
+#[test]
+fn a_cycle_with_no_object_on_it_imports_its_types_when_the_ts_plugin_is_on() {
+    let config = specmint::Config::from_json_str(
+        &json!({
+            "input": "spec.yaml",
+            "output": { "path": "gen", "extension": { ".ts": ".js" } },
+            "plugins": { "ts": { "output": { "path": "models.ts" } }, "zod": true }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let files = files(
+        &[&TsPlugin, &ZodPlugin],
+        &spec(CYCLES_WITHOUT_OBJECTS),
+        &config,
+    );
+    let zod = &files["zod.ts"];
+
+    assert!(
+        zod.contains("import type { Forest, Json, JsonList, Bag } from './models.js';\n"),
+        "{zod}"
+    );
+    assert!(
+        zod.contains("export const forestSchema: z.ZodType<Forest> = "),
+        "{zod}"
+    );
+    assert!(!zod.contains("type Forest ="), "{zod}");
+}
+
+#[test]
+fn a_cycle_with_no_object_on_it_is_annotated_as_a_zod_mini_type_for_zod_mini() {
+    let zod = one_file(
+        &ZodPlugin,
+        &spec(CYCLES_WITHOUT_OBJECTS),
+        &config(json!({ "plugins": { "zod": { "importPath": "zod/mini" } } })),
+    );
+    assert!(
+        zod.contains(
+            "export const forestSchema: z.ZodMiniType<Forest> = z.array(z.lazy(() => forestSchema));"
         ),
         "{zod}"
     );
