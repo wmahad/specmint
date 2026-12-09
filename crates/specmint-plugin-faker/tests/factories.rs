@@ -1,7 +1,72 @@
 use serde_json::json;
 use specmint::plugin::run_plugin;
 use specmint::testing::{PARITY, TINY, config, one_file, one_file_with_defaults, spec};
-use specmint_plugin_faker::FakerPlugin;
+use specmint_plugin_faker::{FakerOptions, FakerPlugin};
+
+#[test]
+fn factories_import_the_english_faker_instance_by_default() {
+    let factories = one_file(
+        &FakerPlugin,
+        &spec(TINY),
+        &config(json!({ "plugins": { "faker": true } })),
+    );
+    assert!(
+        factories.starts_with("import { fakerEN as faker } from '@faker-js/faker';\n"),
+        "{factories}"
+    );
+}
+
+#[test]
+fn a_locale_makes_the_factories_import_that_locales_faker_instance() {
+    for (locale, instance) in [
+        ("de", "fakerDE"),
+        ("fr", "fakerFR"),
+        ("nl", "fakerNL"),
+        ("de_AT", "fakerDE_AT"),
+        ("sr_RS_latin", "fakerSR_RS_latin"),
+    ] {
+        let factories = one_file(
+            &FakerPlugin,
+            &spec(TINY),
+            &config(json!({ "plugins": { "faker": { "locale": locale } } })),
+        );
+        assert!(
+            factories.starts_with(&format!(
+                "import {{ {instance} as faker }} from '@faker-js/faker';\n"
+            )),
+            "{locale}:\n{factories}"
+        );
+    }
+}
+
+#[test]
+fn an_unknown_locale_is_a_config_error_that_lists_the_valid_locales() {
+    let err = FakerOptions::from_config(&config(
+        json!({ "plugins": { "faker": { "locale": "xx" } } }),
+    ))
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err.contains("plugins.faker.locale: unknown variant `xx`, expected one of"),
+        "{err}"
+    );
+    for valid in ["`de`", "`fr`", "`nl`", "`en`", "`de_AT`", "`zu_ZA`"] {
+        assert!(err.contains(valid), "{valid} missing from: {err}");
+    }
+    assert!(!err.contains("`base`"), "{err}");
+}
+
+#[test]
+fn a_locale_keeps_the_seed_so_output_stays_reproducible() {
+    let cfg = config(json!({ "plugins": { "faker": { "seed": 7, "locale": "de" } } }));
+    let first = one_file(&FakerPlugin, &spec(TINY), &cfg);
+    let second = one_file(&FakerPlugin, &spec(TINY), &cfg);
+    assert_eq!(first, second);
+    let import = first.find("import { fakerDE as faker }").unwrap();
+    let seed = first.find("\nfaker.seed(7);\n").unwrap();
+    let factory = first.find("export function create").unwrap();
+    assert!(import < seed && seed < factory, "{first}");
+}
 
 fn factory_body<'a>(factories: &'a str, name: &str) -> &'a str {
     let start = factories
