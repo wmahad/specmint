@@ -3,9 +3,11 @@ use std::collections::HashSet;
 use specmint::adapter::{PrimitiveKind, SchemaMap, SchemaNode};
 use specmint::cycles::resolve_ref_name;
 
-use crate::faker_expr::{quoted_key, snake_name};
+use crate::faker_expr::quoted_key;
+use crate::names::{PaginationField, pagination_field};
 
 const MAX_DEPTH: usize = 3;
+const MIN_DISTINCT_FIELDS: usize = 2;
 
 #[derive(Debug, Default)]
 pub struct Pagination {
@@ -15,6 +17,7 @@ pub struct Pagination {
     pages: Vec<Vec<String>>,
     page_size: Vec<Vec<String>>,
     offset: Vec<Vec<String>>,
+    found: HashSet<PaginationField>,
 }
 
 impl Pagination {
@@ -37,17 +40,7 @@ impl Pagination {
                 pagination.collect(vec![name.to_string()], prop, schemas, &mut seen.clone());
             }
         }
-        let fields = [
-            &pagination.count,
-            &pagination.page,
-            &pagination.pages,
-            &pagination.page_size,
-            &pagination.offset,
-        ];
-        fields
-            .iter()
-            .any(|paths| !paths.is_empty())
-            .then_some(pagination)
+        (pagination.found.len() >= MIN_DISTINCT_FIELDS).then_some(pagination)
     }
 
     fn collect<'a>(
@@ -58,27 +51,32 @@ impl Pagination {
         seen: &mut HashSet<&'a str>,
     ) {
         match resolve(schema, schemas) {
-            SchemaNode::Primitive {
-                primitive: PrimitiveKind::Integer | PrimitiveKind::Number,
-                ..
-            } => {
-                let field = match path.last().map(|name| snake_name(name)).as_deref() {
-                    Some("count" | "total" | "total_count" | "total_items" | "total_results") => {
-                        &mut self.count
+            SchemaNode::Primitive { primitive, .. } => {
+                let Some(field) = path.last().and_then(|name| pagination_field(name)) else {
+                    return;
+                };
+                let numeric = matches!(primitive, PrimitiveKind::Integer | PrimitiveKind::Number);
+                let target = match field {
+                    PaginationField::Count if numeric => &mut self.count,
+                    PaginationField::Page if numeric => &mut self.page,
+                    PaginationField::Pages if numeric => &mut self.pages,
+                    PaginationField::PageSize if numeric => &mut self.page_size,
+                    PaginationField::Offset if numeric => &mut self.offset,
+                    PaginationField::Next | PaginationField::Previous => {
+                        self.found.insert(field);
+                        return;
                     }
-                    Some("page" | "page_number" | "current_page") => &mut self.page,
-                    Some("pages" | "total_pages" | "page_count") => &mut self.pages,
-                    Some("page_size" | "per_page" | "limit") => &mut self.page_size,
-                    Some("offset") => &mut self.offset,
                     _ => return,
                 };
-                field.push(path);
+                self.found.insert(field);
+                target.push(path);
             }
             object if path.len() < MAX_DEPTH => {
-                for (name, prop) in object_properties(object, schemas, seen) {
+                let mut ancestors = seen.clone();
+                for (name, prop) in object_properties(object, schemas, &mut ancestors) {
                     let mut child = path.clone();
                     child.push(name.to_string());
-                    self.collect(child, prop, schemas, seen);
+                    self.collect(child, prop, schemas, &mut ancestors.clone());
                 }
             }
             _ => {}

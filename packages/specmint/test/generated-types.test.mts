@@ -80,8 +80,45 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/PersonPage"
+  /constrained:
+    get:
+      operationId: getConstrained
+      responses:
+        "200":
+          description: constrained
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Constrained"
 components:
   schemas:
+    Constrained:
+      type: object
+      properties:
+        code: { type: string, pattern: '^[A-Z]{3}-\\d{4}$' }
+        path: { type: string, pattern: "^[a-z0-9]+/[a-z]{2}$" }
+        step: { type: integer, multipleOf: 5, minimum: 10, maximum: 100 }
+        gridInt: { type: integer, multipleOf: 3, minimum: 1, exclusiveMinimum: true, maximum: 30, exclusiveMaximum: true }
+        price: { type: number, multipleOf: 0.01, minimum: 1, maximum: 50 }
+        quarter: { type: number, multipleOf: 0.25, minimum: 0, exclusiveMinimum: true, maximum: 2 }
+        open: { type: number, minimum: 0, exclusiveMinimum: true }
+        narrow: { type: number, minimum: 0, exclusiveMinimum: true, maximum: 0.01, exclusiveMaximum: true }
+        box: { type: integer, minimum: 0, exclusiveMinimum: true, maximum: 3, exclusiveMaximum: true }
+        firstName: { type: string, minLength: 12, maxLength: 20 }
+        lastName: { type: string, maxLength: 3 }
+        nick: { type: string, minLength: 5, maxLength: 5 }
+        token: { type: string, format: jwt }
+        ulid: { type: string, format: ulid }
+        iban: { type: string, format: iban }
+        span: { type: string, format: duration }
+        b64: { type: string, format: base64 }
+        b64url: { type: string, format: base64url }
+        small: { type: string, format: int32 }
+        big: { type: string, format: int64 }
+        amount: { type: string, format: decimal }
+        wallet_address: { type: string }
+        mac_address: { type: string }
+        ip_address: { type: string }
     Person:
       type: object
       properties:
@@ -173,4 +210,41 @@ test("a paginated list factory counts its own items and keeps the counts a calle
   const person = factories.createPerson();
   assert.ok(person.rating >= 1 && person.rating <= 5);
   assert.match(person.email_address, /@/);
+});
+
+test("generated values satisfy the pattern, multipleOf, bounds, lengths and formats the schema sets", async () => {
+  const project = path.join(dir, "asConst");
+  const factories = await import(path.join(project, "gen", "factories.ts"));
+  const multipleOf = (value: number, step: number) => {
+    const ratio = value / step;
+    return Math.abs(ratio - Math.round(ratio)) < 1e-9;
+  };
+  for (let run = 0; run < 200; run++) {
+    const v = factories.createConstrained();
+    assert.match(v.code, /^[A-Z]{3}-\d{4}$/);
+    assert.match(v.path, /^[a-z0-9]+\/[a-z]{2}$/);
+    assert.ok(Number.isInteger(v.step) && multipleOf(v.step, 5) && v.step >= 10 && v.step <= 100, `step ${v.step}`);
+    assert.ok(Number.isInteger(v.gridInt) && v.gridInt % 3 === 0 && v.gridInt > 1 && v.gridInt < 30, `gridInt ${v.gridInt}`);
+    assert.ok(multipleOf(v.price, 0.01) && v.price >= 1 && v.price <= 50, `price ${v.price}`);
+    assert.ok(multipleOf(v.quarter, 0.25) && v.quarter > 0 && v.quarter <= 2, `quarter ${v.quarter}`);
+    assert.ok(v.open > 0, `open ${v.open}`);
+    assert.ok(v.narrow > 0 && v.narrow < 0.01, `narrow ${v.narrow}`);
+    assert.ok(Number.isInteger(v.box) && v.box > 0 && v.box < 3, `box ${v.box}`);
+    assert.ok(v.firstName.length >= 12 && v.firstName.length <= 20, `firstName ${v.firstName}`);
+    assert.ok(v.lastName.length <= 3, `lastName ${v.lastName}`);
+    assert.equal(v.nick.length, 5);
+    assert.match(v.token, /^[\w-]+\.[\w-]+\.[\w-]+$/);
+    assert.match(v.ulid, /^[0-9A-HJKMNP-TV-Z]{26}$/i);
+    assert.match(v.iban, /^[A-Z]{2}\d{2}[A-Z0-9]+$/);
+    assert.match(v.span, /^P(?!$)(\d+Y)?(\d+M)?(\d+W)?(\d+D)?(T(\d+H)?(\d+M)?(\d+S)?)?$/);
+    assert.match(v.b64, /^[A-Za-z0-9+/]+={0,2}$/);
+    assert.match(v.b64url, /^[A-Za-z0-9_-]+$/);
+    assert.match(v.small, /^-?\d+$/);
+    assert.ok(Math.abs(Number(v.small)) <= 2147483647);
+    assert.match(v.big, /^-?\d+$/);
+    assert.match(v.amount, /^\d+(\.\d+)?$/);
+    assert.doesNotMatch(v.mac_address, /^\d+ /);
+    assert.match(v.mac_address, /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/i);
+    assert.match(v.ip_address, /^\d+\.\d+\.\d+\.\d+$/);
+  }
 });

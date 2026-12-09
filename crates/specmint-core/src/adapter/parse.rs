@@ -625,7 +625,8 @@ fn convert_schema(schema: &Schema, hint_name: &str) -> Result<SchemaNode> {
                 number_type.maximum,
                 number_type.exclusive_minimum,
                 number_type.exclusive_maximum,
-            );
+            )
+            .with_multiple_of(number_type.multiple_of);
             Ok(primitive(
                 PrimitiveKind::Number,
                 format_number(&number_type.format),
@@ -654,7 +655,8 @@ fn convert_schema(schema: &Schema, hint_name: &str) -> Result<SchemaNode> {
                 integer_type.maximum.map(|bound| bound as f64),
                 integer_type.exclusive_minimum,
                 integer_type.exclusive_maximum,
-            );
+            )
+            .with_multiple_of(integer_type.multiple_of.map(|step| step as f64));
             Ok(primitive(
                 PrimitiveKind::Integer,
                 format_integer(&integer_type.format),

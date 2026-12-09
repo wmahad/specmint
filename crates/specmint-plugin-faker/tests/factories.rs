@@ -556,6 +556,9 @@ components:
       properties:
         email: { type: string, format: uuid }
         city: { type: string, maxLength: 4 }
+        firstName: { type: string, minLength: 3, maxLength: 50 }
+        lastName: { type: string, pattern: "^[A-Z]{2}$" }
+        wallet_address: { type: string }
         latitude: { type: number, minimum: 10, maximum: 20 }
         rating: { type: integer, minimum: 1, maximum: 5 }
         floor: { type: integer, exclusiveMinimum: true, minimum: 0, exclusiveMaximum: true, maximum: 10 }
@@ -566,13 +569,19 @@ components:
     let place = factory_body(&factories, "createPlace");
     for (property, expr) in [
         ("email", "faker.string.uuid(),"),
-        (
-            "city",
-            "faker.string.alphanumeric({ length: { min: 1, max: 4 } }),",
-        ),
+        ("city", "faker.location.city().slice(0, 4),"),
         (
             "latitude",
             "faker.number.float({ min: 10, max: 20, fractionDigits: 2 }),",
+        ),
+        (
+            "firstName",
+            "faker.person.firstName().slice(0, 50).padEnd(3, 'x'),",
+        ),
+        ("lastName", "faker.helpers.fromRegExp(/^[A-Z]{2}$/),"),
+        (
+            "wallet_address",
+            "faker.string.alphanumeric({ length: { min: 8, max: 16 } }),",
         ),
         ("rating", "faker.number.int({ min: 1, max: 5 }),"),
         ("floor", "faker.number.int({ min: 1, max: 9 }),"),

@@ -1,5 +1,5 @@
 use crate::FactoryNames;
-use heck::ToSnakeCase;
+use crate::names;
 use specmint::adapter::{
     Constraints, EnumValue, NumberBounds, PrimitiveKind, SchemaMap, SchemaNode,
 };
@@ -248,16 +248,16 @@ fn object_property_entry(
 
 fn faker_property_key(name: &str) -> String {
     let mut chars = name.chars();
-    let ok = match chars.next() {
+    let bare = match chars.next() {
         Some(c) if c == '_' || c == '$' || c.is_ascii_alphabetic() => {
             chars.all(|c| c == '_' || c == '$' || c.is_ascii_alphanumeric())
         }
         _ => false,
     };
-    if ok {
+    if bare {
         name.to_string()
     } else {
-        format!("'{name}'")
+        quoted_key(name)
     }
 }
 
@@ -413,9 +413,7 @@ fn primitive_faker(
     constraints: &Constraints,
 ) -> String {
     match primitive {
-        PrimitiveKind::String => {
-            string_faker_from_format(format, constraints.length.min, constraints.length.max)
-        }
+        PrimitiveKind::String => string_faker_from_format(format, constraints),
         PrimitiveKind::Integer | PrimitiveKind::Number => {
             number_faker(primitive, format, &constraints.number)
         }
@@ -425,6 +423,92 @@ fn primitive_faker(
 }
 
 const NUMBER_SPAN: f64 = 10_000.0;
+const GRID_TOLERANCE: f64 = 1e-9;
+const MAX_FRACTION_DIGITS: i32 = 12;
+
+#[derive(Debug, Clone, Copy)]
+struct Edge {
+    value: f64,
+    exclusive: bool,
+}
+
+fn lower_edge(inclusive: Option<f64>, exclusive: Option<f64>) -> Option<Edge> {
+    match (inclusive, exclusive) {
+        (Some(min), Some(over)) if over >= min => Some(Edge {
+            value: over,
+            exclusive: true,
+        }),
+        (Some(min), _) => Some(Edge {
+            value: min,
+            exclusive: false,
+        }),
+        (None, Some(over)) => Some(Edge {
+            value: over,
+            exclusive: true,
+        }),
+        (None, None) => None,
+    }
+}
+
+fn upper_edge(inclusive: Option<f64>, exclusive: Option<f64>) -> Option<Edge> {
+    match (inclusive, exclusive) {
+        (Some(max), Some(under)) if under <= max => Some(Edge {
+            value: under,
+            exclusive: true,
+        }),
+        (Some(max), _) => Some(Edge {
+            value: max,
+            exclusive: false,
+        }),
+        (None, Some(under)) => Some(Edge {
+            value: under,
+            exclusive: true,
+        }),
+        (None, None) => None,
+    }
+}
+
+fn first_multiple(edge: Edge, step: f64) -> f64 {
+    let quotient = edge.value / step;
+    if edge.exclusive {
+        (quotient + GRID_TOLERANCE).floor() + 1.0
+    } else {
+        (quotient - GRID_TOLERANCE).ceil()
+    }
+}
+
+fn last_multiple(edge: Edge, step: f64) -> f64 {
+    let quotient = edge.value / step;
+    if edge.exclusive {
+        (quotient - GRID_TOLERANCE).ceil() - 1.0
+    } else {
+        (quotient + GRID_TOLERANCE).floor()
+    }
+}
+
+fn whole_step(multiple_of: f64) -> Option<f64> {
+    if multiple_of.fract() == 0.0 {
+        return Some(multiple_of);
+    }
+    (1..=1000).map(f64::from).find(|candidate| {
+        let ratio = candidate / multiple_of;
+        (ratio - ratio.round()).abs() < GRID_TOLERANCE
+    })
+}
+
+fn number_text(value: f64) -> String {
+    if value == 0.0 {
+        "0".into()
+    } else {
+        value.to_string()
+    }
+}
+
+fn decimal_places(step: f64) -> usize {
+    let text = step.to_string();
+    text.split_once('.')
+        .map_or(0, |(_, fraction)| fraction.len())
+}
 
 fn number_faker(primitive: PrimitiveKind, format: Option<&str>, bounds: &NumberBounds) -> String {
     let whole = primitive == PrimitiveKind::Integer;
@@ -432,54 +516,240 @@ fn number_faker(primitive: PrimitiveKind, format: Option<&str>, bounds: &NumberB
         (true, Some("int64")) => (1_000_000.0, "1_000_000"),
         _ => (NUMBER_SPAN, "10_000"),
     };
-    let fraction_digits = match format {
+    let fraction_digits: i32 = match format {
         Some("double") | Some("decimal") => 4,
         _ => 2,
     };
-    let lower = match (bounds.minimum, bounds.exclusive_minimum) {
-        (Some(min), _) if whole => Some(min.ceil()),
-        (Some(min), _) => Some(min),
-        (None, Some(min)) if whole => Some(min.floor() + 1.0),
-        (None, Some(min)) => Some(min),
-        (None, None) => None,
+    let user_step = bounds
+        .multiple_of
+        .filter(|step| step.is_finite() && *step > 0.0)
+        .and_then(|step| if whole { whole_step(step) } else { Some(step) });
+    let lower = lower_edge(bounds.minimum, bounds.exclusive_minimum);
+    let upper = upper_edge(bounds.maximum, bounds.exclusive_maximum);
+
+    if lower.is_none() && upper.is_none() && user_step.is_none() {
+        return if whole {
+            format!("faker.number.int({{ min: 0, max: {default_max_text} }})")
+        } else {
+            format!(
+                "faker.number.float({{ min: 0, max: {default_max_text}, fractionDigits: {fraction_digits} }})"
+            )
+        };
+    }
+
+    let span = NUMBER_SPAN.max(user_step.unwrap_or(1.0) * 100.0);
+    let inclusive = |value: f64| Edge {
+        value,
+        exclusive: false,
     };
-    let upper = match (bounds.maximum, bounds.exclusive_maximum) {
-        (Some(max), _) if whole => Some(max.floor()),
-        (Some(max), _) => Some(max),
-        (None, Some(max)) if whole => Some(max.ceil() - 1.0),
-        (None, Some(max)) => Some(max),
-        (None, None) => None,
+    let (lower, upper) = match (lower, upper) {
+        (None, None) => (inclusive(0.0), inclusive(default_max)),
+        (Some(lo), None) if lo.value > default_max => (lo, inclusive(lo.value + span)),
+        (Some(lo), None) => (lo, inclusive(default_max)),
+        (None, Some(hi)) if hi.value <= 0.0 => (inclusive(hi.value - span), hi),
+        (None, Some(hi)) => (inclusive(0.0), hi),
+        (Some(lo), Some(hi)) => (lo, hi),
     };
-    let (min, max) = match (lower, upper) {
-        (None, None) => {
-            return if whole {
-                format!("faker.number.int({{ min: 0, max: {default_max_text} }})")
+
+    let grid = |step: f64| {
+        let first = first_multiple(lower, step);
+        (first, last_multiple(upper, step).max(first))
+    };
+
+    match user_step {
+        Some(step) if whole || step.fract() == 0.0 => {
+            let (first, last) = grid(step);
+            let multiple = if step > 1.0 {
+                format!(", multipleOf: {}", number_text(step))
             } else {
-                format!(
-                    "faker.number.float({{ min: 0, max: {default_max_text}, fractionDigits: {fraction_digits} }})"
-                )
+                String::new()
             };
+            format!(
+                "faker.number.int({{ min: {}, max: {}{multiple} }})",
+                number_text(first * step),
+                number_text(last * step)
+            )
         }
-        (Some(min), None) if min > default_max => (min, min + NUMBER_SPAN),
-        (Some(min), None) => (min, default_max),
-        (None, Some(max)) if max < 0.0 => (max - NUMBER_SPAN, max),
-        (None, Some(max)) => (0.0, max),
-        (Some(min), Some(max)) => (min, max),
-    };
-    if whole {
-        format!("faker.number.int({{ min: {min}, max: {max} }})")
-    } else {
-        format!(
-            "faker.number.float({{ min: {min}, max: {max}, fractionDigits: {fraction_digits} }})"
-        )
+        Some(step) => {
+            let (first, last) = grid(step);
+            format!(
+                "Number((faker.number.int({{ min: {}, max: {} }}) * {}).toFixed({}))",
+                number_text(first),
+                number_text(last),
+                number_text(step),
+                decimal_places(step)
+            )
+        }
+        None if whole => {
+            let (first, last) = grid(1.0);
+            format!(
+                "faker.number.int({{ min: {}, max: {} }})",
+                number_text(first),
+                number_text(last)
+            )
+        }
+        None => {
+            let mut digits = fraction_digits;
+            loop {
+                let scale = 10f64.powi(digits);
+                let first = first_multiple(lower, 1.0 / scale);
+                let last = last_multiple(upper, 1.0 / scale);
+                if first <= last || digits >= MAX_FRACTION_DIGITS {
+                    return format!(
+                        "faker.number.float({{ min: {}, max: {}, fractionDigits: {digits} }})",
+                        number_text(first / scale),
+                        number_text(last.max(first) / scale)
+                    );
+                }
+                digits += 1;
+            }
+        }
     }
 }
 
-fn string_faker_from_format(
-    format: Option<&str>,
-    min_length: Option<u32>,
-    max_length: Option<u32>,
-) -> String {
+const CLASS_PUNCTUATION: &str = "-!@#$&()`.+,\"/";
+
+fn to_faker_pattern(pattern: &str) -> String {
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut result = String::new();
+    let mut in_class = false;
+    let mut class_start = 0usize;
+    let mut index = 0;
+    while index < chars.len() {
+        let ch = chars[index];
+        let next = chars.get(index + 1).copied();
+        if ch == '\\'
+            && let Some(next) = next
+        {
+            index += 2;
+            if in_class && next == '-' {
+                if !result[class_start..].starts_with('-') {
+                    result.insert(class_start, '-');
+                }
+                continue;
+            }
+            let members = match next {
+                'd' => Some("0-9"),
+                'w' => Some("A-Za-z0-9_"),
+                _ => None,
+            };
+            if let Some(members) = members {
+                if in_class {
+                    result.push_str(members);
+                } else {
+                    result.push('[');
+                    result.push_str(members);
+                    result.push(']');
+                }
+            } else if CLASS_PUNCTUATION.contains(next) {
+                if in_class {
+                    result.push(next);
+                } else {
+                    result.push('[');
+                    result.push(next);
+                    result.push(']');
+                }
+            } else {
+                result.push('\\');
+                result.push(next);
+            }
+            continue;
+        }
+        if ch == '[' && !in_class {
+            in_class = true;
+            result.push('[');
+            if next == Some('^') {
+                result.push('^');
+                index += 1;
+            }
+            class_start = result.len();
+            index += 1;
+            continue;
+        }
+        if ch == ']' {
+            in_class = false;
+        }
+        if ch == '/' && !in_class {
+            result.push_str("[/]");
+        } else {
+            result.push(ch);
+        }
+        index += 1;
+    }
+    open_ended_repeats(&result)
+}
+
+fn open_ended_repeats(pattern: &str) -> String {
+    let mut out = String::with_capacity(pattern.len());
+    let mut rest = pattern;
+    while let Some(start) = rest.find('{') {
+        out.push_str(&rest[..start]);
+        let tail = &rest[start + 1..];
+        let open = tail
+            .find(",}")
+            .filter(|end| *end > 0 && tail[..*end].chars().all(|digit| digit.is_ascii_digit()));
+        match open {
+            Some(end) => {
+                let min: u64 = tail[..end].parse().unwrap_or(0);
+                out.push_str(&format!("{{{min},{}}}", min + 10));
+                rest = &tail[end + 2..];
+            }
+            None => {
+                out.push('{');
+                rest = tail;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn regex_literal(pattern: &str) -> String {
+    let mut out = String::with_capacity(pattern.len() + 2);
+    out.push('/');
+    let mut in_class = false;
+    let mut chars = pattern.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                out.push('\\');
+                if let Some(next) = chars.next() {
+                    match next {
+                        '\n' => out.push('n'),
+                        '\r' => out.push('r'),
+                        '\u{2028}' => out.push_str("u2028"),
+                        '\u{2029}' => out.push_str("u2029"),
+                        other => out.push(other),
+                    }
+                }
+            }
+            '[' if !in_class => {
+                in_class = true;
+                out.push(c);
+            }
+            ']' => {
+                in_class = false;
+                out.push(c);
+            }
+            '/' if !in_class => out.push_str("\\/"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\u{2028}' => out.push_str("\\u2028"),
+            '\u{2029}' => out.push_str("\\u2029"),
+            other => out.push(other),
+        }
+    }
+    out.push('/');
+    out
+}
+
+fn string_faker_from_format(format: Option<&str>, constraints: &Constraints) -> String {
+    if let Some(pattern) = &constraints.pattern {
+        return format!(
+            "faker.helpers.fromRegExp({})",
+            regex_literal(&to_faker_pattern(pattern))
+        );
+    }
     match format {
         Some("uuid") | Some("uuidv4") => "faker.string.uuid()".into(),
         Some("date-time") | Some("date-time-utc") => "faker.date.anytime().toISOString()".into(),
@@ -491,11 +761,20 @@ fn string_faker_from_format(
         Some("ipv4") => "faker.internet.ipv4()".into(),
         Some("ipv6") => "faker.internet.ipv6()".into(),
         Some("password") => "faker.internet.password()".into(),
-        Some("decimal") | Some("float") | Some("double") => {
-            "faker.number.float({ min: 0, max: 10_000, fractionDigits: 2 }).toString()".into()
-        }
+        Some("jwt") => "faker.internet.jwt()".into(),
+        Some("ulid") => "faker.string.ulid()".into(),
+        Some("iban") => "faker.finance.iban()".into(),
+        Some("duration") => "'P1D'".into(),
+        Some("base64") => "btoa(faker.string.alpha())".into(),
+        Some("base64url") => "faker.string.alphanumeric(8)".into(),
+        Some("int32") => "faker.number.int({ max: 2_147_483_647 }).toString()".into(),
+        Some("int64") | Some("uint64") => "faker.number.bigInt().toString()".into(),
+        Some("decimal") | Some("float") | Some("double") => format!(
+            "{}.toString()",
+            number_faker(PrimitiveKind::Number, None, &constraints.number)
+        ),
         Some("byte") | Some("binary") => "faker.string.alphanumeric(24)".into(),
-        _ => alphanumeric_with_bounds(min_length, max_length),
+        _ => alphanumeric_with_bounds(constraints.length.min, constraints.length.max),
     }
 }
 
@@ -540,190 +819,144 @@ fn faker_expr_for_property(
     else {
         return faker_expr(schema, naming, schemas, ctx);
     };
-    let unconstrained = format.is_none()
-        && constraints.pattern.is_none()
-        && constraints.length == Default::default()
-        && constraints.number == Default::default();
+    let schema_decides = format.is_some() || constraints.pattern.is_some();
     let inferred = match primitive {
-        _ if !unconstrained => None,
-        PrimitiveKind::String => infer_string_faker_from_prop(prop),
-        PrimitiveKind::Number | PrimitiveKind::Integer => infer_number_faker_from_prop(prop),
+        _ if schema_decides => None,
+        PrimitiveKind::String => names::string_expr(prop).map(|expr| fit_length(expr, constraints)),
+        PrimitiveKind::Number | PrimitiveKind::Integer
+            if constraints.number == Default::default() =>
+        {
+            names::number_expr(prop).map(str::to_string)
+        }
         _ => None,
     };
-    inferred
-        .map(str::to_string)
-        .unwrap_or_else(|| primitive_faker(*primitive, format.as_deref(), constraints))
+    inferred.unwrap_or_else(|| primitive_faker(*primitive, format.as_deref(), constraints))
 }
 
-pub fn snake_name(prop: &str) -> String {
-    prop.to_snake_case()
-}
-
-fn infer_string_faker_from_prop(prop: &str) -> Option<&'static str> {
-    let p = snake_name(prop);
-    let p = p.as_str();
-    let is = |names: &[&str]| names.contains(&p);
-    let ends = |suffixes: &[&str]| {
-        suffixes
-            .iter()
-            .any(|s| p.strip_suffix(s).is_some_and(|rest| rest.ends_with('_')))
-    };
-
-    let expr = if is(&["email", "email_address"]) || ends(&["email", "email_address"]) {
-        "faker.internet.email()"
-    } else if is(&["uuid"]) || ends(&["uuid"]) {
-        "faker.string.uuid()"
-    } else if is(&["url", "uri", "href", "website", "homepage"]) || ends(&["url", "uri", "href"]) {
-        "faker.internet.url()"
-    } else if is(&[
-        "phone",
-        "telephone",
-        "mobile",
-        "fax",
-        "phone_number",
-        "mobile_number",
-    ]) || ends(&["phone", "telephone", "phone_number"])
-    {
-        "faker.phone.number()"
-    } else if is(&["first_name", "given_name"]) || ends(&["first_name"]) {
-        "faker.person.firstName()"
-    } else if is(&["last_name", "family_name", "surname"]) || ends(&["last_name"]) {
-        "faker.person.lastName()"
-    } else if is(&["full_name"]) || ends(&["full_name"]) {
-        "faker.person.fullName()"
-    } else if is(&["username", "user_name"]) {
-        "faker.internet.username()"
-    } else if is(&["job_title"]) || ends(&["job_title"]) {
-        "faker.person.jobTitle()"
-    } else if is(&[
-        "company",
-        "company_name",
-        "organization_name",
-        "organisation_name",
-    ]) {
-        "faker.company.name()"
-    } else if is(&["postal_code", "zip", "zip_code", "postcode"]) || ends(&["postal_code"]) {
-        "faker.location.zipCode()"
-    } else if is(&["city"]) || ends(&["city"]) {
-        "faker.location.city()"
-    } else if is(&["country", "country_code"]) || ends(&["country", "country_code"]) {
-        "faker.location.countryCode()"
-    } else if is(&["latitude", "lat"]) {
-        "faker.location.latitude().toString()"
-    } else if is(&["longitude", "lng", "lon"]) {
-        "faker.location.longitude().toString()"
-    } else if is(&["ip", "ipv4", "ip_address"]) {
-        "faker.internet.ipv4()"
-    } else if is(&["ipv6"]) {
-        "faker.internet.ipv6()"
-    } else if is(&["hostname", "host", "domain"]) {
-        "faker.internet.domainName()"
-    } else if is(&["address", "street", "street_address"]) || ends(&["address"]) {
-        "faker.location.streetAddress()"
-    } else if is(&[
-        "description",
-        "notes",
-        "message",
-        "comment",
-        "summary",
-        "detail",
-    ]) || ends(&["description", "notes", "message"])
-    {
-        "faker.lorem.sentence()"
-    } else if is(&["slug"]) || ends(&["slug"]) {
-        "faker.lorem.slug()"
-    } else if is(&["password"]) || ends(&["password"]) {
-        "faker.internet.password()"
-    } else if is(&["color", "colour"]) || ends(&["color", "colour"]) {
-        "faker.color.rgb()"
-    } else {
-        return None;
-    };
-    Some(expr)
-}
-
-fn infer_number_faker_from_prop(prop: &str) -> Option<&'static str> {
-    match snake_name(prop).as_str() {
-        "latitude" | "lat" => Some("faker.location.latitude()"),
-        "longitude" | "lng" | "lon" => Some("faker.location.longitude()"),
-        _ => None,
+fn fit_length(expr: &str, constraints: &Constraints) -> String {
+    let mut fitted = expr.to_string();
+    if let Some(max) = constraints.length.max {
+        fitted.push_str(&format!(".slice(0, {max})"));
     }
+    if let Some(min) = constraints.length.min.filter(|min| *min > 0) {
+        fitted.push_str(&format!(".padEnd({min}, 'x')"));
+    }
+    fitted
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{infer_string_faker_from_prop, string_faker_from_format};
+    use super::{number_faker, regex_literal, string_faker_from_format, to_faker_pattern};
+    use crate::names::{number_expr, string_expr};
+    use specmint::adapter::{Constraints, LengthBounds, NumberBounds, PrimitiveKind};
+
+    fn format_only(format: &str) -> String {
+        string_faker_from_format(Some(format), &Constraints::default())
+    }
 
     #[test]
     fn formats_use_dedicated_faker_apis() {
+        assert_eq!(format_only("uuid"), "faker.string.uuid()");
+        assert_eq!(format_only("email"), "faker.internet.email()");
+        assert_eq!(format_only("jwt"), "faker.internet.jwt()");
+        assert_eq!(format_only("ulid"), "faker.string.ulid()");
+        assert_eq!(format_only("iban"), "faker.finance.iban()");
+        assert_eq!(format_only("duration"), "'P1D'");
         assert_eq!(
-            string_faker_from_format(Some("uuid"), None, None),
-            "faker.string.uuid()"
+            format_only("int32"),
+            "faker.number.int({ max: 2_147_483_647 }).toString()"
         );
+        assert_eq!(format_only("int64"), "faker.number.bigInt().toString()");
         assert_eq!(
-            string_faker_from_format(Some("email"), None, None),
-            "faker.internet.email()"
-        );
-        assert_eq!(
-            string_faker_from_format(Some("date"), None, None),
-            "faker.date.anytime().toISOString().slice(0, 10)"
-        );
-        assert_eq!(
-            string_faker_from_format(Some("date-time"), None, None),
+            format_only("date-time"),
             "faker.date.anytime().toISOString()"
         );
-        assert!(string_faker_from_format(None, None, None).contains("alphanumeric"));
+        let plain = string_faker_from_format(None, &Constraints::default());
+        assert!(plain.contains("alphanumeric"));
+        let bounded = Constraints {
+            length: LengthBounds {
+                min: Some(1),
+                max: Some(5),
+            },
+            ..Constraints::default()
+        };
         assert_eq!(
-            string_faker_from_format(None, Some(1), Some(5)),
+            string_faker_from_format(None, &bounded),
             "faker.string.alphanumeric({ length: { min: 1, max: 5 } })"
         );
     }
 
     #[test]
+    fn patterns_become_escaped_regex_literals() {
+        let constraints = Constraints {
+            pattern: Some(r"^\d{3}/[a-z]+$".into()),
+            ..Constraints::default()
+        };
+        assert_eq!(
+            string_faker_from_format(None, &constraints),
+            r"faker.helpers.fromRegExp(/^[0-9]{3}[/][a-z]+$/)"
+        );
+        assert_eq!(to_faker_pattern(r"\w{2,}"), "[A-Za-z0-9_]{2,12}");
+        assert_eq!(regex_literal("a/b\nc"), "/a\\/b\\nc/");
+    }
+
+    #[test]
+    fn multiple_of_and_exclusive_bounds_hold_together() {
+        let bounds = NumberBounds {
+            minimum: Some(1.0),
+            exclusive_minimum: Some(10.0),
+            maximum: Some(100.0),
+            multiple_of: Some(5.0),
+            ..NumberBounds::default()
+        };
+        assert_eq!(
+            number_faker(PrimitiveKind::Integer, None, &bounds),
+            "faker.number.int({ min: 15, max: 100, multipleOf: 5 })"
+        );
+        let fractional = NumberBounds {
+            minimum: Some(0.0),
+            maximum: Some(1.0),
+            multiple_of: Some(0.25),
+            ..NumberBounds::default()
+        };
+        assert_eq!(
+            number_faker(PrimitiveKind::Number, None, &fractional),
+            "Number((faker.number.int({ min: 0, max: 4 }) * 0.25).toFixed(2))"
+        );
+        let open = NumberBounds {
+            exclusive_minimum: Some(0.0),
+            ..NumberBounds::default()
+        };
+        assert_eq!(
+            number_faker(PrimitiveKind::Number, None, &open),
+            "faker.number.float({ min: 0.01, max: 10000, fractionDigits: 2 })"
+        );
+    }
+
+    #[test]
     fn property_names_infer_realistic_values() {
+        assert_eq!(string_expr("parent_uuid"), Some("faker.string.uuid()"));
+        assert_eq!(string_expr("firstName"), Some("faker.person.firstName()"));
+        assert_eq!(string_expr("postal_code"), Some("faker.location.zipCode()"));
         assert_eq!(
-            infer_string_faker_from_prop("uuid"),
-            Some("faker.string.uuid()")
-        );
-        assert_eq!(
-            infer_string_faker_from_prop("parent_uuid"),
-            Some("faker.string.uuid()")
-        );
-        assert_eq!(
-            infer_string_faker_from_prop("email"),
-            Some("faker.internet.email()")
-        );
-        assert_eq!(
-            infer_string_faker_from_prop("telephone"),
-            Some("faker.phone.number()")
-        );
-        assert_eq!(
-            infer_string_faker_from_prop("postal_code"),
-            Some("faker.location.zipCode()")
-        );
-        assert_eq!(
-            infer_string_faker_from_prop("city"),
-            Some("faker.location.city()")
-        );
-        assert_eq!(
-            infer_string_faker_from_prop("address"),
+            string_expr("address"),
             Some("faker.location.streetAddress()")
         );
         assert_eq!(
-            infer_string_faker_from_prop("organisation_name"),
-            Some("faker.company.name()")
+            string_expr("billing_address"),
+            Some("faker.location.streetAddress()")
         );
+        assert_eq!(string_expr("wallet_address"), None);
+        assert_eq!(string_expr("mac_address"), Some("faker.internet.mac()"));
+        assert_eq!(string_expr("ip_address"), Some("faker.internet.ipv4()"));
+        assert_eq!(string_expr("email_address"), Some("faker.internet.email()"));
+        assert_eq!(string_expr("host"), None);
+        assert_eq!(string_expr("country"), Some("faker.location.country()"));
         assert_eq!(
-            infer_string_faker_from_prop("latitude"),
+            string_expr("latitude"),
             Some("faker.location.latitude().toString()")
         );
-        assert_eq!(
-            infer_string_faker_from_prop("contact_job_title"),
-            Some("faker.person.jobTitle()")
-        );
-        assert_eq!(
-            infer_string_faker_from_prop("notes"),
-            Some("faker.lorem.sentence()")
-        );
+        assert_eq!(number_expr("lat"), Some("faker.location.latitude()"));
+        assert_eq!(number_expr("city"), None);
     }
 }
