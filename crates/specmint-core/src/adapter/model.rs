@@ -66,6 +66,8 @@ pub enum SchemaNode {
     },
     Array {
         items: Box<SchemaNode>,
+        #[serde(default)]
+        length: LengthBounds,
         nullable: bool,
         description: Option<String>,
     },
@@ -79,8 +81,8 @@ pub enum SchemaNode {
     Primitive {
         primitive: PrimitiveKind,
         format: Option<String>,
-        min_length: Option<u32>,
-        max_length: Option<u32>,
+        #[serde(default)]
+        constraints: Constraints,
         nullable: bool,
         description: Option<String>,
     },
@@ -138,10 +140,12 @@ impl SchemaNode {
             }
             SchemaNode::Array {
                 items,
+                length,
                 nullable,
                 description,
             } => SchemaNode::Array {
                 items: Box::new(items.without_write_only()),
+                length: *length,
                 nullable: *nullable,
                 description: description.clone(),
             },
@@ -165,6 +169,55 @@ impl SchemaNode {
             other => other.clone(),
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct LengthBounds {
+    pub min: Option<u32>,
+    pub max: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct NumberBounds {
+    pub minimum: Option<f64>,
+    pub maximum: Option<f64>,
+    pub exclusive_minimum: Option<f64>,
+    pub exclusive_maximum: Option<f64>,
+}
+
+impl NumberBounds {
+    pub fn from_flags(
+        minimum: Option<f64>,
+        maximum: Option<f64>,
+        exclusive_minimum: bool,
+        exclusive_maximum: bool,
+    ) -> Self {
+        let split = |bound: Option<f64>, exclusive: bool| {
+            if exclusive {
+                (None, bound)
+            } else {
+                (bound, None)
+            }
+        };
+        let (minimum, exclusive_minimum) = split(minimum, exclusive_minimum);
+        let (maximum, exclusive_maximum) = split(maximum, exclusive_maximum);
+        Self {
+            minimum,
+            maximum,
+            exclusive_minimum,
+            exclusive_maximum,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Constraints {
+    #[serde(default)]
+    pub length: LengthBounds,
+    #[serde(default)]
+    pub pattern: Option<String>,
+    #[serde(default)]
+    pub number: NumberBounds,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -216,8 +269,7 @@ mod tests {
             primitive: PrimitiveKind::String,
             format: None,
             nullable: false,
-            min_length: None,
-            max_length: None,
+            constraints: Constraints::default(),
             description: None,
         }
     }
@@ -237,6 +289,7 @@ mod tests {
                 &["id", "password"],
                 &["password"],
             )),
+            length: LengthBounds::default(),
             nullable: false,
             description: None,
         };
@@ -247,6 +300,7 @@ mod tests {
                 &["id"],
                 &[],
             )),
+            length: LengthBounds::default(),
             nullable: false,
             description: None,
         };

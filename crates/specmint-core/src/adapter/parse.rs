@@ -34,6 +34,7 @@ pub(crate) fn load_openapi(bytes: &[u8]) -> Result<OpenAPI> {
     let mut doc = load_document(bytes)?;
     rewrite_const_to_enum(&mut doc);
     rewrite_nullable_type_arrays(&mut doc);
+    rewrite_numeric_exclusive_bounds(&mut doc);
 
     let bytes = serde_json::to_vec(&doc)?;
     let mut de = serde_json::Deserializer::from_slice(&bytes);
@@ -201,6 +202,42 @@ pub(crate) fn rewrite_nullable_type_arrays(value: &mut Value) {
     }
 }
 
+pub(crate) fn rewrite_numeric_exclusive_bounds(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            for (exclusive_key, bound_key, tighter) in [
+                (
+                    "exclusiveMinimum",
+                    "minimum",
+                    f64::ge as fn(&f64, &f64) -> bool,
+                ),
+                ("exclusiveMaximum", "maximum", f64::le),
+            ] {
+                let Some(exclusive) = map.get(exclusive_key).and_then(Value::as_f64) else {
+                    continue;
+                };
+                let inclusive = map.get(bound_key).and_then(Value::as_f64);
+                if inclusive.is_none_or(|inclusive| tighter(&exclusive, &inclusive)) {
+                    let number = map.remove(exclusive_key).unwrap_or(Value::Null);
+                    map.insert(bound_key.into(), number);
+                    map.insert(exclusive_key.into(), Value::Bool(true));
+                } else {
+                    map.remove(exclusive_key);
+                }
+            }
+            for child in map.values_mut() {
+                rewrite_numeric_exclusive_bounds(child);
+            }
+        }
+        Value::Array(arr) => {
+            for child in arr {
+                rewrite_numeric_exclusive_bounds(child);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn convert_operation(
     path: &str,
     method: &str,
@@ -327,7 +364,15 @@ fn convert_parameter(
         ParameterSchemaOrContent::Content(content) => first_media_schema(content)
             .map(|s| convert_ref_or_schema(s, &data.name))
             .transpose()?
-            .unwrap_or_else(default_string_primitive),
+            .unwrap_or_else(|| {
+                primitive(
+                    PrimitiveKind::String,
+                    None,
+                    Constraints::default(),
+                    false,
+                    None,
+                )
+            }),
     };
 
     Ok(Some(ParameterNode {
@@ -338,14 +383,26 @@ fn convert_parameter(
     }))
 }
 
-fn default_string_primitive() -> SchemaNode {
+fn length_bounds(min: Option<usize>, max: Option<usize>) -> LengthBounds {
+    LengthBounds {
+        min: min.map(|len| len as u32),
+        max: max.map(|len| len as u32),
+    }
+}
+
+fn primitive(
+    primitive: PrimitiveKind,
+    format: Option<String>,
+    constraints: Constraints,
+    nullable: bool,
+    description: Option<String>,
+) -> SchemaNode {
     SchemaNode::Primitive {
-        primitive: PrimitiveKind::String,
-        format: None,
-        min_length: None,
-        max_length: None,
-        nullable: false,
-        description: None,
+        primitive,
+        format,
+        constraints,
+        nullable,
+        description,
     }
 }
 
@@ -397,14 +454,18 @@ fn convert_schema(schema: &Schema, hint_name: &str) -> Result<SchemaNode> {
                     .collect();
                 return Ok(normalize_enum_node(values, &schema.schema_data));
             }
-            Ok(SchemaNode::Primitive {
-                primitive: PrimitiveKind::String,
-                format: format_string(&string_type.format),
-                min_length: string_type.min_length.map(|len| len as u32),
-                max_length: string_type.max_length.map(|len| len as u32),
+            let constraints = Constraints {
+                length: length_bounds(string_type.min_length, string_type.max_length),
+                pattern: string_type.pattern.clone(),
+                number: NumberBounds::default(),
+            };
+            Ok(primitive(
+                PrimitiveKind::String,
+                format_string(&string_type.format),
+                constraints,
                 nullable,
                 description,
-            })
+            ))
         }
         SchemaKind::Type(Type::Number(number_type)) => {
             if !number_type.enumeration.is_empty() {
@@ -418,14 +479,22 @@ fn convert_schema(schema: &Schema, hint_name: &str) -> Result<SchemaNode> {
                     .collect();
                 return Ok(normalize_enum_node(values, &schema.schema_data));
             }
-            Ok(SchemaNode::Primitive {
-                primitive: PrimitiveKind::Number,
-                format: format_number(&number_type.format),
-                min_length: None,
-                max_length: None,
+            let number = NumberBounds::from_flags(
+                number_type.minimum,
+                number_type.maximum,
+                number_type.exclusive_minimum,
+                number_type.exclusive_maximum,
+            );
+            Ok(primitive(
+                PrimitiveKind::Number,
+                format_number(&number_type.format),
+                Constraints {
+                    number,
+                    ..Constraints::default()
+                },
                 nullable,
                 description,
-            })
+            ))
         }
         SchemaKind::Type(Type::Integer(integer_type)) => {
             if !integer_type.enumeration.is_empty() {
@@ -439,14 +508,22 @@ fn convert_schema(schema: &Schema, hint_name: &str) -> Result<SchemaNode> {
                     .collect();
                 return Ok(normalize_enum_node(values, &schema.schema_data));
             }
-            Ok(SchemaNode::Primitive {
-                primitive: PrimitiveKind::Integer,
-                format: format_integer(&integer_type.format),
-                min_length: None,
-                max_length: None,
+            let number = NumberBounds::from_flags(
+                integer_type.minimum.map(|bound| bound as f64),
+                integer_type.maximum.map(|bound| bound as f64),
+                integer_type.exclusive_minimum,
+                integer_type.exclusive_maximum,
+            );
+            Ok(primitive(
+                PrimitiveKind::Integer,
+                format_integer(&integer_type.format),
+                Constraints {
+                    number,
+                    ..Constraints::default()
+                },
                 nullable,
                 description,
-            })
+            ))
         }
         SchemaKind::Type(Type::Boolean(boolean_type)) => {
             if !boolean_type.enumeration.is_empty() {
@@ -460,14 +537,13 @@ fn convert_schema(schema: &Schema, hint_name: &str) -> Result<SchemaNode> {
                     .collect();
                 return Ok(normalize_enum_node(values, &schema.schema_data));
             }
-            Ok(SchemaNode::Primitive {
-                primitive: PrimitiveKind::Boolean,
-                format: None,
-                min_length: None,
-                max_length: None,
+            Ok(primitive(
+                PrimitiveKind::Boolean,
+                None,
+                Constraints::default(),
                 nullable,
                 description,
-            })
+            ))
         }
         SchemaKind::Type(Type::Object(object_type)) => {
             convert_object(object_type, hint_name, nullable, description)
@@ -483,6 +559,7 @@ fn convert_schema(schema: &Schema, hint_name: &str) -> Result<SchemaNode> {
                 .unwrap_or(SchemaNode::Unknown { description: None });
             Ok(SchemaNode::Array {
                 items: Box::new(items),
+                length: length_bounds(array_type.min_items, array_type.max_items),
                 nullable,
                 description,
             })
@@ -541,14 +618,13 @@ fn convert_any_schema(
     description: Option<String>,
 ) -> Result<SchemaNode> {
     if any_schema.typ.as_deref() == Some("null") {
-        return Ok(SchemaNode::Primitive {
-            primitive: PrimitiveKind::Null,
-            format: None,
-            min_length: None,
-            max_length: None,
-            nullable: false,
+        return Ok(primitive(
+            PrimitiveKind::Null,
+            None,
+            Constraints::default(),
+            false,
             description,
-        });
+        ));
     }
     if !any_schema.enumeration.is_empty() {
         let values = any_schema
@@ -761,14 +837,13 @@ fn normalize_enum_node(values: Vec<EnumValue>, schema_data: &openapiv3::SchemaDa
         .collect();
 
     if non_null.is_empty() {
-        return SchemaNode::Primitive {
-            primitive: PrimitiveKind::Null,
-            format: None,
-            min_length: None,
-            max_length: None,
-            nullable: false,
+        return primitive(
+            PrimitiveKind::Null,
+            None,
+            Constraints::default(),
+            false,
             description,
-        };
+        );
     }
 
     SchemaNode::Enum {

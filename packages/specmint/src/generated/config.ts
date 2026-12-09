@@ -84,6 +84,10 @@ export type FakerLocale =
 export type MswParser = "faker" | "data";
 export type EnumStyle = "enum" | "literal" | "asConst";
 export type ObjectSyntax = "type" | "interface";
+export type Coercion = boolean | CoercionPick;
+export type GuidType = "uuid" | "guid";
+export type OneOfType = "union" | "xor";
+export type RegexType = "literal" | "constructor";
 
 export interface Config {
   adapter?: AdapterConfig;
@@ -212,8 +216,17 @@ export interface EnumOverride {
   type?: EnumStyle;
 }
 export interface ZodOptions {
+  coercion?: Coercion;
+  guidType?: GuidType;
   importPath?: string;
   inferred?: boolean;
   naming?: AffixNamingPatch;
+  oneOfType?: OneOfType;
   output?: PluginOutput;
+  regexType?: RegexType;
+}
+export interface CoercionPick {
+  dates?: boolean;
+  numbers?: boolean;
+  strings?: boolean;
 }
