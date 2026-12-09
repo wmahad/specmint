@@ -30,7 +30,7 @@ export default defineConfig({
       syntaxType: "type",
       overrides: [{ match: { kind: "schemaName", pattern: "Discriminator$" }, enum: { type: "literal" } }],
     },
-    faker: { seed: 2 },
+    faker: { seed: 2, locale: "de" },
     msw: { parser: "faker", baseURL: "*" },
     zod: false,
   },

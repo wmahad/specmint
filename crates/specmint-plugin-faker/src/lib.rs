@@ -1,4 +1,5 @@
 mod faker_expr;
+mod locale;
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -8,6 +9,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::faker_expr::{FakerCtx, enum_literal_list, faker_expr};
+pub use crate::locale::FakerLocale;
 use specmint::adapter::{SchemaMap, SchemaNode};
 use specmint::config::{
     AffixNamingPatch, AffixNamingRule, CaseStyle, Config, OverrideKind, PluginOutput,
@@ -27,6 +29,8 @@ pub struct FakerOptions {
     pub output: PluginOutput,
     #[serde(default = "default_seed")]
     pub seed: u64,
+    #[serde(default)]
+    pub locale: FakerLocale,
     #[serde(default)]
     pub naming: AffixNamingPatch,
     #[serde(default)]
@@ -64,6 +68,7 @@ impl Default for FakerOptions {
         Self {
             output: default_output(),
             seed: default_seed(),
+            locale: FakerLocale::default(),
             naming: AffixNamingPatch::default(),
             overrides: Vec::new(),
         }
@@ -160,7 +165,11 @@ fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<Strin
     }
 
     let mut out = String::new();
-    let _ = writeln!(out, "import {{ faker }} from '@faker-js/faker';");
+    let _ = writeln!(
+        out,
+        "import {{ {} as faker }} from '@faker-js/faker';",
+        cfg.locale.import_name()
+    );
     let _ = writeln!(out, "import type {{");
     for name in &type_names {
         let _ = writeln!(out, "  {name},");
