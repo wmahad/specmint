@@ -28,6 +28,38 @@ paths:
                   tags:
                     type: array
                     items: { type: string, enum: [small, large] }
+        "201":
+          description: nested
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  a:
+                    type: object
+                    properties:
+                      b:
+                        type: object
+                        properties:
+                          status: { type: string, enum: [open, closed] }
+                  maybe: { type: string, nullable: true, enum: [yes, no] }
+        "202":
+          description: union
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    properties:
+                      level: { type: string, enum: [low, high] }
+                  - type: object
+                    properties:
+                      list:
+                        type: array
+                        items: { type: string, enum: [x, y] }
+                  - type: object
+                    properties:
+                      note: { type: string }
         "400":
           description: bad request
           content:
