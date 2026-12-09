@@ -253,9 +253,14 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
         let _ = writeln!(out, "    }}");
 
         if let Some((primary_code, _)) = primary {
+            let primary_status = if is_status_code(primary_code) {
+                primary_code.to_string()
+            } else {
+                range_fallback_status(primary_code)
+            };
             let _ = writeln!(
                 out,
-                "    const status = normalized.status ?? {primary_code};"
+                "    const status = normalized.status ?? {primary_status};"
             );
             let _ = writeln!(out, "    switch (status) {{");
             for (code, type_name, schema) in names.statuses().filter(|(c, _, _)| is_status_code(c))
@@ -340,7 +345,8 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
         if let Some((primary_code, _)) = primary {
             let _ = writeln!(
                 out,
-                "{handler}.success = {handler}.response[{primary_code}];"
+                "{handler}.success = {handler}.response[{}];",
+                response_key(primary_code)
             );
         }
         for code in op.responses.keys() {

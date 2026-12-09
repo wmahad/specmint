@@ -200,6 +200,31 @@ paths:
 }
 
 #[test]
+fn a_range_success_answers_with_the_first_status_of_its_class() {
+    let handlers = one_file_with_defaults(
+        &MswPlugin,
+        r#"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths:
+  /payments:
+    get:
+      operationId: listPayments
+      responses:
+        "2XX": { description: ok, content: { application/json: { schema: { type: string } } } }
+"#,
+    );
+    assert!(
+        handlers.contains("    const status = normalized.status ?? 200;"),
+        "{handlers}"
+    );
+    assert!(
+        handlers.contains("listPaymentsHandler.success = listPaymentsHandler.response['2XX'];"),
+        "{handlers}"
+    );
+}
+
+#[test]
 fn a_range_response_gets_a_quoted_key_and_a_lowercase_helper_name_as_kubb_v5_does() {
     let handlers = one_file_with_defaults(
         &MswPlugin,
