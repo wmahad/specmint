@@ -1,0 +1,50 @@
+openapi: 3.0.3
+info: { title: awkward names, version: "1" }
+paths:
+  /things:
+    delete:
+      operationId: delete
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/class" }
+    get:
+      operationId: 404Lookup
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Date" }
+components:
+  schemas:
+    class:
+      type: object
+      required: [class]
+      properties:
+        class: { type: string }
+        x-total: { type: integer }
+        $ref: { type: string }
+        ñandú: { type: string }
+        it's: { type: string }
+    default:
+      type: string
+      enum: [a]
+    "409":
+      type: string
+    Date:
+      type: string
+    string:
+      type: object
+      properties:
+        id: { type: string }
+    Ñandú:
+      type: string
+    Status:
+      type: string
+      enum: [a-b, a_b, AB, 1st, "", "-1", " 1", "+2", $ref, ñandú, a.b, class, "-"]
+    Amount:
+      type: number
+      enum: [1.5, -2, 3]

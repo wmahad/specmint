@@ -10,7 +10,9 @@ use specmint::config::{
     AffixNamingPatch, AffixNamingRule, CaseStyle, Config, OverrideKind, PluginOutput,
 };
 use specmint::error::Result;
-use specmint::naming::{AffixNames, AffixOverride, apply_affix_rule};
+use specmint::naming::{
+    AffixNames, AffixOverride, apply_affix_rule, is_identifier_name, property_key,
+};
 use specmint::plugin::{ActiveDependency, OutputFile, Plugin, PluginContext};
 use specmint_plugin_faker::FakerOptions;
 use specmint_plugin_ts::{OperationTypes, TsOptions};
@@ -350,7 +352,7 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
             );
         }
         for code in op.responses.keys() {
-            let access = if is_status_code(code) || !is_identifier(code) {
+            let access = if is_status_code(code) || !is_identifier_name(code) {
                 format!("[{}]", response_key(code))
             } else {
                 format!(".{code}")
@@ -437,15 +439,11 @@ fn is_status_code(code: &str) -> bool {
     code.parse::<u16>().is_ok()
 }
 
-fn is_identifier(code: &str) -> bool {
-    code.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
-}
-
 fn response_key(code: &str) -> String {
-    if is_status_code(code) || is_identifier(code) {
+    if is_status_code(code) {
         code.to_string()
     } else {
-        format!("'{code}'")
+        property_key(code)
     }
 }
 

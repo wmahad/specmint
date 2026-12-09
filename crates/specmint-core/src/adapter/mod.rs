@@ -6,7 +6,7 @@ mod validate;
 pub use filter::SpecFilter;
 pub use model::*;
 pub use parse::{parse_and_validate, parse_openapi};
-pub use validate::{SpecProblem, problems_message, validate_openapi};
+pub use validate::{SpecProblem, naming_problems, problems_message, validate_openapi};
 
 use sha2::{Digest, Sha256};
 

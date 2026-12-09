@@ -215,3 +215,19 @@ test("validate without an input checks the config's input", () => {
   assert.equal(nothing.code, 1);
   assert.match(nothing.stderr, /pass a spec to validate/);
 });
+
+for (const type of ["enum", "asConst"]) {
+  test(`awkward schema and enum names still give types tsc --strict accepts, with ${type} enums`, () => {
+    const dir = project({ output: { path: "gen", defaultBanner: false }, plugins: { ts: { enum: { type } } } });
+    copyFileSync(path.join(fixtures, "awkward-names.openapi.yaml"), path.join(dir, "settings", "spec.yaml"));
+    assert.equal(run(dir, "-c", "settings/specmint.config.json", "-l", "silent").code, 0);
+    const tsc = path.join(packageDir, "node_modules", ".bin", process.platform === "win32" ? "tsc.cmd" : "tsc");
+    const types = path.join(dir, "settings", "gen", "types.ts");
+    const result = spawnSync(tsc, ["--noEmit", "--strict", "--target", "es2023", "--types", "", types], {
+      cwd: dir,
+      encoding: "utf8",
+      shell: process.platform === "win32",
+    });
+    assert.equal(result.status, 0, result.stdout);
+  });
+}

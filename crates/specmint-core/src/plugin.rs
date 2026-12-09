@@ -64,7 +64,8 @@ pub fn run_plugin(
     config: &Config,
     spec: &ParsedSpec,
 ) -> Result<Vec<OutputFile>> {
-    let naming = Naming::new(config.naming.clone())?;
+    let naming =
+        Naming::new(config.naming.clone())?.with_schemas(spec.schemas.keys().map(String::as_str));
     plugin.generate(&PluginContext {
         config,
         naming: &naming,
@@ -77,7 +78,8 @@ pub fn run_plugin_as_written(
     config: &Config,
     spec: &ParsedSpec,
 ) -> Result<Vec<OutputFile>> {
-    let naming = Naming::new(config.naming.clone())?;
+    let naming =
+        Naming::new(config.naming.clone())?.with_schemas(spec.schemas.keys().map(String::as_str));
     generate_as_written(
         plugin,
         &PluginContext {

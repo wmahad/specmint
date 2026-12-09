@@ -1,6 +1,8 @@
 use serde_json::json;
 use specmint::plugin::run_plugin;
-use specmint::testing::{PARITY, TINY, config, one_file, one_file_with_defaults, spec};
+use specmint::testing::{
+    AWKWARD_NAMES, PARITY, TINY, config, one_file, one_file_with_defaults, spec,
+};
 use specmint_plugin_faker::{FakerOptions, FakerPlugin};
 
 #[test]
@@ -409,4 +411,20 @@ paths:
             "{style}:\n{factories}"
         );
     }
+}
+
+#[test]
+fn awkward_names_give_valid_factory_keys_and_type_names() {
+    let factories = one_file_with_defaults(&FakerPlugin, AWKWARD_NAMES);
+    assert!(factories.contains("    'x-total': "), "{factories}");
+    assert!(factories.contains("    'it\\'s': "), "{factories}");
+    assert!(factories.contains("    ñandú: "), "{factories}");
+    assert!(
+        factories.contains("overrides?: DeepPartial<_409>"),
+        "{factories}"
+    );
+    assert!(
+        factories.contains("overrides?: DeepPartial<_Date>"),
+        "{factories}"
+    );
 }

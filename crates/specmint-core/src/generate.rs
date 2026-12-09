@@ -4,8 +4,8 @@ use std::time::{Duration, Instant};
 use sha2::{Digest, Sha256};
 use tracing::info;
 
-use crate::adapter::{SpecProblem, parse_and_validate};
-use crate::config::{Config, GenerateMode};
+use crate::adapter::{SpecProblem, naming_problems, parse_and_validate, problems_message};
+use crate::config::{Config, GenerateMode, Validation};
 use crate::error::{Error, Result};
 use crate::input::Input;
 use crate::naming::Naming;
@@ -104,8 +104,17 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
     }
 
     let t1 = Instant::now();
-    let (spec, problems) = parse_and_validate(&schema.bytes, config.adapter.validate)?;
+    let (spec, mut problems) = parse_and_validate(&schema.bytes, config.adapter.validate)?;
     let spec = spec_filter.apply(spec);
+    let naming =
+        Naming::new(config.naming.clone())?.with_schemas(spec.schemas.keys().map(String::as_str));
+    if config.adapter.validate != Validation::Off {
+        let collisions = naming_problems(&naming);
+        if config.adapter.validate == Validation::Strict && !collisions.is_empty() {
+            return Err(Error::adapter(problems_message(&collisions)));
+        }
+        problems.extend(collisions);
+    }
     timings.parse = t1.elapsed();
     let spec_hash = spec.content_hash();
     info!(
@@ -141,7 +150,6 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
         });
     }
 
-    let naming = Naming::new(config.naming.clone())?;
     let ctx = PluginContext {
         config: &config,
         naming: &naming,

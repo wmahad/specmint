@@ -1,5 +1,5 @@
 use serde_json::json;
-use specmint::testing::{PARITY, TINY, config, one_file, spec};
+use specmint::testing::{AWKWARD_NAMES, PARITY, TINY, config, one_file, spec};
 use specmint_plugin_ts::TsPlugin;
 
 #[test]
@@ -614,4 +614,34 @@ components:
         types.contains("  tags?: Tag[];\n  labels?: ({\n  name?: string;\n} | null)[];"),
         "{types}"
     );
+}
+
+#[test]
+fn awkward_names_give_valid_type_names_and_enum_members() {
+    let types = one_file(
+        &TsPlugin,
+        &spec(AWKWARD_NAMES),
+        &config(json!({ "plugins": { "ts": { "enum": { "type": "enum" } } } })),
+    );
+    for line in [
+        "export type _409 = string;",
+        "export type _Date = string;",
+        "export type Ñandú = string;",
+        "export type _404LookupResponse = _404LookupStatus200;",
+        "  'x-total'?: number;",
+        "  AB = 'a-b',",
+        "  AB_2 = 'a_b',",
+        "  AB_3 = 'AB',",
+        "  Status1st = '1st',",
+        "  _ = '',",
+        "  Status1 = '-1',",
+        "  Status1_2 = ' 1',",
+        "  $ref = '$ref',",
+        "  Ñandú = 'ñandú',",
+        "  'A.b' = 'a.b',",
+        "  Class = 'class',",
+        "  'Value-2' = -2,",
+    ] {
+        assert!(types.contains(line), "missing {line:?} in:\n{types}");
+    }
 }

@@ -238,3 +238,46 @@ fn content_type_names_come_from_the_naming_with_kubbs_three_well_known_types() {
     assert_eq!(name("text/plain"), "Plain");
     assert_eq!(name("*/*"), "Unknown");
 }
+
+#[test]
+fn schemas_that_sanitise_to_one_identifier_get_an_order_stable_suffix() {
+    let naming = Naming::new(NamingConfig::default())
+        .unwrap()
+        .with_schemas(["Date", "Pet", "_Date", "Kind", "_Kind"]);
+
+    assert_eq!(naming.schema_type_name("Date"), "_Date");
+    assert_eq!(naming.schema_type_name("_Date"), "_Date_2");
+    assert_eq!(naming.schema_type_name("Pet"), "Pet");
+    assert_eq!(naming.schema_type_name("_Kind"), "_Kind_2");
+
+    let messages: Vec<String> = naming.collisions().iter().map(|c| c.message()).collect();
+    assert_eq!(messages.len(), 2);
+    assert!(messages[0].contains("`Date` and `_Date`"), "{messages:?}");
+    assert!(messages[1].contains("`Kind` and `_Kind`"), "{messages:?}");
+
+    let reversed = Naming::new(NamingConfig::default())
+        .unwrap()
+        .with_schemas(["_Date", "Date"]);
+    assert_eq!(reversed.schema_type_name("_Date"), "_Date");
+    assert_eq!(reversed.schema_type_name("Date"), "_Date_2");
+}
+
+#[test]
+fn a_suffixed_name_never_lands_on_another_schemas_name() {
+    let naming = Naming::new(NamingConfig::default())
+        .unwrap()
+        .with_schemas(["Date", "_Date", "_Date_2"]);
+    assert_eq!(naming.schema_type_name("_Date"), "_Date_3");
+    assert_eq!(naming.schema_type_name("_Date_2"), "_Date_2");
+}
+
+#[test]
+fn only_type_names_escape_lowercase_predefined_names() {
+    let naming = Naming::new(
+        serde_json::from_value(serde_json::json!({ "schema": { "case": "CamelCase" } })).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(naming.schema_type_name("string"), "_string");
+    assert_eq!(naming.schema_value_name("string"), "string");
+    assert_eq!(naming.schema_type_name("pet"), "pet");
+}

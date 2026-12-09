@@ -12,7 +12,7 @@ use specmint::config::{
 };
 use specmint::cycles::{CycleKind, Cycles};
 use specmint::error::Result;
-use specmint::naming::{Naming, apply_affix_rule};
+use specmint::naming::{Naming, apply_affix_rule, apply_affix_rule_with_suffix, property_key};
 use specmint::plugin::{OutputFile, Plugin, PluginContext};
 
 pub struct ZodPlugin;
@@ -145,6 +145,14 @@ impl ZodOptions {
         apply_affix_rule(type_name, &default_naming().apply_patch(&self.naming))
     }
 
+    fn schema_name_for(&self, naming: &Naming, schema_name: &str) -> String {
+        apply_affix_rule_with_suffix(
+            &naming.schema_value_base(schema_name),
+            &naming.schema_dedupe_suffix(schema_name),
+            &default_naming().apply_patch(&self.naming),
+        )
+    }
+
     fn import_line(&self, output: &OutputConfig) -> String {
         let path = specmint::write::import_specifier(output, &self.import_path);
         if ZOD_PACKAGE_PATHS.contains(&path.as_str()) {
@@ -196,7 +204,7 @@ fn render_zod(
 
     let cycles = Cycles::new(&spec.schemas);
     for (name, schema) in &spec.schemas {
-        let zod_name = zod.schema_name(&naming.schema_type_name(name));
+        let zod_name = zod.schema_name_for(naming, name);
         let ctx = ZodCtx {
             naming,
             zod,
@@ -208,7 +216,7 @@ fn render_zod(
         let expr = schema_to_zod(schema, ctx)?;
         let _ = writeln!(out, "export const {zod_name} = {expr};");
         if zod.inferred {
-            let type_name = inferred_type_name(&naming.schema_type_name(name));
+            let type_name = inferred_type_name(&naming.schema_value_name(name));
             let _ = writeln!(out, "export type {type_name} = z.infer<typeof {zod_name}>;");
         }
         out.push('\n');
@@ -457,10 +465,11 @@ fn object_to_zod(schema: &SchemaNode, style: ObjectStyle, ctx: ZodCtx<'_>) -> Re
         if !required.iter().any(|r| r == prop) {
             field = format!("{field}.optional()");
         }
+        let key = property_key(prop);
         if in_cycle {
-            fields.push(format!("  get {prop}() {{ return {field}; }}"));
+            fields.push(format!("  get {key}() {{ return {field}; }}"));
         } else {
-            fields.push(format!("  {prop}: {field}"));
+            fields.push(format!("  {key}: {field}"));
         }
     }
     let constructor = match style {
@@ -479,7 +488,7 @@ fn object_to_zod(schema: &SchemaNode, style: ObjectStyle, ctx: ZodCtx<'_>) -> Re
 }
 
 fn ref_expr(name: &str, method: &str, ctx: ZodCtx<'_>) -> String {
-    let zod_name = ctx.zod.schema_name(&ctx.naming.schema_type_name(name));
+    let zod_name = ctx.zod.schema_name_for(ctx.naming, name);
     if ctx.in_getter {
         format!("{zod_name}{method}")
     } else {
