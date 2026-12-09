@@ -5,6 +5,7 @@ use tracing_subscriber::EnvFilter;
 
 use specmint::config::GenerateMode;
 use specmint::generate::{ConfigSource, GenerateOptions, LogLevel, generate};
+use specmint::validate::{ValidateOptions, validate};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -67,11 +68,41 @@ enum Commands {
         )]
         write_schema: Option<std::path::PathBuf>,
     },
+    #[command(about = "Check an OpenAPI spec for problems without generating anything")]
+    Validate {
+        #[arg(help = "Spec file or URL to check instead of the config's input")]
+        input: Option<String>,
+
+        #[arg(
+            long,
+            short = 'c',
+            help = "Config file (default: specmint.config.json when it exists)"
+        )]
+        config: Option<std::path::PathBuf>,
+
+        #[arg(
+            long,
+            short = 'l',
+            default_value = "info",
+            value_parser = LogLevel::parse,
+            help = "silent prints only the problems, info (default) also says when the spec is valid"
+        )]
+        log_level: LogLevel,
+    },
+}
+
+fn init_logging(level: LogLevel) {
+    let filter =
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(level.filter()));
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .init();
 }
 
 fn main() -> ExitCode {
     match run() {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(err) => {
             print_error(err.as_ref());
             ExitCode::FAILURE
@@ -79,7 +110,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn run() -> anyhow::Result<()> {
+fn run() -> anyhow::Result<ExitCode> {
     let cli = Cli::parse();
     match cli.command {
         Commands::Generate {
@@ -93,12 +124,7 @@ fn run() -> anyhow::Result<()> {
             write_schema,
         } => {
             let level = log_level;
-            let filter = EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| EnvFilter::new(level.filter()));
-            tracing_subscriber::fmt()
-                .with_env_filter(filter)
-                .with_writer(std::io::stderr)
-                .init();
+            init_logging(level);
 
             let report = generate(GenerateOptions {
                 config: ConfigSource::Path(config),
@@ -110,16 +136,52 @@ fn run() -> anyhow::Result<()> {
                 write_schema,
             })?;
 
-            if timings || (report.skipped && level.prints_files()) {
+            if level.prints_more_than_errors() {
+                for problem in &report.problems {
+                    eprintln!("warning: {problem}");
+                }
+            }
+
+            if timings || (report.skipped && level.prints_more_than_errors()) {
                 eprintln!("{}", report.summary());
             }
 
-            if level.prints_files() && !report.skipped {
+            if level.prints_more_than_errors() && !report.skipped {
                 for path in &report.written {
                     println!("{}", path.display());
                 }
             }
-            Ok(())
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::Validate {
+            input,
+            config,
+            log_level,
+        } => {
+            init_logging(log_level);
+            let default_config = std::path::PathBuf::from("specmint.config.json");
+            let config = config.or_else(|| default_config.exists().then_some(default_config));
+            let report = validate(ValidateOptions {
+                config: config.map(ConfigSource::Path),
+                input,
+                cache_dir_without_config: std::env::temp_dir().join("specmint-validate"),
+            })?;
+            for problem in &report.problems {
+                eprintln!("error: {problem}");
+            }
+            if report.is_valid() {
+                if log_level.prints_more_than_errors() {
+                    println!("specmint: {} is valid", report.input);
+                }
+                Ok(ExitCode::SUCCESS)
+            } else {
+                eprintln!(
+                    "specmint: {} has {} problem(s)",
+                    report.input,
+                    report.problems.len()
+                );
+                Ok(ExitCode::FAILURE)
+            }
         }
     }
 }

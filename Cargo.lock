@@ -1394,6 +1394,7 @@ dependencies = [
  "clap",
  "specmint",
  "specmint-plugins",
+ "tempfile",
  "tracing-subscriber",
 ]
 

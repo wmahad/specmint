@@ -9,6 +9,7 @@ pub mod plugin;
 pub mod source;
 #[cfg(feature = "testing")]
 pub mod testing;
+pub mod validate;
 pub mod write;
 
 pub use config::Config;

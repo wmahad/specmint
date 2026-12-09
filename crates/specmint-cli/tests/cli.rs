@@ -1,0 +1,118 @@
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use tempfile::{TempDir, tempdir};
+
+const DUPLICATE: &str = r#"duplicate operationId `listPets` (at paths["/pets"].get.operationId)"#;
+const DANGLING: &str = r#"unresolved $ref `#/components/schemas/Owner` (no components/schemas/Owner) (at paths["/owners"].get.responses["200"].content["application/json"].schema)"#;
+
+fn fixture(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../specmint-core/tests/fixtures")
+        .join(name)
+}
+
+struct Run {
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+fn run(cwd: &Path, args: &[&str]) -> Run {
+    let output = Command::new(env!("CARGO_BIN_EXE_specmint"))
+        .args(args)
+        .current_dir(cwd)
+        .env_remove("RUST_LOG")
+        .output()
+        .unwrap();
+    Run {
+        code: output.status.code(),
+        stdout: String::from_utf8(output.stdout).unwrap(),
+        stderr: String::from_utf8(output.stderr).unwrap(),
+    }
+}
+
+fn project(spec: &str, validate: &str) -> TempDir {
+    let dir = tempdir().unwrap();
+    std::fs::copy(fixture(spec), dir.path().join("spec.yaml")).unwrap();
+    std::fs::write(
+        dir.path().join("specmint.config.json"),
+        format!(
+            r#"{{"input":"spec.yaml","cache":{{"dir":".cache"}},"output":{{"path":"gen"}},"adapter":{{"validate":{validate}}},"plugins":{{"ts":true}}}}"#
+        ),
+    )
+    .unwrap();
+    dir
+}
+
+#[test]
+fn generate_warns_about_each_spec_problem_and_still_writes_the_files() {
+    let dir = project("broken.openapi.yaml", "true");
+
+    let loud = run(dir.path(), &["generate", "--force"]);
+    assert_eq!(loud.code, Some(0));
+    assert_eq!(loud.stdout, "gen/types.ts\n");
+    assert_eq!(
+        loud.stderr,
+        format!("warning: {DUPLICATE}\nwarning: {DANGLING}\n")
+    );
+
+    let silent = run(dir.path(), &["generate", "--force", "-l", "silent"]);
+    assert_eq!(
+        (silent.code, silent.stdout.as_str(), silent.stderr.as_str()),
+        (Some(0), "", "")
+    );
+}
+
+#[test]
+fn strict_validation_fails_generate_and_writes_nothing() {
+    let dir = project("broken.openapi.yaml", r#""strict""#);
+
+    let result = run(dir.path(), &["generate"]);
+
+    assert_eq!(result.code, Some(1));
+    assert_eq!(
+        result.stderr,
+        format!(
+            "error: adapter: OpenAPI validation failed with 2 problem(s):\n  1. {DUPLICATE}\n  2. {DANGLING}\n"
+        )
+    );
+    assert!(!dir.path().join("gen").exists());
+}
+
+#[test]
+fn validate_exits_1_and_prints_each_spec_problem_as_an_error() {
+    let dir = project("broken.openapi.yaml", "true");
+
+    for level in ["info", "silent"] {
+        let result = run(dir.path(), &["validate", "-l", level]);
+        assert_eq!(result.code, Some(1));
+        assert_eq!(result.stdout, "");
+        assert_eq!(
+            result.stderr,
+            format!(
+                "error: {DUPLICATE}\nerror: {DANGLING}\nspecmint: spec.yaml has 2 problem(s)\n"
+            )
+        );
+    }
+}
+
+#[test]
+fn validate_exits_0_on_a_valid_spec_and_silent_prints_nothing() {
+    let dir = tempdir().unwrap();
+    let spec = fixture("tiny.openapi.yaml").display().to_string();
+
+    let loud = run(dir.path(), &["validate", &spec]);
+    assert_eq!(loud.code, Some(0));
+    assert_eq!(loud.stdout, format!("specmint: {spec} is valid\n"));
+
+    let silent = run(dir.path(), &["validate", &spec, "-l", "silent"]);
+    assert_eq!(
+        (silent.code, silent.stdout.as_str(), silent.stderr.as_str()),
+        (Some(0), "", "")
+    );
+    assert!(
+        !dir.path().join(".cache").exists(),
+        "without a config, validate caches outside the current folder"
+    );
+}

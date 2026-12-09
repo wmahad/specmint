@@ -1,0 +1,150 @@
+use std::path::{Path, PathBuf};
+
+use tempfile::{TempDir, tempdir};
+
+use specmint::adapter::SpecProblem;
+use specmint::generate::{ConfigSource, GenerateOptions, GenerateReport, generate};
+use specmint::validate::{ValidateOptions, validate};
+
+fn fixture(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../specmint-core/tests/fixtures")
+        .join(name)
+}
+
+fn project(spec: &str, adapter: serde_json::Value) -> (TempDir, PathBuf) {
+    let dir = tempdir().unwrap();
+    let config = serde_json::json!({
+        "input": fixture(spec),
+        "cache": { "dir": dir.path().join("cache") },
+        "output": { "path": dir.path().join("gen") },
+        "adapter": adapter,
+        "plugins": { "ts": true }
+    });
+    let config_path = dir.path().join("specmint.config.json");
+    std::fs::write(&config_path, config.to_string()).unwrap();
+    (dir, config_path)
+}
+
+fn run(config_path: &Path) -> specmint::Result<GenerateReport> {
+    generate(GenerateOptions {
+        config: ConfigSource::Path(config_path.to_path_buf()),
+        input: None,
+        plugins: specmint_plugins::builtin(),
+        mode: None,
+        plugin_filter: None,
+        force: true,
+        write_schema: None,
+    })
+}
+
+fn broken_spec_problems() -> Vec<SpecProblem> {
+    vec![
+        SpecProblem {
+            message: "duplicate operationId `listPets`".into(),
+            location: r#"paths["/pets"].get.operationId"#.into(),
+        },
+        SpecProblem {
+            message: "unresolved $ref `#/components/schemas/Owner` (no components/schemas/Owner)"
+                .into(),
+            location: r#"paths["/owners"].get.responses["200"].content["application/json"].schema"#
+                .into(),
+        },
+    ]
+}
+
+#[test]
+fn a_spec_with_problems_still_generates_and_reports_each_problem() {
+    let (dir, config_path) = project("broken.openapi.yaml", serde_json::json!({}));
+
+    let report = run(&config_path).unwrap();
+
+    assert_eq!(report.problems, broken_spec_problems());
+    assert!(dir.path().join("gen/types.ts").exists());
+}
+
+#[test]
+fn strict_validation_fails_the_run_and_names_every_problem() {
+    let (dir, config_path) = project(
+        "broken.openapi.yaml",
+        serde_json::json!({ "validate": "strict" }),
+    );
+
+    let err = run(&config_path).unwrap_err().to_string();
+
+    assert_eq!(
+        err,
+        "adapter: OpenAPI validation failed with 2 problem(s):\n  \
+         1. duplicate operationId `listPets` (at paths[\"/pets\"].get.operationId)\n  \
+         2. unresolved $ref `#/components/schemas/Owner` (no components/schemas/Owner) \
+         (at paths[\"/owners\"].get.responses[\"200\"].content[\"application/json\"].schema)"
+    );
+    assert!(!dir.path().join("gen/types.ts").exists());
+}
+
+#[test]
+fn validation_off_reports_no_spec_problems() {
+    let (_dir, config_path) = project(
+        "broken.openapi.yaml",
+        serde_json::json!({ "validate": false }),
+    );
+
+    assert_eq!(run(&config_path).unwrap().problems, []);
+}
+
+#[test]
+fn strict_validation_generates_a_spec_without_problems() {
+    let (_dir, config_path) = project(
+        "tiny.openapi.yaml",
+        serde_json::json!({ "validate": "strict" }),
+    );
+
+    assert_eq!(run(&config_path).unwrap().problems, []);
+}
+
+#[test]
+fn an_unknown_validate_value_names_the_allowed_ones() {
+    let (_dir, config_path) = project(
+        "tiny.openapi.yaml",
+        serde_json::json!({ "validate": "loud" }),
+    );
+
+    let err = run(&config_path).unwrap_err().to_string();
+
+    assert!(
+        err.contains(r#"expected true, false or "strict", got "loud""#),
+        "{err}"
+    );
+}
+
+#[test]
+fn validate_reports_the_problems_of_an_input_without_a_config() {
+    let cache = tempdir().unwrap();
+    let report = validate(ValidateOptions {
+        config: None,
+        input: Some(fixture("broken.openapi.yaml").display().to_string()),
+        cache_dir_without_config: cache.path().to_path_buf(),
+    })
+    .unwrap();
+
+    assert!(!report.is_valid());
+    assert_eq!(report.problems, broken_spec_problems());
+}
+
+#[test]
+fn validate_reads_the_configs_input_when_given_none() {
+    let (_dir, config_path) = project("tiny.openapi.yaml", serde_json::json!({}));
+
+    let report = validate(ValidateOptions {
+        config: Some(ConfigSource::Path(config_path)),
+        input: None,
+        cache_dir_without_config: PathBuf::from("unused"),
+    })
+    .unwrap();
+
+    assert!(report.is_valid());
+    assert_eq!(
+        report.input,
+        fixture("tiny.openapi.yaml").display().to_string()
+    );
+}
