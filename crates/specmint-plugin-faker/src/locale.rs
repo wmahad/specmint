@@ -13,7 +13,7 @@ macro_rules! faker_locales {
         }
 
         impl FakerLocale {
-            pub fn code(self) -> &'static str {
+            fn code(self) -> &'static str {
                 match self {
                     $(Self::$variant => $code,)+
                 }
