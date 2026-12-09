@@ -12,6 +12,8 @@ use sha2::{Digest, Sha256};
 
 impl ParsedSpec {
     pub fn content_hash(&self) -> String {
-        crate::source::hex_encode(Sha256::digest(serde_json::to_vec(self).unwrap_or_default()))
+        crate::source::hex_encode(Sha256::digest(
+            serde_json::to_vec(self).expect("a parsed spec serializes to JSON"),
+        ))
     }
 }
