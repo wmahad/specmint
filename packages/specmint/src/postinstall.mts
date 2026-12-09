@@ -104,6 +104,13 @@ async function main() {
     res = await download(browserUrl, headers);
   }
 
+  if (!res.ok && target.endsWith("-musl")) {
+    console.error(
+      `specmint: no musl build of specmint is published yet (${nodeFile} returned HTTP ${res.status}). See https://github.com/${GITHUB_REPO}/issues/8.`
+    );
+    process.exit(1);
+  }
+
   if (!res.ok) {
     const hint = tokenPresent
       ? "Is there a GitHub Release published for this version, and does your token have `repo` (or Contents: Read) access?"

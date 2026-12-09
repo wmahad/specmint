@@ -15,7 +15,7 @@ const SUPPORTED: Record<string, [NodeJS.Platform, NodeJS.Architecture, Libc]> = 
 
 export const SUPPORTED_TARGETS: readonly string[] = Object.keys(SUPPORTED);
 
-export interface Report {
+interface Report {
   header?: { glibcVersionRuntime?: string };
   sharedObjects?: string[];
 }
@@ -54,7 +54,12 @@ export function isMusl(probes: LibcProbes = systemProbes): boolean {
   const ldd = probes.lddFile();
   if (ldd !== null) return ldd.includes("musl");
 
-  const report = probes.report();
+  let report: Report | null = null;
+  try {
+    report = probes.report();
+  } catch {
+    report = null;
+  }
   if (report) {
     if (report.header?.glibcVersionRuntime) return false;
     return Array.isArray(report.sharedObjects) && report.sharedObjects.some(isMuslFile);
@@ -63,7 +68,7 @@ export function isMusl(probes: LibcProbes = systemProbes): boolean {
   return probes.lddVersion()?.includes("musl") ?? false;
 }
 
-export interface Host {
+interface Host {
   platform: NodeJS.Platform;
   arch: NodeJS.Architecture;
   isMusl(): boolean;
@@ -72,7 +77,7 @@ export interface Host {
 const currentHost: Host = {
   platform: process.platform,
   arch: process.arch,
-  isMusl: () => isMusl(),
+  isMusl,
 };
 
 export function platformArchString(host: Host = currentHost): string | null {

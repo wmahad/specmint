@@ -37,6 +37,14 @@ test("a report with neither a glibc version nor a musl loader means glibc", () =
   assert.equal(isMusl(probes({ report: () => ({ header: {}, sharedObjects: [] }) })), false);
 });
 
+test("a report that throws falls through to ldd --version", () => {
+  const throwing = () => {
+    throw new Error("report failed");
+  };
+  assert.equal(isMusl(probes({ report: throwing, lddVersion: () => "musl libc (x86_64)" })), true);
+  assert.equal(isMusl(probes({ report: throwing, lddVersion: () => "ldd (GNU libc) 2.39" })), false);
+});
+
 test("without ldd or a report, ldd --version decides", () => {
   assert.equal(isMusl(probes({ lddVersion: () => "musl libc (x86_64)\nVersion 1.2.5" })), true);
   assert.equal(isMusl(probes({ lddVersion: () => "ldd (GNU libc) 2.39" })), false);
