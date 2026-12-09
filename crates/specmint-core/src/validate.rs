@@ -47,5 +47,8 @@ pub fn validate(opts: ValidateOptions) -> Result<ValidateReport> {
     };
     let schema = SourceLoader::new(&cache)?.load(&input, false)?;
     let (_, problems) = parse_and_validate(&schema.bytes, Validation::Warn)?;
-    Ok(ValidateReport { input, problems })
+    Ok(ValidateReport {
+        input: input.to_string(),
+        problems,
+    })
 }

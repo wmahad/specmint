@@ -5,7 +5,7 @@ specmint turns an OpenAPI spec into TypeScript files that apps and tests use: ty
 ## Language
 
 **Spec**:
-The OpenAPI document specmint reads, from a local file or a URL.
+The OpenAPI document specmint reads, from a local file, a URL, a file in a git repository, or the config itself as a string or object.
 _Avoid_: schema (that word means one schema inside the spec), API definition
 
 **Parsed spec**:

@@ -7,6 +7,7 @@ use tempfile::tempdir;
 use specmint::Result;
 use specmint::config::{Config, GenerateMode, PluginOutput};
 use specmint::generate::{ConfigSource, GenerateOptions, generate};
+use specmint::input::Input;
 use specmint::plugin::{ActiveDependency, OutputFile, Plugin, PluginContext, PluginRegistry};
 
 #[derive(Debug, Deserialize)]
@@ -729,7 +730,10 @@ fn url_inputs_and_absolute_paths_are_not_resolved_against_the_config() {
 
     config.resolve_paths(std::path::Path::new("/settings"));
 
-    assert_eq!(config.input, "https://example.com/openapi.json");
+    assert_eq!(
+        config.input,
+        Input::Url("https://example.com/openapi.json".into())
+    );
     assert_eq!(config.output.path, PathBuf::from("/abs/out"));
     assert_eq!(config.cache.dir, PathBuf::from("/abs/cache"));
 }

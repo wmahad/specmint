@@ -6,6 +6,7 @@ use tracing::info;
 use crate::adapter::{SpecProblem, parse_and_validate};
 use crate::config::{Config, GenerateMode};
 use crate::error::{Error, Result};
+use crate::input::Input;
 use crate::naming::Naming;
 use crate::plugin::{Plugin, PluginContext, PluginRegistry};
 use crate::source::{GenerateFingerprint, SourceLoader};
@@ -30,11 +31,11 @@ impl ConfigSource {
     }
 }
 
-pub(crate) fn checked_input(input: Option<String>) -> Result<Option<String>> {
+pub(crate) fn checked_input(input: Option<String>) -> Result<Option<Input>> {
     if input.as_deref().is_some_and(|i| i.trim().is_empty()) {
         return Err(Error::config("the input argument must not be empty"));
     }
-    Ok(input)
+    input.as_deref().map(Input::parse).transpose()
 }
 
 pub struct GenerateOptions {
@@ -63,7 +64,7 @@ pub struct GenerateReport {
     pub spec_hash: String,
     pub timings: StageTimings,
     pub from_cache: bool,
-    pub source_is_url: bool,
+    pub source_is_remote: bool,
     pub schema_bytes: usize,
     pub problems: Vec<SpecProblem>,
 }
@@ -82,14 +83,14 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
 
     let mut timings = StageTimings::default();
 
-    let source_is_url = config.input_is_url();
+    let source_is_remote = config.input.is_remote();
     let t0 = Instant::now();
     let loader = SourceLoader::new(&config.cache)?;
     let schema = loader.load(&config.input, opts.force)?;
     timings.fetch = t0.elapsed();
     info!(
         from_cache = schema.from_cache,
-        source_is_url,
+        source_is_remote,
         hash = %schema.content_hash,
         "schema loaded"
     );
@@ -132,7 +133,7 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
                 ..timings
             },
             from_cache: schema.from_cache,
-            source_is_url,
+            source_is_remote,
             schema_bytes: schema.bytes.len(),
             problems,
         });
@@ -165,7 +166,7 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
             ..timings
         },
         from_cache: schema.from_cache,
-        source_is_url,
+        source_is_remote,
         schema_bytes: schema.bytes.len(),
         problems,
     })
@@ -173,7 +174,7 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
 
 impl GenerateReport {
     pub fn summary(&self) -> String {
-        let cache = if !self.source_is_url {
+        let cache = if !self.source_is_remote {
             "file"
         } else if self.from_cache {
             "hit"

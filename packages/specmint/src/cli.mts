@@ -31,7 +31,7 @@ Commands:
                            Takes -c and -l; silent prints only the problems
 
 Arguments:
-  input                    Spec file or URL to read instead of the config's input
+  input                    Spec file, URL or git+<repo>#<ref>:<path> to read instead of the config's input
 
 Options:
   -c, --config <path>      Config file (default: the first of ${CONFIG_NAMES.join(", ")})

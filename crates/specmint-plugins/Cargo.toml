@@ -18,5 +18,6 @@ serde_json.workspace = true
 
 [dev-dependencies]
 regex.workspace = true
+serde_yaml = "0.9"
 tempfile.workspace = true
 specmint = { workspace = true, features = ["testing"] }

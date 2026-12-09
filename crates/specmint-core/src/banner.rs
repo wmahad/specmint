@@ -1,5 +1,5 @@
 use crate::adapter::SpecMeta;
-use crate::config::{BannerAndFooter, Config, DefaultBanner, is_http_url};
+use crate::config::{BannerAndFooter, Config, DefaultBanner};
 use crate::error::Result;
 
 pub fn for_plugin(config: &Config, meta: &SpecMeta, plugin: &str) -> Result<BannerAndFooter> {
@@ -45,7 +45,7 @@ impl Values {
         Self {
             title: meta.title.clone().unwrap_or_default(),
             version: meta.version.clone().unwrap_or_default(),
-            source: source_name(&config.input),
+            source: config.input.source_name(),
         }
     }
 
@@ -81,19 +81,6 @@ impl Values {
         filled.push_str(rest);
         filled
     }
-}
-
-fn source_name(input: &str) -> String {
-    let mut input = input.trim();
-    if is_http_url(input) {
-        input = input.split(['?', '#']).next().unwrap_or(input);
-    }
-    let input = input.trim_end_matches(['/', '\\']);
-    input
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(input)
-        .to_string()
 }
 
 fn default_banner(kind: DefaultBanner, values: &Values) -> String {

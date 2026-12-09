@@ -379,6 +379,17 @@
         ".ts"
       ]
     },
+    "Input": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "additionalProperties": true,
+          "type": "object"
+        }
+      ]
+    },
     "MswOptions": {
       "additionalProperties": false,
       "properties": {
@@ -668,7 +679,7 @@
       "type": "array"
     },
     "input": {
-      "type": "string"
+      "$ref": "#/$defs/Input"
     },
     "naming": {
       "$ref": "#/$defs/NamingConfig"
