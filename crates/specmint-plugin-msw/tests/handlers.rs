@@ -193,7 +193,37 @@ paths:
     );
     assert!(
         handlers.contains(
-            "export const getPetHandlerResponsedefault = getPetHandler.response.default;"
+            "export const getPetHandlerResponseDefault = getPetHandler.response.default;"
+        ),
+        "{handlers}"
+    );
+}
+
+#[test]
+fn a_range_response_gets_a_quoted_key_and_a_lowercase_helper_name_as_kubb_v5_does() {
+    let handlers = one_file_with_defaults(
+        &MswPlugin,
+        r#"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths:
+  /things:
+    get:
+      operationId: listThings
+      responses:
+        "200": { description: ok, content: { application/json: { schema: { type: string } } } }
+        "4XX": { description: bad, content: { application/json: { schema: { type: string } } } }
+"#,
+    );
+    assert!(
+        handlers.contains(
+            "  '4XX': (data: ListThingsStatus4xx, status = 400) => HttpResponse.json(data, { status }),"
+        ),
+        "{handlers}"
+    );
+    assert!(
+        handlers.contains(
+            "export const listThingsHandlerResponse4xx = listThingsHandler.response['4XX'];"
         ),
         "{handlers}"
     );

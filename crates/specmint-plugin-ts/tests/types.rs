@@ -408,3 +408,41 @@ fn a_nullable_as_const_enum_adds_null_where_kubb_merges_the_reference() {
         "{types}"
     );
 }
+
+#[test]
+fn an_inline_enum_named_like_a_schema_gets_a_number_instead_of_a_second_declaration() {
+    let types = one_file(
+        &TsPlugin,
+        &spec(
+            r#"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths:
+  /pets:
+    get:
+      operationId: findPets
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [available, sold] } }
+      responses:
+        "200": { description: ok, content: { application/json: { schema: { type: string } } } }
+components:
+  schemas:
+    FindPetsQueryStatusKey: { type: string }
+"#,
+        ),
+        &config(json!({})),
+    );
+
+    assert_eq!(
+        types
+            .matches("export type FindPetsQueryStatusKey =")
+            .count(),
+        1,
+        "{types}"
+    );
+    assert!(
+        types.contains("export type FindPetsQueryStatus2Key = ")
+            && types.contains("  status?: FindPetsQueryStatus2Key;"),
+        "{types}"
+    );
+}

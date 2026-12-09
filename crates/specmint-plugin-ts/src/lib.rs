@@ -253,12 +253,6 @@ impl<'a> OperationTypes<'a> {
     pub fn iter(&self) -> std::slice::Iter<'_, OperationTypeNames<'a>> {
         self.operations.iter()
     }
-
-    pub fn of(&self, operation_id: &str) -> Option<&OperationTypeNames<'a>> {
-        self.operations
-            .iter()
-            .find(|names| names.operation.operation_id == operation_id)
-    }
 }
 
 #[derive(Default)]
@@ -276,46 +270,107 @@ impl TakenNames {
     }
 
     fn assign(&mut self, name: String) -> String {
+        self.assign_claiming(name, |candidate| vec![candidate.to_string()])
+    }
+
+    fn assign_enum(&mut self, name: String) -> String {
+        self.assign_claiming(name, |candidate| {
+            vec![candidate.to_string(), as_const_key_type_name(candidate)]
+        })
+    }
+
+    fn assign_claiming(&mut self, name: String, claims: impl Fn(&str) -> Vec<String>) -> String {
         let mut candidate = name.clone();
         let mut counter = 2;
-        while self.names.contains(&candidate) {
+        while claims(&candidate)
+            .iter()
+            .any(|claimed| self.names.contains(claimed))
+        {
             candidate = format!("{name}{counter}");
             counter += 1;
         }
-        self.names.insert(candidate.clone());
+        self.names.extend(claims(&candidate));
         candidate
     }
 }
 
+const PARAM_GROUPS: [ParameterLocation; 3] = [
+    ParameterLocation::Path,
+    ParameterLocation::Query,
+    ParameterLocation::Header,
+];
+
+fn param_group_suffix(location: ParameterLocation) -> Option<&'static str> {
+    match location {
+        ParameterLocation::Path => Some("Path"),
+        ParameterLocation::Query => Some("Query"),
+        ParameterLocation::Header => Some("Headers"),
+        ParameterLocation::Cookie => None,
+    }
+}
+
+struct ParamGroup {
+    location: ParameterLocation,
+    name: String,
+    enums: IndexMap<String, String>,
+}
+
+struct StatusType<'a> {
+    code: &'a str,
+    name: String,
+    error_code: Option<String>,
+    schema: &'a SchemaNode,
+}
+
 pub struct OperationTypeNames<'a> {
     operation: &'a OperationNode,
-    path: Option<String>,
-    query: Option<String>,
-    headers: Option<String>,
-    statuses: IndexMap<String, String>,
+    param_groups: Vec<ParamGroup>,
+    statuses: Vec<StatusType<'a>>,
     body: Option<String>,
-    response: Option<String>,
+    success_alias: Option<String>,
 }
 
 impl<'a> OperationTypeNames<'a> {
     fn allocate(naming: &Naming, operation: &'a OperationNode, taken: &mut TakenNames) -> Self {
         let base = naming.operation_type_base(&operation.operation_id);
-        let mut param_group = |location: ParameterLocation, group: &str| {
-            operation
+        let mut param_groups = Vec::new();
+        for location in PARAM_GROUPS {
+            let params: Vec<_> = operation
                 .parameters
                 .iter()
-                .any(|p| p.location == location)
-                .then(|| taken.assign(format!("{base}{group}")))
-        };
-        let path = param_group(ParameterLocation::Path, "Path");
-        let query = param_group(ParameterLocation::Query, "Query");
-        let headers = param_group(ParameterLocation::Header, "Headers");
+                .filter(|p| p.location == location)
+                .collect();
+            let Some(suffix) = param_group_suffix(location).filter(|_| !params.is_empty()) else {
+                continue;
+            };
+            let name = taken.assign(format!("{base}{suffix}"));
+            let enums = params
+                .iter()
+                .filter(|p| enum_values_of(&p.schema).is_some())
+                .map(|p| {
+                    let enum_name = format!("{name}{}", to_case(&p.name, CaseStyle::PascalCase));
+                    (p.name.clone(), taken.assign_enum(enum_name))
+                })
+                .collect();
+            param_groups.push(ParamGroup {
+                location,
+                name,
+                enums,
+            });
+        }
         let statuses = operation
             .responses
-            .keys()
-            .map(|code| {
-                let name = taken.assign(format!("{base}Status{}", status_word(code)));
-                (code.clone(), name)
+            .iter()
+            .map(|(code, schema)| {
+                let name = taken.assign(format!("{base}Status{}", naming.status_code_name(code)));
+                let error_code = collect_error_code_values(schema)
+                    .map(|_| taken.assign_enum(format!("{name}ErrorCode")));
+                StatusType {
+                    code,
+                    name,
+                    error_code,
+                    schema,
+                }
             })
             .collect();
         let body = operation
@@ -323,23 +378,20 @@ impl<'a> OperationTypeNames<'a> {
             .as_ref()
             .map(|_| taken.assign(format!("{base}Body")));
         let has_success = operation.responses.keys().any(|code| code.starts_with('2'));
-        let response_name = format!("{base}Response");
-        let response = if !has_success
-            || (taken.contains(&response_name)
-                && responses_reference(naming, operation, &response_name))
+        let alias = format!("{base}Response");
+        let success_alias = if !has_success
+            || (taken.contains(&alias) && responses_reference(naming, operation, &alias))
         {
             None
         } else {
-            Some(taken.assign(response_name))
+            Some(taken.assign(alias))
         };
         Self {
             operation,
-            path,
-            query,
-            headers,
+            param_groups,
             statuses,
             body,
-            response,
+            success_alias,
         }
     }
 
@@ -347,11 +399,17 @@ impl<'a> OperationTypeNames<'a> {
         self.operation
     }
 
-    pub fn response(&self, status: &str) -> String {
+    pub fn statuses(&self) -> impl Iterator<Item = (&'a str, &str, &'a SchemaNode)> + '_ {
         self.statuses
-            .get(status)
-            .cloned()
-            .unwrap_or_else(|| panic!("operation has no {status} response"))
+            .iter()
+            .map(|status| (status.code, status.name.as_str(), status.schema))
+    }
+
+    pub fn status_type(&self, code: &str) -> Option<&str> {
+        self.statuses
+            .iter()
+            .find(|status| status.code == code)
+            .map(|status| status.name.as_str())
     }
 
     pub fn success_status(&self) -> Option<&'a str> {
@@ -362,26 +420,24 @@ impl<'a> OperationTypeNames<'a> {
             .map(String::as_str)
     }
 
-    pub fn success_response(&self) -> Option<String> {
-        self.response.clone()
+    pub fn success_alias(&self) -> Option<&str> {
+        self.success_alias.as_deref()
     }
 
-    pub fn success_type(&self) -> Option<String> {
-        self.success_response()
-            .or_else(|| self.success_status().map(|code| self.response(code)))
+    pub fn success_data_type(&self) -> Option<&str> {
+        self.success_alias()
+            .or_else(|| self.status_type(self.success_status()?))
     }
 
-    pub fn request(&self) -> Option<String> {
-        self.body.clone()
+    pub fn body(&self) -> Option<&str> {
+        self.body.as_deref()
     }
 
-    pub fn params(&self, location: ParameterLocation) -> Option<String> {
-        match location {
-            ParameterLocation::Query => self.query.clone(),
-            ParameterLocation::Path => self.path.clone(),
-            ParameterLocation::Header => self.headers.clone(),
-            ParameterLocation::Cookie => None,
-        }
+    pub fn params(&self, location: ParameterLocation) -> Option<&str> {
+        self.param_groups
+            .iter()
+            .find(|group| group.location == location)
+            .map(|group| group.name.as_str())
     }
 }
 
@@ -391,14 +447,6 @@ fn responses_reference(naming: &Naming, operation: &OperationNode, type_name: &s
             .iter()
             .any(|name| naming.schema_type_name(name) == type_name)
     })
-}
-
-fn status_word(status: &str) -> String {
-    let mut chars = status.chars();
-    match chars.next() {
-        Some(first) => first.to_ascii_uppercase().to_string() + chars.as_str(),
-        None => String::new(),
-    }
 }
 
 impl Plugin for TsPlugin {
@@ -454,36 +502,27 @@ fn render_types(
     for op_names in OperationTypes::new(schema_types.naming, spec).iter() {
         let op = op_names.operation();
 
-        for location in [
-            ParameterLocation::Query,
-            ParameterLocation::Path,
-            ParameterLocation::Header,
-        ] {
-            let Some(group_name) = op_names.params(location) else {
-                continue;
-            };
-            write_param_group(
-                &mut out,
-                &group_name,
-                &op.parameters,
-                location,
-                schema_types,
-            )?;
+        for group in &op_names.param_groups {
+            write_param_group(&mut out, group, &op.parameters, schema_types)?;
         }
 
-        for (code, schema) in &op.responses {
-            write_response_type(&mut out, &op_names.response(code), schema, schema_types)?;
+        for status in &op_names.statuses {
+            write_response_type(&mut out, status, schema_types)?;
         }
 
-        if let (Some(alias), Some(code)) = (op_names.success_response(), op_names.success_status())
-        {
-            let _ = writeln!(out, "export type {alias} = {};", op_names.response(code));
+        if let (Some(alias), Some(target)) = (
+            op_names.success_alias(),
+            op_names
+                .success_status()
+                .and_then(|code| op_names.status_type(code)),
+        ) {
+            let _ = writeln!(out, "export type {alias} = {target};");
             out.push('\n');
         }
 
-        if let (Some(request), Some(body)) = (op_names.request(), &op.request_body) {
+        if let (Some(body_name), Some(body)) = (op_names.body(), &op.request_body) {
             let ts = slot_type(body, schema_types, types_cfg.strip_readonly)?;
-            let _ = writeln!(out, "export type {request} = {ts};");
+            let _ = writeln!(out, "export type {body_name} = {ts};");
             out.push('\n');
         }
     }
@@ -493,32 +532,24 @@ fn render_types(
 
 fn write_param_group(
     out: &mut String,
-    group_name: &str,
+    group: &ParamGroup,
     parameters: &[ParameterNode],
-    location: ParameterLocation,
     schema_types: &SchemaTypeNames<'_>,
 ) -> Result<()> {
-    let params: Vec<_> = parameters
-        .iter()
-        .filter(|p| p.location == location)
-        .collect();
-    if params.is_empty() {
-        return Ok(());
-    }
-
     let mut fields = Vec::new();
-    for p in &params {
-        let ts = if let Some(values) = enum_values_of(&p.schema) {
-            let enum_name = format!("{group_name}{}", to_case(&p.name, CaseStyle::PascalCase));
-            let reference = write_inline_enum(out, &enum_name, values, schema_types)?;
-            out.push('\n');
-            reference
-        } else {
-            slot_type(&p.schema, schema_types, false)?
+    for p in parameters.iter().filter(|p| p.location == group.location) {
+        let ts = match (enum_values_of(&p.schema), group.enums.get(&p.name)) {
+            (Some(values), Some(enum_name)) => {
+                let reference = write_inline_enum(out, enum_name, values, schema_types)?;
+                out.push('\n');
+                reference
+            }
+            _ => slot_type(&p.schema, schema_types, false)?,
         };
         fields.push((p.name.as_str(), !p.required, ts));
     }
 
+    let group_name = &group.name;
     let _ = writeln!(out, "export type {group_name} = {{");
     for (name, optional, ts) in fields {
         let key = ts_property_key(name);
@@ -535,18 +566,16 @@ fn write_param_group(
 
 fn write_response_type(
     out: &mut String,
-    type_name: &str,
-    schema: &SchemaNode,
+    status: &StatusType<'_>,
     schema_types: &SchemaTypeNames<'_>,
 ) -> Result<()> {
-    let error_code_name = format!("{type_name}ErrorCode");
-
-    if let Some(values) = collect_error_code_values(schema)
-        && !values.is_empty()
+    let type_name = &status.name;
+    if let (Some(values), Some(error_code_name)) =
+        (collect_error_code_values(status.schema), &status.error_code)
     {
-        let reference = write_inline_enum(out, &error_code_name, &values, schema_types)?;
+        let reference = write_inline_enum(out, error_code_name, &values, schema_types)?;
         out.push('\n');
-        let rewritten = rewrite_error_code_refs(schema, &reference);
+        let rewritten = rewrite_error_code_refs(status.schema, &reference);
         let rewritten = rewritten.without_write_only();
         let ts = slot_type(&rewritten, schema_types, false)?;
         let _ = writeln!(out, "export type {type_name} = {ts};");
@@ -554,7 +583,7 @@ fn write_response_type(
         return Ok(());
     }
 
-    let schema = schema.without_write_only();
+    let schema = status.schema.without_write_only();
     let ts = slot_type(&schema, schema_types, false)?;
     let _ = writeln!(out, "export type {type_name} = {ts};");
     out.push('\n');

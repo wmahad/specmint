@@ -150,12 +150,13 @@ fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<Strin
     }
     let operation_types = OperationTypes::new(naming, spec);
     for names in operation_types.iter() {
-        let operation = names.operation();
-        for status_code in operation.responses.keys() {
-            type_names.insert(names.response(status_code));
-        }
-        type_names.extend(names.success_response());
-        type_names.extend(names.request());
+        type_names.extend(
+            names
+                .statuses()
+                .map(|(_, type_name, _)| type_name.to_string()),
+        );
+        type_names.extend(names.success_alias().map(str::to_string));
+        type_names.extend(names.body().map(str::to_string));
     }
 
     let mut out = String::new();
@@ -186,18 +187,19 @@ fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<Strin
 
     for names in operation_types.iter() {
         let operation = names.operation();
-        for (status_code, schema) in &operation.responses {
-            let type_name = names.response(status_code);
-            let factory = factory_names.name(&type_name);
+        for (_, type_name, schema) in names.statuses() {
+            let factory = factory_names.name(type_name);
             let schema = schema.without_write_only();
-            write_schema_factory(&mut out, &factory, &type_name, None, &schema, &write_ctx)?;
+            write_schema_factory(&mut out, &factory, type_name, None, &schema, &write_ctx)?;
             out.push('\n');
         }
-        if let (Some(type_name), Some(status_code)) =
-            (names.success_response(), names.success_status())
+        if let Some(type_name) = names.success_alias()
+            && let Some(status_type) = names
+                .success_status()
+                .and_then(|code| names.status_type(code))
         {
-            let factory = factory_names.name(&type_name);
-            let status_factory = factory_names.name(&names.response(status_code));
+            let factory = factory_names.name(type_name);
+            let status_factory = factory_names.name(status_type);
             let _ = writeln!(
                 out,
                 "export function {factory}(\n  overrides?: DeepPartial<{type_name}>,\n): {type_name} {{"
@@ -206,12 +208,12 @@ fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<Strin
             let _ = writeln!(out, "}}");
             out.push('\n');
         }
-        if let (Some(type_name), Some(request_body)) = (names.request(), &operation.request_body) {
-            let factory = factory_names.name(&type_name);
+        if let (Some(type_name), Some(request_body)) = (names.body(), &operation.request_body) {
+            let factory = factory_names.name(type_name);
             write_schema_factory(
                 &mut out,
                 &factory,
-                &type_name,
+                type_name,
                 None,
                 request_body,
                 &write_ctx,

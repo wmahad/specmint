@@ -80,16 +80,20 @@ Patterns use Rust's [regex syntax](https://docs.rs/regex/latest/regex/#syntax), 
 
 The ts plugin names each operation's types as kubb v5 does. Factories take the same names (`createListPetsStatus200`, `createListPetsResponse`), and handlers import them. For an operation `listPets`:
 
-| Type                          | kubb v5 (specmint)          | kubb v2 to v4 (specmint before) |
-| ----------------------------- | --------------------------- | ------------------------------- |
-| A response, per status        | `ListPetsStatus200`, `ListPetsStatusDefault` | `ListPets200`, `ListPetsdefault` |
-| The success response          | `ListPetsResponse`          | `ListPetsQueryResponse`, or `MutationResponse` for non-GET |
-| The request body              | `ListPetsBody`              | `ListPetsMutationRequest`, or `QueryRequest` for GET |
-| Query parameters              | `ListPetsQuery`             | `ListPetsQueryParams`           |
-| Path parameters               | `ListPetsPath`              | `ListPetsPathParams`            |
-| Header parameters             | `ListPetsHeaders`           | `ListPetsHeaderParams`          |
+| Type                   | kubb v5 (specmint now)                                            | kubb v2 to v4 (specmint before)                                           |
+| ---------------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| A response, per status | `ListPetsStatus200`, `ListPetsStatus4xx`, `ListPetsStatusDefault` | `ListPets200`, `ListPets4XX`, `ListPetsdefault`                           |
+| The success response   | `ListPetsResponse`                                                | `ListPetsQueryResponse` (GET), `ListPetsMutationResponse` (other methods) |
+| The request body       | `ListPetsBody`                                                    | `ListPetsQueryRequest` (GET), `ListPetsMutationRequest` (other methods)   |
+| Path parameters        | `ListPetsPath`                                                    | `ListPetsPathParams`                                                      |
+| Query parameters       | `ListPetsQuery`                                                   | `ListPetsQueryParams`                                                     |
+| Header parameters      | `ListPetsHeaders`                                                 | `ListPetsHeaderParams`                                                    |
 
-Inline parameter and error-code enums are named after the type they sit in (`ListPetsQueryStatus`, `ListPetsStatus400ErrorCode`). When an operation type's name is already a schema's, it gets a number (`ListPetsBody2`), and the success response is left out when it would only alias the schema it references, both as in kubb v5.
+Handler helpers use the same status names (`listPetsHandlerResponse4xx`, `listPetsHandlerResponseDefault`). Inline parameter and error-code enums are named after the type they sit in (`ListPetsQueryStatus`, `ListPetsStatus400ErrorCode`).
+
+When an operation type's name is already taken by a schema or an earlier operation type, it gets the next free number (`ListPetsBody2`), as kubb v5's renamer does. `ListPetsResponse` is left out when any of the operation's responses, at any status, references the schema of that name; handlers then use the success status type.
+
+kubb v5's `<Op>Responses` (every response keyed by status) and `<Op>Options` types are not written yet; they come with #46.
 
 ### MSW handlers
 
