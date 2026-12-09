@@ -15,33 +15,40 @@ pub enum CycleKind {
 
 pub fn collect_refs(schema: &SchemaNode) -> IndexSet<String> {
     let mut out = IndexSet::new();
-    collect_refs_into(schema, &mut out);
+    collect_refs_into(schema, true, &mut out);
     out
 }
 
-fn collect_refs_into(schema: &SchemaNode, out: &mut IndexSet<String>) {
+fn collect_refs_outside_objects(schema: &SchemaNode) -> IndexSet<String> {
+    let mut out = IndexSet::new();
+    collect_refs_into(schema, false, &mut out);
+    out
+}
+
+fn collect_refs_into(schema: &SchemaNode, into_objects: bool, out: &mut IndexSet<String>) {
     match schema {
         SchemaNode::Ref { name } => {
             out.insert(name.clone());
         }
+        SchemaNode::Object { .. } if !into_objects => {}
         SchemaNode::Object {
             properties,
             additional_properties,
             ..
         } => {
             for prop in properties.values() {
-                collect_refs_into(prop, out);
+                collect_refs_into(prop, into_objects, out);
             }
             if let Some(ap) = additional_properties {
-                collect_refs_into(ap, out);
+                collect_refs_into(ap, into_objects, out);
             }
         }
-        SchemaNode::Array { items, .. } => collect_refs_into(items, out),
+        SchemaNode::Array { items, .. } => collect_refs_into(items, into_objects, out),
         SchemaNode::AllOf { items, .. }
         | SchemaNode::OneOf { items, .. }
         | SchemaNode::AnyOf { items, .. } => {
             for item in items {
-                collect_refs_into(item, out);
+                collect_refs_into(item, into_objects, out);
             }
         }
         SchemaNode::Enum { .. } | SchemaNode::Primitive { .. } | SchemaNode::Unknown { .. } => {}
@@ -109,17 +116,28 @@ pub struct Cycles<'a> {
     schemas: &'a SchemaMap,
     graph: RefGraph,
     circular: IndexSet<String>,
+    circular_without_objects: IndexSet<String>,
 }
 
 impl<'a> Cycles<'a> {
     pub fn new(schemas: &'a SchemaMap) -> Self {
         let graph = build_ref_graph(schemas);
         let circular = find_circular_names(&graph);
+        let graph_without_objects = schemas
+            .iter()
+            .map(|(name, schema)| (name.clone(), collect_refs_outside_objects(schema)))
+            .collect();
+        let circular_without_objects = find_circular_names(&graph_without_objects);
         Self {
             schemas,
             graph,
             circular,
+            circular_without_objects,
         }
+    }
+
+    pub fn is_circular_without_objects(&self, name: &str) -> bool {
+        self.circular_without_objects.contains(name)
     }
 
     pub fn is_circular(&self, name: &str) -> bool {

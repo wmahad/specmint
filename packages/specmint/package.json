@@ -42,7 +42,7 @@
     "clean": "rm -rf *.node index.js index.d.ts dist node_modules .turbo",
     "postinstall": "node -e \"if (require('node:fs').existsSync('dist/postinstall.mjs')) import('./dist/postinstall.mjs')\"",
     "typecheck": "tsc -p .",
-    "test:cli": "node --test test/cli.test.mts test/plugin-dependencies.test.mts test/platform.test.mts test/generated-types.test.mts",
+    "test:cli": "node --test test/cli.test.mts test/plugin-dependencies.test.mts test/platform.test.mts test/generated-types.test.mts test/zod-types.test.mts",
     "generate:types": "node scripts/generate-config-types.mts"
   },
   "devDependencies": {
@@ -53,7 +53,8 @@
     "json-schema-to-typescript": "16.0.0",
     "oxlint": "^1.96.0",
     "tsdown": "0.23.7",
-    "typescript": "7.0.2"
+    "typescript": "7.0.2",
+    "zod": "4.6.7"
   },
   "napi": {
     "binaryName": "specmint"
