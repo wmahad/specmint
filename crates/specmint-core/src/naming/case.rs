@@ -1,5 +1,6 @@
 use heck::{ToLowerCamelCase, ToPascalCase, ToSnakeCase};
 
+use crate::adapter::MediaType;
 use crate::config::{CaseStyle, EnumMemberNamingRule, EnumMemberStrategy, IdentNamingRule};
 
 pub fn to_case(input: &str, style: CaseStyle) -> String {
@@ -19,6 +20,20 @@ pub fn status_code_name(status: &str) -> String {
             format!("{digit}xx")
         }
         _ => to_case(status, CaseStyle::PascalCase),
+    }
+}
+
+pub fn content_type_name(media_type: &MediaType) -> String {
+    match media_type.essence() {
+        "application/x-www-form-urlencoded" => return "FormUrlEncoded".to_string(),
+        "multipart/form-data" => return "FormData".to_string(),
+        _ => {}
+    }
+    let name = to_case(media_type.subtype(), CaseStyle::PascalCase);
+    if name.is_empty() {
+        "Unknown".to_string()
+    } else {
+        name
     }
 }
 

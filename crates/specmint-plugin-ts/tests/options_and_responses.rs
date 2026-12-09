@@ -238,3 +238,101 @@ components:
         "{types}"
     );
 }
+
+fn types_for_responses(responses: &str) -> String {
+    one_file_with_defaults(
+        &TsPlugin,
+        &format!(
+            r##"
+openapi: 3.0.3
+info: {{ title: t, version: "1" }}
+paths:
+  /things:
+    get:
+      operationId: getThing
+      responses:
+{responses}
+components:
+  schemas:
+    Thing:
+      type: object
+      properties:
+        name: {{ type: string }}
+"##
+        ),
+    )
+}
+
+#[test]
+fn a_status_with_one_content_type_that_has_a_schema_stays_the_plain_status_reference() {
+    let types = types_for_responses(
+        r##"        "200":
+          description: ok
+          content:
+            application/json: { schema: { $ref: "#/components/schemas/Thing" } }
+            application/xml: {}"##,
+    );
+
+    assert!(
+        types.contains("export type GetThingResponses = {\n  '200': GetThingStatus200;\n};"),
+        "{types}"
+    );
+    assert!(!types.contains("GetThingStatus200Json"), "{types}");
+}
+
+#[test]
+fn binary_content_types_are_a_blob_and_text_content_types_are_a_string() {
+    let types = types_for_responses(
+        r##"        "200":
+          description: ok
+          content:
+            image/png: { schema: { type: string, format: binary } }
+            application/pdf: { schema: { $ref: "#/components/schemas/Thing" } }
+            text/plain: { schema: { $ref: "#/components/schemas/Thing" } }
+            application/xml: { schema: { $ref: "#/components/schemas/Thing" } }"##,
+    );
+
+    assert!(
+        types.contains("export type GetThingStatus200Pdf = Blob;")
+            && types.contains("export type GetThingStatus200Png = Blob;")
+            && types.contains("export type GetThingStatus200Plain = string;")
+            && types.contains("export type GetThingStatus200Xml = string;"),
+        "{types}"
+    );
+}
+
+#[test]
+fn json_and_vendor_json_content_types_keep_their_schema() {
+    let types = types_for_responses(
+        r##"        "200":
+          description: ok
+          content:
+            application/json: { schema: { $ref: "#/components/schemas/Thing" } }
+            application/vnd.api+json: { schema: { $ref: "#/components/schemas/Thing" } }
+            application/vnd.ms-excel: { schema: { $ref: "#/components/schemas/Thing" } }"##,
+    );
+
+    assert!(
+        types.contains("export type GetThingStatus200Json = Thing;")
+            && types.contains("export type GetThingStatus200VndApiJson = Thing;")
+            && types.contains("export type GetThingStatus200VndMsExcel = Thing;"),
+        "{types}"
+    );
+}
+
+#[test]
+fn content_types_that_differ_only_in_parameters_get_numbered_names() {
+    let types = types_for_responses(
+        r##"        "200":
+          description: ok
+          content:
+            application/json: { schema: { $ref: "#/components/schemas/Thing" } }
+            application/json; charset=utf-8: { schema: { $ref: "#/components/schemas/Thing" } }"##,
+    );
+
+    assert!(
+        types.contains("export type GetThingStatus200Json = Thing;")
+            && types.contains("export type GetThingStatus200Json2 = Thing;"),
+        "{types}"
+    );
+}

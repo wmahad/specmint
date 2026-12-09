@@ -88,12 +88,18 @@ The ts plugin names each operation's types as kubb v5 does. Factories take the s
 | Path parameters        | `ListPetsPath`                                                    | `ListPetsPathParams`                                                      |
 | Query parameters       | `ListPetsQuery`                                                   | `ListPetsQueryParams`                                                     |
 | Header parameters      | `ListPetsHeaders`                                                 | `ListPetsHeaderParams`                                                    |
+| Cookie parameters      | `ListPetsCookies`                                                 | none                                                                      |
+| Response headers       | `ListPetsStatus200Headers`                                        | none                                                                      |
+| Every option           | `ListPetsOptions`                                                 | none                                                                      |
+| Every response         | `ListPetsResponses`                                               | none                                                                      |
+| A request body per content type  | `ListPetsBodyJson`, `ListPetsBodyFormData`              | none                                                                      |
+| A response per content type      | `ListPetsStatus200Json`, `ListPetsStatus200Xml`         | none                                                                      |
 
 Handler helpers use the same status names (`listPetsHandlerResponse4xx`, `listPetsHandlerResponseDefault`). Inline parameter and error-code enums are named after the type they sit in (`ListPetsQueryStatus`, `ListPetsStatus400ErrorCode`).
 
 When an operation type's name is already taken by a schema or an earlier operation type, it gets the next free number (`ListPetsBody2`), as kubb v5's renamer does. `ListPetsResponse` is left out when any of the operation's responses, at any status, references the schema of that name; handlers then use the success status type.
 
-kubb v5's `<Op>Responses` (every response keyed by status) and `<Op>Options` types are not written yet; they come with #46.
+The ts plugin also writes kubb v5's `<Op>Options` and `<Op>Responses` types and the per-content-type types (`<Op>Body<Type>`, `<Op>Status<code><Type>`) for a body or response with several content types that have a schema, so factories, handlers and your own client code can name them.
 
 ### Validation
 

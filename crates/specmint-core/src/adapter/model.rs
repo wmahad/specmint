@@ -42,7 +42,42 @@ pub struct MediaContent {
     pub schema: Option<SchemaNode>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+impl MediaContent {
+    pub fn media_type(&self) -> MediaType {
+        MediaType::parse(&self.content_type)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaType {
+    essence: String,
+}
+
+impl MediaType {
+    pub fn parse(content_type: &str) -> Self {
+        let essence = content_type.split(';').next().unwrap_or_default();
+        Self {
+            essence: essence.trim().to_ascii_lowercase(),
+        }
+    }
+
+    pub fn essence(&self) -> &str {
+        &self.essence
+    }
+
+    pub fn subtype(&self) -> &str {
+        self.essence
+            .rsplit_once('/')
+            .map_or(self.essence.as_str(), |(_, subtype)| subtype)
+    }
+
+    pub fn is_json(&self) -> bool {
+        matches!(self.essence.as_str(), "application/json" | "text/json")
+            || self.essence.ends_with("+json")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ParameterNode {
     pub name: String,
     pub location: ParameterLocation,
@@ -59,7 +94,7 @@ pub enum ParameterLocation {
     Cookie,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SchemaNode {
     Ref {
@@ -232,7 +267,7 @@ pub struct Constraints {
     pub number: NumberBounds,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Discriminator {
     pub property_name: String,
     pub mapping: IndexMap<String, String>,

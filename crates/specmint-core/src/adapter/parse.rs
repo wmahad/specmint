@@ -387,13 +387,7 @@ fn convert_response_headers(
         let Some(header) = resolved else {
             continue;
         };
-        let schema = match &header.format {
-            ParameterSchemaOrContent::Schema(schema) => convert_ref_or_schema(schema, name)?,
-            ParameterSchemaOrContent::Content(content) => first_media_schema(content)
-                .map(|s| convert_ref_or_schema(s, name))
-                .transpose()?
-                .unwrap_or_else(default_string_primitive),
-        };
+        let schema = parameter_schema(&header.format, name)?;
         out.push(ParameterNode {
             name: name.clone(),
             location: ParameterLocation::Header,
@@ -440,10 +434,21 @@ fn convert_parameter(
     };
 
     let required = data.required || location == ParameterLocation::Path;
-    let schema = match &data.format {
-        ParameterSchemaOrContent::Schema(schema) => convert_ref_or_schema(schema, &data.name)?,
+    let schema = parameter_schema(&data.format, &data.name)?;
+
+    Ok(Some(ParameterNode {
+        name: data.name.clone(),
+        location,
+        required,
+        schema,
+    }))
+}
+
+fn parameter_schema(format: &ParameterSchemaOrContent, name: &str) -> Result<SchemaNode> {
+    Ok(match format {
+        ParameterSchemaOrContent::Schema(schema) => convert_ref_or_schema(schema, name)?,
         ParameterSchemaOrContent::Content(content) => first_media_schema(content)
-            .map(|s| convert_ref_or_schema(s, &data.name))
+            .map(|s| convert_ref_or_schema(s, name))
             .transpose()?
             .unwrap_or_else(|| {
                 primitive(
@@ -454,14 +459,7 @@ fn convert_parameter(
                     None,
                 )
             }),
-    };
-
-    Ok(Some(ParameterNode {
-        name: data.name.clone(),
-        location,
-        required,
-        schema,
-    }))
+    })
 }
 
 fn length_bounds(min: Option<usize>, max: Option<usize>) -> LengthBounds {

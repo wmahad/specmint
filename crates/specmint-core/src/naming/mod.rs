@@ -5,6 +5,7 @@ use regex::Regex;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use crate::adapter::MediaType;
 use crate::config::{
     AffixNamingPatch, AffixNamingRule, CaseStyle, EnumMemberNamingRule, IdentNamingRule,
     NamingConfig, NamingOverride, OverrideKind, OverrideMatch,
@@ -12,8 +13,8 @@ use crate::config::{
 use crate::error::{Error, Result};
 
 pub use case::{
-    apply_ident_rule, enum_member_name as enum_member_name_with_rule, is_valid_ts_identifier,
-    schema_type_name, to_case,
+    apply_ident_rule, content_type_name, enum_member_name as enum_member_name_with_rule,
+    is_valid_ts_identifier, schema_type_name, to_case,
 };
 
 pub trait Override {
@@ -204,6 +205,10 @@ impl Naming {
 
     pub fn status_code_name(&self, status: &str) -> String {
         case::status_code_name(status)
+    }
+
+    pub fn content_type_name(&self, media_type: &MediaType) -> String {
+        case::content_type_name(media_type)
     }
 
     pub fn operation_type_base(&self, operation_id: &str) -> String {
