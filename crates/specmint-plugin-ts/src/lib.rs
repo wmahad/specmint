@@ -1505,8 +1505,9 @@ fn array_item_shape(
         | SchemaNode::Array { nullable: true, .. }
         | SchemaNode::Enum { nullable: true, .. }
         | SchemaNode::Primitive { nullable: true, .. } => ArrayItemShape::UnionOrIntersection,
-        SchemaNode::Enum { values, .. } if values.len() > 1 => ArrayItemShape::UnionOrIntersection,
-        SchemaNode::Enum { values, .. } if values.iter().any(|v| matches!(v, EnumValue::Null)) => {
+        SchemaNode::Enum { values, .. }
+            if values.len() > 1 || values.iter().any(|v| matches!(v, EnumValue::Null)) =>
+        {
             ArrayItemShape::UnionOrIntersection
         }
         _ => ArrayItemShape::Plain,

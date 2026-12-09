@@ -537,3 +537,81 @@ fn nullable_array_items_keep_their_null_as_kubb_v5_writes_them() {
         }
     }
 }
+
+#[test]
+fn nested_nullable_arrays_and_inline_enum_items_keep_their_null() {
+    let yaml = r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:
+    Pet:
+      type: object
+      properties:
+        nested:
+          type: array
+          items:
+            type: array
+            nullable: true
+            items: { type: string, nullable: true }
+        kinds:
+          type: array
+          items: { type: string, enum: [a, b], nullable: true }
+"##;
+    let types = one_file(&TsPlugin, &spec(yaml), &config(json!({})));
+    assert!(
+        types.contains("  nested?: ((string | null)[] | null)[];"),
+        "{types}"
+    );
+    assert!(types.contains("  kinds?: ('a' | 'b' | null)[];"), "{types}");
+}
+
+#[test]
+fn a_ref_item_to_a_nullable_component_stays_a_plain_array_even_when_stripping_readonly() {
+    let yaml = r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths:
+  /pets:
+    post:
+      operationId: createPet
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                tags:
+                  type: array
+                  items: { $ref: "#/components/schemas/Tag" }
+                labels:
+                  type: array
+                  items: { $ref: "#/components/schemas/Label" }
+      responses:
+        "200": { description: ok }
+components:
+  schemas:
+    Tag:
+      type: string
+      nullable: true
+    Label:
+      type: object
+      nullable: true
+      properties:
+        name: { type: string }
+    Pet:
+      type: object
+      properties:
+        tags:
+          type: array
+          items: { $ref: "#/components/schemas/Tag" }
+"##;
+    let types = one_file(&TsPlugin, &spec(yaml), &config(json!({})));
+    assert!(types.contains("  tags?: Tag[];"), "{types}");
+    assert!(!types.contains("(Tag)[]"), "{types}");
+    assert!(
+        types.contains("  tags?: Tag[];\n  labels?: ({\n  name?: string;\n} | null)[];"),
+        "{types}"
+    );
+}
