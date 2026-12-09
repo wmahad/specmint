@@ -1,15 +1,328 @@
 {
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "root": {
+      "type": "string",
+      "default": null
+    },
+    "input": {
+      "$ref": "#/$defs/Input"
+    },
+    "cache": {
+      "$ref": "#/$defs/CacheConfig"
+    },
+    "output": {
+      "$ref": "#/$defs/OutputConfig"
+    },
+    "adapter": {
+      "$ref": "#/$defs/AdapterConfig"
+    },
+    "naming": {
+      "$ref": "#/$defs/NamingConfig"
+    },
+    "include": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Filter"
+      }
+    },
+    "exclude": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Filter"
+      }
+    },
+    "plugins": {
+      "type": "object",
+      "properties": {
+        "ts": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/TsOptions"
+            }
+          ]
+        },
+        "faker": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/FakerOptions"
+            }
+          ]
+        },
+        "msw": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/MswOptions"
+            }
+          ]
+        },
+        "zod": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/ZodOptions"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "input",
+    "output"
+  ],
+  "title": "Config",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$defs": {
+    "Input": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "object",
+          "additionalProperties": true
+        }
+      ]
+    },
+    "CacheConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "dir": {
+          "type": "string",
+          "default": ".cache/openapi"
+        },
+        "useEtag": {
+          "type": "boolean",
+          "default": true
+        },
+        "useContentHash": {
+          "type": "boolean",
+          "default": true
+        }
+      }
+    },
+    "OutputConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "clean": {
+          "type": "boolean",
+          "default": false
+        },
+        "banner": {
+          "type": "string",
+          "default": null
+        },
+        "footer": {
+          "type": "string",
+          "default": null
+        },
+        "defaultBanner": {
+          "$ref": "#/$defs/DefaultBanner"
+        },
+        "extension": {
+          "$ref": "#/$defs/ExtensionMap"
+        }
+      },
+      "required": [
+        "path"
+      ]
+    },
+    "DefaultBanner": {
+      "enum": [
+        "simple",
+        "full",
+        false
+      ],
+      "default": "simple"
+    },
+    "ExtensionMap": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        ".ts": {
+          "$ref": "#/$defs/ImportExtension"
+        }
+      }
+    },
+    "ImportExtension": {
+      "enum": [
+        "",
+        ".js",
+        ".ts"
+      ],
+      "default": ""
+    },
     "AdapterConfig": {
+      "type": "object",
       "additionalProperties": false,
       "properties": {
         "validate": {
           "$ref": "#/$defs/Validation"
         }
-      },
-      "type": "object"
+      }
     },
-    "AffixNamingPatch": {
+    "Validation": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "const": "strict"
+        }
+      ],
+      "default": true
+    },
+    "NamingConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schema": {
+          "$ref": "#/$defs/IdentNamingRule"
+        },
+        "enumMember": {
+          "$ref": "#/$defs/EnumMemberNamingRule"
+        },
+        "operation": {
+          "$ref": "#/$defs/IdentNamingRule"
+        },
+        "overrides": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NamingOverride"
+          }
+        }
+      }
+    },
+    "IdentNamingRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "case": {
+          "$ref": "#/$defs/CaseStyle"
+        },
+        "prefix": {
+          "type": "string",
+          "default": ""
+        },
+        "suffix": {
+          "type": "string",
+          "default": ""
+        },
+        "preserveValidIdentifier": {
+          "type": "boolean",
+          "default": true
+        }
+      }
+    },
+    "CaseStyle": {
+      "type": "string",
+      "enum": [
+        "PascalCase",
+        "CamelCase",
+        "SnakeCase"
+      ]
+    },
+    "EnumMemberNamingRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "strategy": {
+          "$ref": "#/$defs/EnumMemberStrategy"
+        },
+        "case": {
+          "$ref": "#/$defs/CaseStyle"
+        },
+        "digitPrefix": {
+          "type": "boolean",
+          "default": true
+        },
+        "preserveScreamingSnake": {
+          "type": "boolean",
+          "default": true
+        },
+        "preserveAllCaps": {
+          "type": "boolean",
+          "default": true
+        }
+      }
+    },
+    "EnumMemberStrategy": {
+      "type": "string",
+      "enum": [
+        "kubbCompat",
+        "case",
+        "preserve"
+      ]
+    },
+    "NamingOverride": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "match": {
+          "$ref": "#/$defs/OverrideMatch"
+        },
+        "rename": {
+          "type": "string",
+          "default": null
+        },
+        "schema": {
+          "$ref": "#/$defs/IdentNamingPatch"
+        },
+        "enumMember": {
+          "$ref": "#/$defs/EnumMemberNamingPatch"
+        },
+        "operation": {
+          "$ref": "#/$defs/IdentNamingPatch"
+        }
+      },
+      "required": [
+        "match"
+      ]
+    },
+    "OverrideMatch": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/OverrideKind"
+        },
+        "pattern": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "pattern"
+      ]
+    },
+    "OverrideKind": {
+      "type": "string",
+      "enum": [
+        "schemaName",
+        "operationId"
+      ]
+    },
+    "IdentNamingPatch": {
+      "type": "object",
       "additionalProperties": false,
       "properties": {
         "case": {
@@ -20,177 +333,189 @@
         },
         "suffix": {
           "type": "string"
+        },
+        "preserveValidIdentifier": {
+          "type": "boolean"
+        }
+      }
+    },
+    "EnumMemberNamingPatch": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "strategy": {
+          "$ref": "#/$defs/EnumMemberStrategy"
+        },
+        "case": {
+          "$ref": "#/$defs/CaseStyle"
+        },
+        "digitPrefix": {
+          "type": "boolean"
+        },
+        "preserveScreamingSnake": {
+          "type": "boolean"
+        },
+        "preserveAllCaps": {
+          "type": "boolean"
+        }
+      }
+    },
+    "Filter": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/FilterType"
+        },
+        "pattern": {
+          "type": "string"
         }
       },
-      "type": "object"
+      "required": [
+        "type",
+        "pattern"
+      ]
     },
-    "AffixOverride": {
+    "FilterType": {
+      "type": "string",
+      "enum": [
+        "tag",
+        "operationId",
+        "path",
+        "method",
+        "contentType",
+        "schemaName"
+      ]
+    },
+    "TsOptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "output": {
+          "$ref": "#/$defs/PluginOutput"
+        },
+        "enum": {
+          "$ref": "#/$defs/EnumOptions"
+        },
+        "syntaxType": {
+          "$ref": "#/$defs/ObjectSyntax"
+        },
+        "stripReadonly": {
+          "type": "boolean",
+          "default": true
+        },
+        "compact": {
+          "type": "boolean",
+          "default": true
+        },
+        "overrides": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TsOverride"
+          }
+        }
+      }
+    },
+    "PluginOutput": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "banner": {
+          "type": "string",
+          "default": null
+        },
+        "footer": {
+          "type": "string",
+          "default": null
+        }
+      },
+      "required": [
+        "path"
+      ]
+    },
+    "EnumOptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/EnumStyle"
+        }
+      }
+    },
+    "EnumStyle": {
+      "type": "string",
+      "enum": [
+        "enum",
+        "literal",
+        "asConst"
+      ]
+    },
+    "ObjectSyntax": {
+      "type": "string",
+      "enum": [
+        "type",
+        "interface"
+      ]
+    },
+    "TsOverride": {
+      "type": "object",
       "additionalProperties": false,
       "properties": {
         "match": {
           "$ref": "#/$defs/OverrideMatch"
         },
-        "naming": {
-          "$ref": "#/$defs/AffixNamingPatch"
+        "enum": {
+          "$ref": "#/$defs/EnumOverride"
+        },
+        "syntaxType": {
+          "$ref": "#/$defs/ObjectSyntax"
         }
       },
       "required": [
-        "match",
-        "naming"
-      ],
-      "type": "object"
-    },
-    "CacheConfig": {
-      "additionalProperties": false,
-      "properties": {
-        "dir": {
-          "default": ".cache/openapi",
-          "type": "string"
-        },
-        "useContentHash": {
-          "default": true,
-          "type": "boolean"
-        },
-        "useEtag": {
-          "default": true,
-          "type": "boolean"
-        }
-      },
-      "type": "object"
-    },
-    "CaseStyle": {
-      "enum": [
-        "PascalCase",
-        "CamelCase",
-        "SnakeCase"
-      ],
-      "type": "string"
-    },
-    "Coercion": {
-      "anyOf": [
-        {
-          "type": "boolean"
-        },
-        {
-          "$ref": "#/$defs/CoercionPick"
-        }
+        "match"
       ]
-    },
-    "CoercionPick": {
-      "additionalProperties": false,
-      "properties": {
-        "dates": {
-          "default": false,
-          "type": "boolean"
-        },
-        "numbers": {
-          "default": false,
-          "type": "boolean"
-        },
-        "strings": {
-          "default": false,
-          "type": "boolean"
-        }
-      },
-      "type": "object"
-    },
-    "DefaultBanner": {
-      "default": "simple",
-      "enum": [
-        "simple",
-        "full",
-        false
-      ]
-    },
-    "EnumMemberNamingPatch": {
-      "additionalProperties": false,
-      "properties": {
-        "case": {
-          "$ref": "#/$defs/CaseStyle"
-        },
-        "digitPrefix": {
-          "type": "boolean"
-        },
-        "preserveAllCaps": {
-          "type": "boolean"
-        },
-        "preserveScreamingSnake": {
-          "type": "boolean"
-        },
-        "strategy": {
-          "$ref": "#/$defs/EnumMemberStrategy"
-        }
-      },
-      "type": "object"
-    },
-    "EnumMemberNamingRule": {
-      "additionalProperties": false,
-      "properties": {
-        "case": {
-          "$ref": "#/$defs/CaseStyle"
-        },
-        "digitPrefix": {
-          "default": true,
-          "type": "boolean"
-        },
-        "preserveAllCaps": {
-          "default": true,
-          "type": "boolean"
-        },
-        "preserveScreamingSnake": {
-          "default": true,
-          "type": "boolean"
-        },
-        "strategy": {
-          "$ref": "#/$defs/EnumMemberStrategy"
-        }
-      },
-      "type": "object"
-    },
-    "EnumMemberStrategy": {
-      "enum": [
-        "kubbCompat",
-        "case",
-        "preserve"
-      ],
-      "type": "string"
-    },
-    "EnumOptions": {
-      "additionalProperties": false,
-      "properties": {
-        "type": {
-          "$ref": "#/$defs/EnumStyle"
-        }
-      },
-      "type": "object"
     },
     "EnumOverride": {
+      "type": "object",
       "additionalProperties": false,
       "properties": {
         "type": {
           "$ref": "#/$defs/EnumStyle"
         }
-      },
-      "type": "object"
+      }
     },
-    "EnumStyle": {
-      "enum": [
-        "enum",
-        "literal",
-        "asConst"
-      ],
-      "type": "string"
-    },
-    "ExtensionMap": {
+    "FakerOptions": {
+      "type": "object",
       "additionalProperties": false,
       "properties": {
-        ".ts": {
-          "$ref": "#/$defs/ImportExtension"
+        "output": {
+          "$ref": "#/$defs/PluginOutput"
+        },
+        "seed": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 2
+        },
+        "locale": {
+          "$ref": "#/$defs/FakerLocale"
+        },
+        "naming": {
+          "$ref": "#/$defs/AffixNamingPatch"
+        },
+        "overrides": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AffixOverride"
+          }
         }
-      },
-      "type": "object"
+      }
     },
     "FakerLocale": {
+      "type": "string",
       "enum": [
         "af_ZA",
         "ar",
@@ -268,480 +593,155 @@
         "zh_CN",
         "zh_TW",
         "zu_ZA"
-      ],
-      "type": "string"
+      ]
     },
-    "FakerOptions": {
+    "AffixNamingPatch": {
+      "type": "object",
       "additionalProperties": false,
       "properties": {
-        "locale": {
-          "$ref": "#/$defs/FakerLocale"
+        "case": {
+          "$ref": "#/$defs/CaseStyle"
+        },
+        "prefix": {
+          "type": "string"
+        },
+        "suffix": {
+          "type": "string"
+        }
+      }
+    },
+    "AffixOverride": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "match": {
+          "$ref": "#/$defs/OverrideMatch"
         },
         "naming": {
           "$ref": "#/$defs/AffixNamingPatch"
-        },
-        "output": {
-          "$ref": "#/$defs/PluginOutput"
-        },
-        "overrides": {
-          "items": {
-            "$ref": "#/$defs/AffixOverride"
-          },
-          "type": "array"
-        },
-        "seed": {
-          "default": 2,
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        }
-      },
-      "type": "object"
-    },
-    "Filter": {
-      "additionalProperties": false,
-      "properties": {
-        "pattern": {
-          "type": "string"
-        },
-        "type": {
-          "$ref": "#/$defs/FilterType"
         }
       },
       "required": [
-        "type",
-        "pattern"
-      ],
-      "type": "object"
-    },
-    "FilterType": {
-      "enum": [
-        "tag",
-        "operationId",
-        "path",
-        "method",
-        "contentType",
-        "schemaName"
-      ],
-      "type": "string"
-    },
-    "GuidType": {
-      "enum": [
-        "uuid",
-        "guid"
-      ],
-      "type": "string"
-    },
-    "IdentNamingPatch": {
-      "additionalProperties": false,
-      "properties": {
-        "case": {
-          "$ref": "#/$defs/CaseStyle"
-        },
-        "prefix": {
-          "type": "string"
-        },
-        "preserveValidIdentifier": {
-          "type": "boolean"
-        },
-        "suffix": {
-          "type": "string"
-        }
-      },
-      "type": "object"
-    },
-    "IdentNamingRule": {
-      "additionalProperties": false,
-      "properties": {
-        "case": {
-          "$ref": "#/$defs/CaseStyle"
-        },
-        "prefix": {
-          "default": "",
-          "type": "string"
-        },
-        "preserveValidIdentifier": {
-          "default": true,
-          "type": "boolean"
-        },
-        "suffix": {
-          "default": "",
-          "type": "string"
-        }
-      },
-      "type": "object"
-    },
-    "ImportExtension": {
-      "default": "",
-      "enum": [
-        "",
-        ".js",
-        ".ts"
-      ]
-    },
-    "Input": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "additionalProperties": true,
-          "type": "object"
-        }
+        "match",
+        "naming"
       ]
     },
     "MswOptions": {
+      "type": "object",
       "additionalProperties": false,
       "properties": {
+        "output": {
+          "$ref": "#/$defs/PluginOutput"
+        },
+        "parser": {
+          "$ref": "#/$defs/MswParser"
+        },
         "baseURL": {
-          "default": "*",
-          "type": "string"
+          "type": "string",
+          "default": "*"
         },
         "handlers": {
-          "default": false,
-          "type": "boolean"
+          "type": "boolean",
+          "default": false
         },
         "naming": {
           "$ref": "#/$defs/AffixNamingPatch"
         },
-        "output": {
-          "$ref": "#/$defs/PluginOutput"
-        },
         "overrides": {
+          "type": "array",
           "items": {
             "$ref": "#/$defs/AffixOverride"
-          },
-          "type": "array"
-        },
-        "parser": {
-          "$ref": "#/$defs/MswParser"
+          }
         }
-      },
-      "type": "object"
+      }
     },
     "MswParser": {
+      "type": "string",
       "enum": [
         "faker",
         "data"
-      ],
-      "type": "string"
+      ]
     },
-    "NamingConfig": {
+    "ZodOptions": {
+      "type": "object",
       "additionalProperties": false,
       "properties": {
-        "enumMember": {
-          "$ref": "#/$defs/EnumMemberNamingRule"
-        },
-        "operation": {
-          "$ref": "#/$defs/IdentNamingRule"
-        },
-        "overrides": {
-          "items": {
-            "$ref": "#/$defs/NamingOverride"
-          },
-          "type": "array"
-        },
-        "schema": {
-          "$ref": "#/$defs/IdentNamingRule"
-        }
-      },
-      "type": "object"
-    },
-    "NamingOverride": {
-      "additionalProperties": false,
-      "properties": {
-        "enumMember": {
-          "$ref": "#/$defs/EnumMemberNamingPatch"
-        },
-        "match": {
-          "$ref": "#/$defs/OverrideMatch"
-        },
-        "operation": {
-          "$ref": "#/$defs/IdentNamingPatch"
-        },
-        "rename": {
-          "default": null,
-          "type": "string"
-        },
-        "schema": {
-          "$ref": "#/$defs/IdentNamingPatch"
-        }
-      },
-      "required": [
-        "match"
-      ],
-      "type": "object"
-    },
-    "ObjectSyntax": {
-      "enum": [
-        "type",
-        "interface"
-      ],
-      "type": "string"
-    },
-    "OneOfType": {
-      "enum": [
-        "union",
-        "xor"
-      ],
-      "type": "string"
-    },
-    "OutputConfig": {
-      "additionalProperties": false,
-      "properties": {
-        "banner": {
-          "default": null,
-          "type": "string"
-        },
-        "clean": {
-          "default": false,
-          "type": "boolean"
-        },
-        "defaultBanner": {
-          "$ref": "#/$defs/DefaultBanner"
-        },
-        "extension": {
-          "$ref": "#/$defs/ExtensionMap"
-        },
-        "footer": {
-          "default": null,
-          "type": "string"
-        },
-        "path": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "path"
-      ],
-      "type": "object"
-    },
-    "OverrideKind": {
-      "enum": [
-        "schemaName",
-        "operationId"
-      ],
-      "type": "string"
-    },
-    "OverrideMatch": {
-      "additionalProperties": false,
-      "properties": {
-        "kind": {
-          "$ref": "#/$defs/OverrideKind"
-        },
-        "pattern": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "kind",
-        "pattern"
-      ],
-      "type": "object"
-    },
-    "PluginOutput": {
-      "additionalProperties": false,
-      "properties": {
-        "banner": {
-          "default": null,
-          "type": "string"
-        },
-        "footer": {
-          "default": null,
-          "type": "string"
-        },
-        "path": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "path"
-      ],
-      "type": "object"
-    },
-    "RegexType": {
-      "enum": [
-        "literal",
-        "constructor"
-      ],
-      "type": "string"
-    },
-    "TsOptions": {
-      "additionalProperties": false,
-      "properties": {
-        "compact": {
-          "default": true,
-          "type": "boolean"
-        },
-        "enum": {
-          "$ref": "#/$defs/EnumOptions"
-        },
         "output": {
           "$ref": "#/$defs/PluginOutput"
         },
-        "overrides": {
-          "items": {
-            "$ref": "#/$defs/TsOverride"
-          },
-          "type": "array"
+        "importPath": {
+          "type": "string",
+          "default": "zod"
         },
-        "stripReadonly": {
-          "default": true,
-          "type": "boolean"
+        "inferred": {
+          "type": "boolean",
+          "default": false
         },
-        "syntaxType": {
-          "$ref": "#/$defs/ObjectSyntax"
-        }
-      },
-      "type": "object"
-    },
-    "TsOverride": {
-      "additionalProperties": false,
-      "properties": {
-        "enum": {
-          "$ref": "#/$defs/EnumOverride"
+        "naming": {
+          "$ref": "#/$defs/AffixNamingPatch"
         },
-        "match": {
-          "$ref": "#/$defs/OverrideMatch"
-        },
-        "syntaxType": {
-          "$ref": "#/$defs/ObjectSyntax"
-        }
-      },
-      "required": [
-        "match"
-      ],
-      "type": "object"
-    },
-    "Validation": {
-      "anyOf": [
-        {
-          "type": "boolean"
-        },
-        {
-          "const": "strict"
-        }
-      ],
-      "default": true
-    },
-    "ZodOptions": {
-      "additionalProperties": false,
-      "properties": {
         "coercion": {
           "$ref": "#/$defs/Coercion"
         },
         "guidType": {
           "$ref": "#/$defs/GuidType"
         },
-        "importPath": {
-          "default": "zod",
-          "type": "string"
-        },
-        "inferred": {
-          "default": false,
-          "type": "boolean"
-        },
-        "naming": {
-          "$ref": "#/$defs/AffixNamingPatch"
+        "regexType": {
+          "$ref": "#/$defs/RegexType"
         },
         "oneOfType": {
           "$ref": "#/$defs/OneOfType"
-        },
-        "output": {
-          "$ref": "#/$defs/PluginOutput"
-        },
-        "regexType": {
-          "$ref": "#/$defs/RegexType"
         }
-      },
-      "type": "object"
-    }
-  },
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "additionalProperties": false,
-  "properties": {
-    "adapter": {
-      "$ref": "#/$defs/AdapterConfig"
+      }
     },
-    "cache": {
-      "$ref": "#/$defs/CacheConfig"
+    "Coercion": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "$ref": "#/$defs/CoercionPick"
+        }
+      ]
     },
-    "exclude": {
-      "items": {
-        "$ref": "#/$defs/Filter"
-      },
-      "type": "array"
-    },
-    "include": {
-      "items": {
-        "$ref": "#/$defs/Filter"
-      },
-      "type": "array"
-    },
-    "input": {
-      "$ref": "#/$defs/Input"
-    },
-    "naming": {
-      "$ref": "#/$defs/NamingConfig"
-    },
-    "output": {
-      "$ref": "#/$defs/OutputConfig"
-    },
-    "plugins": {
+    "CoercionPick": {
+      "type": "object",
       "additionalProperties": false,
       "properties": {
-        "faker": {
-          "anyOf": [
-            {
-              "type": "boolean"
-            },
-            {
-              "$ref": "#/$defs/FakerOptions"
-            }
-          ]
+        "dates": {
+          "type": "boolean",
+          "default": false
         },
-        "msw": {
-          "anyOf": [
-            {
-              "type": "boolean"
-            },
-            {
-              "$ref": "#/$defs/MswOptions"
-            }
-          ]
+        "strings": {
+          "type": "boolean",
+          "default": false
         },
-        "ts": {
-          "anyOf": [
-            {
-              "type": "boolean"
-            },
-            {
-              "$ref": "#/$defs/TsOptions"
-            }
-          ]
-        },
-        "zod": {
-          "anyOf": [
-            {
-              "type": "boolean"
-            },
-            {
-              "$ref": "#/$defs/ZodOptions"
-            }
-          ]
+        "numbers": {
+          "type": "boolean",
+          "default": false
         }
-      },
-      "type": "object"
+      }
     },
-    "root": {
-      "default": null,
-      "type": "string"
+    "GuidType": {
+      "type": "string",
+      "enum": [
+        "uuid",
+        "guid"
+      ]
+    },
+    "RegexType": {
+      "type": "string",
+      "enum": [
+        "literal",
+        "constructor"
+      ]
+    },
+    "OneOfType": {
+      "type": "string",
+      "enum": [
+        "union",
+        "xor"
+      ]
     }
-  },
-  "required": [
-    "input",
-    "output"
-  ],
-  "title": "Config",
-  "type": "object"
+  }
 }

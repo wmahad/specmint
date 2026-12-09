@@ -33,7 +33,7 @@ pub fn config_schema() -> serde_json::Value {
     schema["$defs"]
         .as_object_mut()
         .expect("root_schema_for writes $defs as an object")
-        .remove("PluginsConfig");
+        .shift_remove("PluginsConfig");
     schema["properties"]["plugins"] = serde_json::json!({
         "type": "object",
         "properties": plugins,
@@ -57,7 +57,7 @@ fn without_null(schema: &mut serde_json::Value) {
                 choices.retain(|choice| choice != &serde_json::json!({ "type": "null" }));
                 if let [only] = choices.as_slice() {
                     let only = only.clone();
-                    map.remove("anyOf");
+                    map.shift_remove("anyOf");
                     if let serde_json::Value::Object(fields) = only {
                         map.extend(fields);
                     }

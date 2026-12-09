@@ -23,7 +23,7 @@ indexmap = "2"
 regex = "1"
 schemars = "1.2.3"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
 specmint = { path = "crates/specmint-core" }
 specmint-plugin-faker = { path = "crates/specmint-plugin-faker" }
 specmint-plugin-msw = { path = "crates/specmint-plugin-msw" }

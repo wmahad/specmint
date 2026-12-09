@@ -32,6 +32,7 @@ pub fn parse_and_validate(
 
 pub(crate) fn load_openapi(bytes: &[u8]) -> Result<OpenAPI> {
     let mut doc = load_document(bytes)?;
+    order_keys_as_javascript_does(&mut doc);
     rewrite_const_to_enum(&mut doc);
     rewrite_nullable_type_arrays(&mut doc);
     rewrite_numeric_exclusive_bounds(&mut doc);
@@ -148,6 +149,32 @@ fn load_document(bytes: &[u8]) -> Result<Value> {
     }
 }
 
+fn order_keys_as_javascript_does(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            if map.keys().any(|key| array_index(key).is_some()) {
+                let mut entries: Vec<(String, Value)> = std::mem::take(map).into_iter().collect();
+                entries.sort_by_key(|(key, _)| array_index(key).map_or((1, 0), |index| (0, index)));
+                map.extend(entries);
+            }
+            for child in map.values_mut() {
+                order_keys_as_javascript_does(child);
+            }
+        }
+        Value::Array(items) => {
+            for child in items {
+                order_keys_as_javascript_does(child);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn array_index(key: &str) -> Option<u32> {
+    let index: u32 = key.parse().ok()?;
+    (index < u32::MAX && index.to_string() == key).then_some(index)
+}
+
 fn looks_like_json(bytes: &[u8]) -> bool {
     bytes
         .iter()
@@ -158,7 +185,7 @@ fn looks_like_json(bytes: &[u8]) -> bool {
 pub(crate) fn rewrite_const_to_enum(value: &mut Value) {
     match value {
         Value::Object(map) => {
-            if let Some(c) = map.remove("const") {
+            if let Some(c) = map.shift_remove("const") {
                 if !map.contains_key("enum") {
                     map.insert("enum".into(), Value::Array(vec![c]));
                 }
@@ -224,11 +251,11 @@ pub(crate) fn rewrite_numeric_exclusive_bounds(value: &mut Value) {
                 };
                 let inclusive = map.get(bound_key).and_then(Value::as_f64);
                 if inclusive.is_none_or(|inclusive| tighter(&exclusive, &inclusive)) {
-                    let number = map.remove(exclusive_key).unwrap_or(Value::Null);
+                    let number = map.shift_remove(exclusive_key).unwrap_or(Value::Null);
                     map.insert(bound_key.into(), number);
                     map.insert(exclusive_key.into(), Value::Bool(true));
                 } else {
-                    map.remove(exclusive_key);
+                    map.shift_remove(exclusive_key);
                 }
             }
             for child in map.values_mut() {
