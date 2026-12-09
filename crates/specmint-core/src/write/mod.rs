@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use crate::config::Config;
+use crate::config::OutputConfig;
 use crate::error::{Error, Result};
 use crate::plugin::OutputFile;
 
@@ -54,7 +54,17 @@ pub fn outputs_exist(output_dir: &Path, relative_files: &[PathBuf]) -> bool {
         .all(|rel| output_dir.join(rel).is_file())
 }
 
-pub fn relative_import(config: &Config, file: &str) -> String {
-    let extension = config.output.extension.ts.as_str();
-    format!("./{}{extension}", file.trim_end_matches(".ts"))
+pub fn relative_import(output: &OutputConfig, file: &str) -> String {
+    import_specifier(output, &format!("./{file}"))
+}
+
+pub fn import_specifier(output: &OutputConfig, specifier: &str) -> String {
+    if !specifier.starts_with("./") && !specifier.starts_with("../") {
+        return specifier.to_string();
+    }
+    let bare = specifier
+        .strip_suffix(".ts")
+        .or_else(|| specifier.strip_suffix(".js"))
+        .unwrap_or(specifier);
+    format!("{bare}{}", output.extension.ts.as_str())
 }

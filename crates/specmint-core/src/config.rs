@@ -105,34 +105,60 @@ pub struct OutputConfig {
     #[serde(default)]
     pub default_banner: DefaultBanner,
     #[serde(default)]
-    pub extension: ImportExtensions,
+    pub extension: ExtensionMap,
 }
 
-#[derive(Debug, Clone, Default, Deserialize, JsonSchema, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub struct ImportExtensions {
+pub struct ExtensionMap {
     #[serde(rename = ".ts", default)]
     pub ts: ImportExtension,
 }
 
-#[derive(Debug, Clone, Copy, Default, Deserialize, JsonSchema, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ImportExtension {
     #[default]
-    #[serde(rename = "")]
     None,
-    #[serde(rename = ".js")]
     Js,
-    #[serde(rename = ".ts")]
     Ts,
 }
 
 impl ImportExtension {
+    const ALL: [Self; 3] = [Self::None, Self::Js, Self::Ts];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::None => "",
             Self::Js => ".js",
             Self::Ts => ".ts",
         }
+    }
+}
+
+impl<'de> Deserialize<'de> for ImportExtension {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        Self::ALL
+            .into_iter()
+            .find(|extension| extension.as_str() == value)
+            .ok_or_else(|| {
+                serde::de::Error::custom(format!(
+                    "expected \"\", \".js\" or \".ts\", got {value:?}"
+                ))
+            })
+    }
+}
+
+impl JsonSchema for ImportExtension {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "ImportExtension".into()
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let values: Vec<&str> = Self::ALL.into_iter().map(Self::as_str).collect();
+        schemars::json_schema!({ "enum": values, "default": Self::default().as_str() })
     }
 }
 
@@ -161,7 +187,7 @@ impl OutputConfig {
             clean: false,
             banner_and_footer: BannerAndFooter::default(),
             default_banner: DefaultBanner::default(),
-            extension: ImportExtensions::default(),
+            extension: ExtensionMap::default(),
         }
     }
 }

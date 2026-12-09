@@ -7,7 +7,9 @@ use specmint::adapter::{
     EnumValue, LengthBounds, NumberBounds, ParsedSpec, PrimitiveKind, SchemaNode,
 };
 
-use specmint::config::{AffixNamingPatch, AffixNamingRule, CaseStyle, Config, PluginOutput};
+use specmint::config::{
+    AffixNamingPatch, AffixNamingRule, CaseStyle, Config, OutputConfig, PluginOutput,
+};
 use specmint::cycles::{CycleKind, Cycles};
 use specmint::error::Result;
 use specmint::naming::{Naming, apply_affix_rule};
@@ -143,8 +145,8 @@ impl ZodOptions {
         apply_affix_rule(type_name, &default_naming().apply_patch(&self.naming))
     }
 
-    fn import_line(&self) -> String {
-        let path = &self.import_path;
+    fn import_line(&self, output: &OutputConfig) -> String {
+        let path = specmint::write::import_specifier(output, &self.import_path);
         if ZOD_PACKAGE_PATHS.contains(&path.as_str()) {
             format!("import * as z from '{path}';")
         } else {
@@ -174,7 +176,7 @@ impl Plugin for ZodPlugin {
 
     fn generate(&self, ctx: &PluginContext<'_>) -> Result<Vec<OutputFile>> {
         let options = ZodOptions::from_config(ctx.config)?;
-        let body = render_zod(ctx.spec, ctx.naming, &options)?;
+        let body = render_zod(ctx.spec, ctx.naming, &ctx.config.output, &options)?;
         Ok(vec![OutputFile {
             relative_path: PathBuf::from(options.output.path),
             contents: body,
@@ -182,9 +184,14 @@ impl Plugin for ZodPlugin {
     }
 }
 
-fn render_zod(spec: &ParsedSpec, naming: &Naming, zod: &ZodOptions) -> Result<String> {
+fn render_zod(
+    spec: &ParsedSpec,
+    naming: &Naming,
+    output: &OutputConfig,
+    zod: &ZodOptions,
+) -> Result<String> {
     let mut out = String::new();
-    let _ = writeln!(out, "{}", zod.import_line());
+    let _ = writeln!(out, "{}", zod.import_line(output));
     out.push('\n');
 
     let cycles = Cycles::new(&spec.schemas);

@@ -165,11 +165,11 @@ export interface OutputConfig {
   banner?: string;
   clean?: boolean;
   defaultBanner?: DefaultBanner;
-  extension?: ImportExtensions;
+  extension?: ExtensionMap;
   footer?: string;
   path: string;
 }
-export interface ImportExtensions {
+export interface ExtensionMap {
   ".ts"?: ImportExtension;
 }
 export interface FakerOptions {

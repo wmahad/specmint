@@ -181,6 +181,15 @@
       ],
       "type": "string"
     },
+    "ExtensionMap": {
+      "additionalProperties": false,
+      "properties": {
+        ".ts": {
+          "$ref": "#/$defs/ImportExtension"
+        }
+      },
+      "type": "object"
+    },
     "FakerLocale": {
       "enum": [
         "af_ZA",
@@ -363,21 +372,12 @@
       "type": "object"
     },
     "ImportExtension": {
+      "default": "",
       "enum": [
         "",
         ".js",
         ".ts"
-      ],
-      "type": "string"
-    },
-    "ImportExtensions": {
-      "additionalProperties": false,
-      "properties": {
-        ".ts": {
-          "$ref": "#/$defs/ImportExtension"
-        }
-      },
-      "type": "object"
+      ]
     },
     "MswOptions": {
       "additionalProperties": false,
@@ -490,7 +490,7 @@
           "$ref": "#/$defs/DefaultBanner"
         },
         "extension": {
-          "$ref": "#/$defs/ImportExtensions"
+          "$ref": "#/$defs/ExtensionMap"
         },
         "footer": {
           "default": null,
