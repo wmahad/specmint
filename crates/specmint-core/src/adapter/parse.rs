@@ -19,10 +19,11 @@ pub fn parse_and_validate(
     bytes: &[u8],
     validation: Validation,
 ) -> Result<(ParsedSpec, Vec<SpecProblem>)> {
-    let spec = load_openapi(bytes)?;
+    let doc = read_document(bytes)?;
+    let spec = deserialize_openapi(&doc)?;
     let problems = match validation {
         Validation::Off => Vec::new(),
-        Validation::Warn | Validation::Strict => validate_openapi(&spec),
+        Validation::Warn | Validation::Strict => validate_openapi(&spec, &doc),
     };
     if validation == Validation::Strict && !problems.is_empty() {
         return Err(Error::adapter(problems_message(&problems)));
@@ -31,13 +32,20 @@ pub fn parse_and_validate(
 }
 
 pub(crate) fn load_openapi(bytes: &[u8]) -> Result<OpenAPI> {
+    deserialize_openapi(&read_document(bytes)?)
+}
+
+pub(crate) fn read_document(bytes: &[u8]) -> Result<Value> {
     let mut doc = load_document(bytes)?;
     order_keys_as_javascript_does(&mut doc);
     rewrite_const_to_enum(&mut doc);
     rewrite_nullable_type_arrays(&mut doc);
     rewrite_numeric_exclusive_bounds(&mut doc);
+    Ok(doc)
+}
 
-    let bytes = serde_json::to_vec(&doc)?;
+pub(crate) fn deserialize_openapi(doc: &Value) -> Result<OpenAPI> {
+    let bytes = serde_json::to_vec(doc)?;
     let mut de = serde_json::Deserializer::from_slice(&bytes);
     serde_path_to_error::deserialize(&mut de).map_err(|e| {
         Error::adapter(format!(
@@ -182,7 +190,7 @@ fn looks_like_json(bytes: &[u8]) -> bool {
         .is_some_and(|b| *b == b'{' || *b == b'[')
 }
 
-pub(crate) fn rewrite_const_to_enum(value: &mut Value) {
+fn rewrite_const_to_enum(value: &mut Value) {
     match value {
         Value::Object(map) => {
             if let Some(c) = map.shift_remove("const") {

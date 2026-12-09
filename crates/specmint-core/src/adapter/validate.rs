@@ -1,13 +1,9 @@
-use std::borrow::Borrow;
 use std::collections::BTreeSet;
 use std::fmt;
 
-use openapiv3::{
-    AdditionalProperties, OpenAPI, Operation, Parameter, ParameterSchemaOrContent, PathItem,
-    ReferenceOr, RequestBody, Response, Schema, SchemaKind, Type,
-};
+use openapiv3::{OpenAPI, Operation, Parameter, PathItem, ReferenceOr};
 use regex::Regex;
-use tracing::warn;
+use serde_json::Value;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpecProblem {
@@ -30,7 +26,7 @@ impl fmt::Display for SpecProblem {
     }
 }
 
-pub fn validate_openapi(spec: &OpenAPI) -> Vec<SpecProblem> {
+pub fn validate_openapi(spec: &OpenAPI, doc: &Value) -> Vec<SpecProblem> {
     let mut problems = Vec::new();
 
     if !spec.openapi.starts_with("3.0") {
@@ -43,10 +39,9 @@ pub fn validate_openapi(spec: &OpenAPI) -> Vec<SpecProblem> {
         ));
     }
 
-    let catalogs = ComponentCatalogs::from_spec(spec);
     check_duplicate_operation_ids(spec, &mut problems);
     check_path_parameters(spec, &mut problems);
-    check_local_refs(spec, &catalogs, &mut problems);
+    check_local_refs(doc, &mut problems);
     problems
 }
 
@@ -69,7 +64,9 @@ fn key(base: &str, name: &str) -> String {
         && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$');
-    if plain {
+    if plain && base.is_empty() {
+        name.to_string()
+    } else if plain {
         format!("{base}.{name}")
     } else {
         format!("{base}[{name:?}]")
@@ -82,41 +79,6 @@ fn index(base: &str, i: usize) -> String {
 
 fn operation_location(path: &str, method: &str) -> String {
     key(&key("paths", path), method)
-}
-
-struct ComponentCatalogs {
-    schemas: BTreeSet<String>,
-    responses: BTreeSet<String>,
-    parameters: BTreeSet<String>,
-    request_bodies: BTreeSet<String>,
-}
-
-impl ComponentCatalogs {
-    fn from_spec(spec: &OpenAPI) -> Self {
-        let mut out = Self {
-            schemas: BTreeSet::new(),
-            responses: BTreeSet::new(),
-            parameters: BTreeSet::new(),
-            request_bodies: BTreeSet::new(),
-        };
-        if let Some(c) = &spec.components {
-            out.schemas.extend(c.schemas.keys().cloned());
-            out.responses.extend(c.responses.keys().cloned());
-            out.parameters.extend(c.parameters.keys().cloned());
-            out.request_bodies.extend(c.request_bodies.keys().cloned());
-        }
-        out
-    }
-
-    fn contains(&self, kind: &str, name: &str) -> bool {
-        match kind {
-            "schemas" => self.schemas.contains(name),
-            "responses" => self.responses.contains(name),
-            "parameters" => self.parameters.contains(name),
-            "requestBodies" => self.request_bodies.contains(name),
-            _ => true,
-        }
-    }
 }
 
 fn check_duplicate_operation_ids(spec: &OpenAPI, problems: &mut Vec<SpecProblem>) {
@@ -195,214 +157,106 @@ fn path_param_name(spec: &OpenAPI, param: &ReferenceOr<Parameter>) -> Option<Str
     }
 }
 
-struct RefUse {
-    reference: String,
-    location: String,
-}
-
-fn check_local_refs(spec: &OpenAPI, catalogs: &ComponentCatalogs, problems: &mut Vec<SpecProblem>) {
+fn check_local_refs(doc: &Value, problems: &mut Vec<SpecProblem>) {
     let mut refs = Vec::new();
-
-    if let Some(c) = &spec.components {
-        for (name, schema) in &c.schemas {
-            collect_schema_refs(schema, key("components.schemas", name), &mut refs);
-        }
-        for (name, resp) in &c.responses {
-            collect_response_refs(resp, key("components.responses", name), &mut refs);
-        }
-        for (name, param) in &c.parameters {
-            collect_parameter_refs(param, key("components.parameters", name), &mut refs);
-        }
-        for (name, body) in &c.request_bodies {
-            collect_request_body_refs(body, key("components.requestBodies", name), &mut refs);
-        }
-    }
-
-    for (path, item_ref) in spec.paths.iter() {
-        let Some(item) = item_ref.as_item() else {
+    collect_refs(doc, String::new(), &mut refs);
+    for (reference, location) in refs {
+        let Some(pointer) = reference.strip_prefix('#') else {
             continue;
         };
-        let item_loc = key("paths", path);
-        for (i, param) in item.parameters.iter().enumerate() {
-            collect_parameter_refs(param, index(&key(&item_loc, "parameters"), i), &mut refs);
-        }
-        for (method, op) in item.iter() {
-            let op_loc = key(&item_loc, method);
-            for (i, param) in op.parameters.iter().enumerate() {
-                collect_parameter_refs(param, index(&key(&op_loc, "parameters"), i), &mut refs);
-            }
-            if let Some(body) = &op.request_body {
-                collect_request_body_refs(body, key(&op_loc, "requestBody"), &mut refs);
-            }
-            let responses_loc = key(&op_loc, "responses");
-            for (status, resp) in &op.responses.responses {
-                collect_response_refs(resp, key(&responses_loc, &status.to_string()), &mut refs);
-            }
-            if let Some(resp) = &op.responses.default {
-                collect_response_refs(resp, key(&responses_loc, "default"), &mut refs);
-            }
-        }
-    }
-
-    let mut skipped = BTreeSet::new();
-    for RefUse {
-        reference: r,
-        location,
-    } in refs
-    {
-        if let Some((kind, name)) = parse_components_ref(&r) {
-            if !catalogs.contains(kind, name) {
-                problems.push(SpecProblem::new(
-                    format!("unresolved $ref `{r}` (no components/{kind}/{name})"),
-                    location,
-                ));
-            }
-        } else if r.starts_with("#/") && skipped.insert(r.clone()) {
-            warn!(reference = %r, "skipping non-components local $ref during validation");
+        if resolve_pointer(doc, pointer).is_none() {
+            let shown = pointer.strip_prefix('/').unwrap_or(pointer);
+            problems.push(SpecProblem::new(
+                format!("unresolved $ref `{reference}` (no {shown})"),
+                location,
+            ));
         }
     }
 }
 
-fn parse_components_ref(r: &str) -> Option<(&str, &str)> {
-    let rest = r.strip_prefix("#/components/")?;
-    let (kind, name) = rest.split_once('/')?;
-    if name.is_empty() || name.contains('/') {
-        return None;
-    }
-    Some((kind, name))
-}
-
-fn collect_schema_refs<S: Borrow<Schema>>(
-    schema: &ReferenceOr<S>,
-    loc: String,
-    out: &mut Vec<RefUse>,
-) {
-    match schema {
-        ReferenceOr::Reference { reference } => out.push(RefUse {
-            reference: reference.clone(),
-            location: loc,
-        }),
-        ReferenceOr::Item(schema) => collect_schema_body_refs(schema.borrow(), &loc, out),
-    }
-}
-
-fn collect_schema_body_refs(schema: &Schema, loc: &str, out: &mut Vec<RefUse>) {
-    match &schema.schema_kind {
-        SchemaKind::Type(Type::Object(obj)) => {
-            let props = key(loc, "properties");
-            for (name, prop) in &obj.properties {
-                collect_schema_refs(prop, key(&props, name), out);
+fn collect_refs<'a>(value: &'a Value, loc: String, out: &mut Vec<(&'a str, String)>) {
+    match value {
+        Value::Object(map) => {
+            if let Some(Value::String(reference)) = map.get("$ref") {
+                out.push((reference, loc.clone()));
             }
-            if let Some(AdditionalProperties::Schema(s)) = &obj.additional_properties {
-                collect_schema_refs(s, key(loc, "additionalProperties"), out);
+            for (name, child) in map {
+                collect_refs(child, key(&loc, name), out);
             }
         }
-        SchemaKind::Type(Type::Array(arr)) => {
-            if let Some(items) = &arr.items {
-                collect_schema_refs(items, key(loc, "items"), out);
+        Value::Array(items) => {
+            for (i, child) in items.iter().enumerate() {
+                collect_refs(child, index(&loc, i), out);
             }
         }
-        SchemaKind::OneOf { one_of } => collect_list_refs(one_of, &key(loc, "oneOf"), out),
-        SchemaKind::AllOf { all_of } => collect_list_refs(all_of, &key(loc, "allOf"), out),
-        SchemaKind::AnyOf { any_of } => collect_list_refs(any_of, &key(loc, "anyOf"), out),
-        SchemaKind::Not { not } => collect_schema_refs(not, key(loc, "not"), out),
-        SchemaKind::Any(any) => {
-            let props = key(loc, "properties");
-            for (name, prop) in &any.properties {
-                collect_schema_refs(prop, key(&props, name), out);
-            }
-            collect_list_refs(&any.one_of, &key(loc, "oneOf"), out);
-            collect_list_refs(&any.all_of, &key(loc, "allOf"), out);
-            collect_list_refs(&any.any_of, &key(loc, "anyOf"), out);
-            if let Some(items) = &any.items {
-                collect_schema_refs(items, key(loc, "items"), out);
-            }
-            if let Some(AdditionalProperties::Schema(s)) = &any.additional_properties {
-                collect_schema_refs(s, key(loc, "additionalProperties"), out);
-            }
-            if let Some(not) = &any.not {
-                collect_schema_refs(not, key(loc, "not"), out);
-            }
-        }
-        SchemaKind::Type(_) => {}
+        _ => {}
     }
 }
 
-fn collect_list_refs(schemas: &[ReferenceOr<Schema>], loc: &str, out: &mut Vec<RefUse>) {
-    for (i, s) in schemas.iter().enumerate() {
-        collect_schema_refs(s, index(loc, i), out);
+fn resolve_pointer<'a>(doc: &'a Value, pointer: &str) -> Option<&'a Value> {
+    if pointer.is_empty() {
+        return Some(doc);
     }
-}
-
-fn collect_content_refs(content: &openapiv3::Content, loc: &str, out: &mut Vec<RefUse>) {
-    let content_loc = key(loc, "content");
-    for (media_type, media) in content {
-        if let Some(schema) = &media.schema {
-            collect_schema_refs(schema, key(&key(&content_loc, media_type), "schema"), out);
-        }
-    }
-}
-
-fn collect_parameter_refs(param: &ReferenceOr<Parameter>, loc: String, out: &mut Vec<RefUse>) {
-    match param {
-        ReferenceOr::Reference { reference } => out.push(RefUse {
-            reference: reference.clone(),
-            location: loc,
-        }),
-        ReferenceOr::Item(p) => {
-            let data = match p {
-                Parameter::Query { parameter_data, .. }
-                | Parameter::Header { parameter_data, .. }
-                | Parameter::Path { parameter_data, .. }
-                | Parameter::Cookie { parameter_data, .. } => parameter_data,
-            };
-            match &data.format {
-                ParameterSchemaOrContent::Schema(s) => {
-                    collect_schema_refs(s, key(&loc, "schema"), out)
-                }
-                ParameterSchemaOrContent::Content(content) => {
-                    collect_content_refs(content, &loc, out)
-                }
+    pointer
+        .strip_prefix('/')?
+        .split('/')
+        .try_fold(doc, |current, token| {
+            let token = percent_decode(token)?.replace("~1", "/").replace("~0", "~");
+            match current {
+                Value::Object(map) => map.get(&token),
+                Value::Array(items) => array_index(&token).and_then(|i| items.get(i)),
+                _ => None,
             }
+        })
+}
+
+fn array_index(token: &str) -> Option<usize> {
+    let canonical = token == "0" || !token.starts_with('0');
+    if canonical && token.bytes().all(|b| b.is_ascii_digit()) {
+        token.parse().ok()
+    } else {
+        None
+    }
+}
+
+fn percent_decode(token: &str) -> Option<String> {
+    let bytes = token.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
         }
     }
-}
-
-fn collect_request_body_refs(body: &ReferenceOr<RequestBody>, loc: String, out: &mut Vec<RefUse>) {
-    match body {
-        ReferenceOr::Reference { reference } => out.push(RefUse {
-            reference: reference.clone(),
-            location: loc,
-        }),
-        ReferenceOr::Item(body) => collect_content_refs(&body.content, &loc, out),
-    }
-}
-
-fn collect_response_refs(resp: &ReferenceOr<Response>, loc: String, out: &mut Vec<RefUse>) {
-    match resp {
-        ReferenceOr::Reference { reference } => out.push(RefUse {
-            reference: reference.clone(),
-            location: loc,
-        }),
-        ReferenceOr::Item(resp) => collect_content_refs(&resp.content, &loc, out),
-    }
+    String::from_utf8(out).ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use openapiv3::OpenAPI;
 
-    fn parse(yaml: &str) -> OpenAPI {
-        let mut doc: serde_json::Value =
-            serde_json::to_value(serde_yaml::from_str::<serde_yaml::Value>(yaml).unwrap()).unwrap();
-        crate::adapter::parse::rewrite_const_to_enum(&mut doc);
-        serde_json::from_value(doc).unwrap()
+    fn problems(yaml: &str) -> Vec<SpecProblem> {
+        let doc = crate::adapter::parse::read_document(yaml.as_bytes()).unwrap();
+        let spec = crate::adapter::parse::deserialize_openapi(&doc).unwrap();
+        validate_openapi(&spec, &doc)
+    }
+
+    fn unresolved(reference: &str, location: &str) -> SpecProblem {
+        let pointer = reference.strip_prefix("#/").unwrap();
+        SpecProblem::new(
+            format!("unresolved $ref `{reference}` (no {pointer})"),
+            location,
+        )
     }
 
     #[test]
     fn a_duplicate_operation_id_is_reported_at_the_second_operation() {
-        let spec = parse(
+        let found = problems(
             r#"
 openapi: 3.0.3
 info: { title: t, version: "1" }
@@ -418,7 +272,7 @@ paths:
 "#,
         );
         assert_eq!(
-            validate_openapi(&spec),
+            found,
             [SpecProblem::new(
                 "duplicate operationId `same`",
                 r#"paths["/b"].get.operationId"#,
@@ -428,7 +282,7 @@ paths:
 
     #[test]
     fn a_path_template_without_a_path_parameter_is_reported_at_the_operation() {
-        let spec = parse(
+        let found = problems(
             r#"
 openapi: 3.0.3
 info: { title: t, version: "1" }
@@ -440,7 +294,7 @@ paths:
 "#,
         );
         assert_eq!(
-            validate_openapi(&spec),
+            found,
             [SpecProblem::new(
                 "path template `{petId}` has no matching path parameter",
                 r#"paths["/pets/{petId}"].get"#,
@@ -450,7 +304,7 @@ paths:
 
     #[test]
     fn an_unresolved_schema_ref_is_reported_where_it_is_used() {
-        let spec = parse(
+        let found = problems(
             r#"
 openapi: 3.0.3
 info: { title: t, version: "1" }
@@ -475,24 +329,256 @@ components:
 "#,
         );
         assert_eq!(
-            validate_openapi(&spec),
+            found,
             [
-                SpecProblem::new(
-                    "unresolved $ref `#/components/schemas/Missing` (no components/schemas/Missing)",
-                    "components.schemas.Owner.properties.pet",
-                ),
-                SpecProblem::new(
-                    "unresolved $ref `#/components/schemas/Missing` (no components/schemas/Missing)",
+                unresolved(
+                    "#/components/schemas/Missing",
                     r#"paths["/pets"].get.responses["200"].content["application/json"].schema"#,
+                ),
+                unresolved(
+                    "#/components/schemas/Missing",
+                    "components.schemas.Owner.properties.pet",
                 ),
             ]
         );
     }
 
     #[test]
+    fn a_ref_to_a_missing_component_of_any_kind_is_reported() {
+        let found = problems(
+            r#"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths:
+  /pets:
+    $ref: '#/components/pathItems/Pets'
+  /owners:
+    get:
+      operationId: listOwners
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+      requestBody:
+        $ref: '#/components/requestBodies/Owner'
+      responses:
+        "200":
+          $ref: '#/components/responses/Owners'
+        default:
+          description: error
+          headers:
+            X-Rate:
+              $ref: '#/components/headers/Rate'
+          links:
+            next:
+              $ref: '#/components/links/Next'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                broken:
+                  $ref: '#/components/examples/Broken'
+components:
+  securitySchemes:
+    Alias:
+      $ref: '#/components/securitySchemes/Key'
+  callbacks:
+    Alias:
+      $ref: '#/components/callbacks/Event'
+"#,
+        );
+        assert_eq!(
+            found,
+            [
+                unresolved("#/components/pathItems/Pets", r#"paths["/pets"]"#),
+                unresolved(
+                    "#/components/parameters/Limit",
+                    r#"paths["/owners"].get.parameters[0]"#,
+                ),
+                unresolved(
+                    "#/components/requestBodies/Owner",
+                    r#"paths["/owners"].get.requestBody"#,
+                ),
+                unresolved(
+                    "#/components/responses/Owners",
+                    r#"paths["/owners"].get.responses["200"]"#,
+                ),
+                unresolved(
+                    "#/components/headers/Rate",
+                    r#"paths["/owners"].get.responses.default.headers["X-Rate"]"#,
+                ),
+                unresolved(
+                    "#/components/links/Next",
+                    r#"paths["/owners"].get.responses.default.links.next"#,
+                ),
+                unresolved(
+                    "#/components/schemas/Error",
+                    r#"paths["/owners"].get.responses.default.content["application/json"].schema"#,
+                ),
+                unresolved(
+                    "#/components/examples/Broken",
+                    r#"paths["/owners"].get.responses.default.content["application/json"].examples.broken"#,
+                ),
+                unresolved(
+                    "#/components/securitySchemes/Key",
+                    "components.securitySchemes.Alias",
+                ),
+                unresolved("#/components/callbacks/Event", "components.callbacks.Alias",),
+            ]
+        );
+    }
+
+    #[test]
+    fn refs_to_components_of_every_kind_that_exist_are_not_reported() {
+        let found = problems(
+            r#"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths:
+  /owners:
+    get:
+      operationId: listOwners
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+      requestBody:
+        $ref: '#/components/requestBodies/Owner'
+      responses:
+        "200":
+          $ref: '#/components/responses/Owners'
+        default:
+          description: error
+          headers:
+            X-Rate:
+              $ref: '#/components/headers/Rate'
+          links:
+            next:
+              $ref: '#/components/links/Next'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                fine:
+                  $ref: '#/components/examples/Fine'
+components:
+  schemas:
+    Error: { type: string }
+  parameters:
+    Limit: { name: limit, in: query, schema: { type: integer } }
+  requestBodies:
+    Owner: { content: { application/json: { schema: { type: string } } } }
+  responses:
+    Owners: { description: ok }
+  headers:
+    Rate: { schema: { type: integer } }
+  links:
+    Next: { operationId: listOwners }
+  examples:
+    Fine: { value: 1 }
+  securitySchemes:
+    Key: { type: apiKey, name: key, in: header }
+    Alias: { $ref: '#/components/securitySchemes/Key' }
+  callbacks:
+    Event: {}
+    Alias: { $ref: '#/components/callbacks/Event' }
+"#,
+        );
+        assert_eq!(found, []);
+    }
+
+    #[test]
+    fn a_deep_pointer_is_resolved_against_the_document() {
+        let found = problems(
+            r#"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths:
+  /pets/{id}:
+    get:
+      operationId: getPet
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  name: { $ref: '#/components/schemas/Pet/properties/name' }
+                  age: { $ref: '#/components/schemas/Pet/properties/age' }
+                  first: { $ref: '#/components/schemas/Pet/allOf/0' }
+                  second: { $ref: '#/components/schemas/Pet/allOf/1' }
+components:
+  schemas:
+    Pet:
+      type: object
+      allOf:
+        - type: object
+      properties:
+        name: { type: string }
+"#,
+        );
+        assert_eq!(
+            found,
+            [
+                unresolved(
+                    "#/components/schemas/Pet/properties/age",
+                    r#"paths["/pets/{id}"].get.responses["200"].content["application/json"].schema.properties.age"#,
+                ),
+                unresolved(
+                    "#/components/schemas/Pet/allOf/1",
+                    r#"paths["/pets/{id}"].get.responses["200"].content["application/json"].schema.properties.second"#,
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn escaped_pointer_tokens_are_unescaped_before_they_are_looked_up() {
+        let found = problems(
+            r#"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths:
+  /pets:
+    get:
+      operationId: listPets
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  slash: { $ref: '#/components/schemas/Odd/properties/a~1b' }
+                  tilde: { $ref: '#/components/schemas/Odd/properties/a~0b' }
+                  path: { $ref: '#/paths/~1pets/get/responses/200/description' }
+                  wrong: { $ref: '#/components/schemas/Odd/properties/a~01b' }
+components:
+  schemas:
+    Odd:
+      type: object
+      properties:
+        a/b: { type: string }
+        a~b: { type: string }
+"#,
+        );
+        assert_eq!(
+            found,
+            [unresolved(
+                "#/components/schemas/Odd/properties/a~01b",
+                r#"paths["/pets"].get.responses["200"].content["application/json"].schema.properties.wrong"#,
+            )]
+        );
+    }
+
+    #[test]
     fn the_tiny_fixture_has_no_problems() {
         let bytes = std::fs::read("tests/fixtures/tiny.openapi.yaml").unwrap();
-        let spec = crate::adapter::parse::load_openapi(&bytes).unwrap();
-        assert_eq!(validate_openapi(&spec), []);
+        let doc = crate::adapter::parse::read_document(&bytes).unwrap();
+        let spec = crate::adapter::parse::deserialize_openapi(&doc).unwrap();
+        assert_eq!(validate_openapi(&spec, &doc), []);
     }
 }
