@@ -1,5 +1,5 @@
 use serde_json::json;
-use specmint::testing::{TINY, config, one_file, one_file_with_defaults, spec};
+use specmint::testing::{AWKWARD_NAMES, TINY, config, one_file, one_file_with_defaults, spec};
 use specmint_plugin_zod::{ZodOptions, ZodPlugin};
 
 const EVERY_FORMAT: &str = r##"
@@ -614,4 +614,14 @@ fn coercion_strings_keeps_the_uuid_email_and_url_validators_as_kubb_does() {
             "missing {field}:\n{zod}"
         );
     }
+}
+
+#[test]
+fn property_names_that_are_not_identifiers_are_quoted() {
+    let zod = one_file_with_defaults(&ZodPlugin, AWKWARD_NAMES);
+    assert!(zod.contains("  class: z.string(),"), "{zod}");
+    assert!(zod.contains("  'x-total': z.int().optional(),"), "{zod}");
+    assert!(zod.contains("  $ref: z.string().optional(),"), "{zod}");
+    assert!(zod.contains("  ñandú: z.string().optional(),"), "{zod}");
+    assert!(zod.contains("  'it\\'s': z.string().optional()"), "{zod}");
 }

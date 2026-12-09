@@ -1,7 +1,7 @@
 use crate::FactoryNames;
 use specmint::adapter::{EnumValue, PrimitiveKind, SchemaMap, SchemaNode};
 use specmint::cycles::{CycleKind, Cycles, resolve_ref_name, schema_is_array};
-use specmint::naming::Naming;
+use specmint::naming::{Naming, property_key};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TypePath {
@@ -215,7 +215,7 @@ fn object_property_entry(
     schemas: &SchemaMap,
     ctx: FakerCtx<'_>,
 ) -> String {
-    let key = faker_property_key(prop);
+    let key = property_key(prop);
     let prop_path = ctx.type_path.map(|p| p.property(prop));
     let ctx = ctx.with_type(prop_path.as_ref());
     let kind = match ctx.root_schema {
@@ -245,21 +245,6 @@ fn object_property_entry(
             let expr = faker_expr_for_property(prop, prop_schema, naming, schemas, ctx);
             format!("    {key}: {expr}")
         }
-    }
-}
-
-fn faker_property_key(name: &str) -> String {
-    let mut chars = name.chars();
-    let ok = match chars.next() {
-        Some(c) if c == '_' || c == '$' || c.is_ascii_alphabetic() => {
-            chars.all(|c| c == '_' || c == '$' || c.is_ascii_alphanumeric())
-        }
-        _ => false,
-    };
-    if ok {
-        name.to_string()
-    } else {
-        format!("'{name}'")
     }
 }
 

@@ -5,7 +5,7 @@ use regex::Regex;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use crate::adapter::MediaType;
+use crate::adapter::{EnumValue, MediaType};
 use crate::config::{
     AffixNamingPatch, AffixNamingRule, CaseStyle, EnumMemberNamingRule, IdentNamingRule,
     NamingConfig, NamingOverride, OverrideKind, OverrideMatch,
@@ -13,8 +13,9 @@ use crate::config::{
 use crate::error::{Error, Result};
 
 pub use case::{
-    apply_ident_rule, content_type_name, enum_member_name as enum_member_name_with_rule,
-    is_valid_ts_identifier, schema_type_name, to_case,
+    apply_affix_rule, apply_ident_rule, content_type_name,
+    enum_member_name as enum_member_name_with_rule, enum_members as enum_members_with_rule,
+    is_identifier_name, property_key, schema_type_name, to_case,
 };
 
 pub trait Override {
@@ -120,10 +121,6 @@ impl AffixNames {
     }
 }
 
-pub fn apply_affix_rule(base: &str, rule: &AffixNamingRule) -> String {
-    format!("{}{}{}", rule.prefix, to_case(base, rule.case), rule.suffix)
-}
-
 #[derive(Debug, Clone)]
 pub struct Naming {
     config: NamingConfig,
@@ -186,17 +183,13 @@ impl Naming {
         apply_ident_rule(name, &self.schema_rule(name))
     }
 
-    pub fn enum_member_name(&self, type_name: &str, raw: &str) -> String {
-        case::enum_member_name(type_name, raw, &self.enum_member_rule(type_name))
-    }
-
-    pub fn enum_member_name_for_schema(
+    pub fn enum_members(
         &self,
         schema_name: &str,
         type_name: &str,
-        raw: &str,
-    ) -> String {
-        case::enum_member_name(type_name, raw, &self.enum_member_rule(schema_name))
+        values: &[EnumValue],
+    ) -> Vec<String> {
+        case::enum_members(type_name, values, &self.enum_member_rule(schema_name))
     }
 
     pub fn enum_object_name(&self, type_name: &str) -> String {

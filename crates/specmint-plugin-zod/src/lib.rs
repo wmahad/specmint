@@ -12,7 +12,7 @@ use specmint::config::{
 };
 use specmint::cycles::{CycleKind, Cycles};
 use specmint::error::Result;
-use specmint::naming::{Naming, apply_affix_rule};
+use specmint::naming::{Naming, apply_affix_rule, property_key};
 use specmint::plugin::{OutputFile, Plugin, PluginContext};
 
 pub struct ZodPlugin;
@@ -457,10 +457,11 @@ fn object_to_zod(schema: &SchemaNode, style: ObjectStyle, ctx: ZodCtx<'_>) -> Re
         if !required.iter().any(|r| r == prop) {
             field = format!("{field}.optional()");
         }
+        let key = property_key(prop);
         if in_cycle {
-            fields.push(format!("  get {prop}() {{ return {field}; }}"));
+            fields.push(format!("  get {key}() {{ return {field}; }}"));
         } else {
-            fields.push(format!("  {prop}: {field}"));
+            fields.push(format!("  {key}: {field}"));
         }
     }
     let constructor = match style {

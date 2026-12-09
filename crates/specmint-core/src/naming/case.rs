@@ -1,7 +1,12 @@
-use heck::{ToLowerCamelCase, ToPascalCase, ToSnakeCase};
+use std::collections::HashSet;
 
-use crate::adapter::MediaType;
-use crate::config::{CaseStyle, EnumMemberNamingRule, EnumMemberStrategy, IdentNamingRule};
+use heck::{ToLowerCamelCase, ToPascalCase, ToSnakeCase};
+use unicode_ident::{is_xid_continue, is_xid_start};
+
+use crate::adapter::{EnumValue, MediaType};
+use crate::config::{
+    AffixNamingRule, CaseStyle, EnumMemberNamingRule, EnumMemberStrategy, IdentNamingRule,
+};
 
 pub fn to_case(input: &str, style: CaseStyle) -> String {
     match style {
@@ -37,22 +42,69 @@ pub fn content_type_name(media_type: &MediaType) -> String {
     }
 }
 
-fn key_starts_with_digit(raw: &str) -> bool {
-    raw.chars().next().is_some_and(|c| c.is_ascii_digit())
+fn parses_as_integer(raw: &str) -> bool {
+    let trimmed = raw.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{FEFF}');
+    let unsigned = trimmed.strip_prefix(['-', '+']).unwrap_or(trimmed);
+    unsigned.starts_with(|c: char| c.is_ascii_digit())
 }
 
-pub fn is_valid_ts_identifier(name: &str) -> bool {
+pub fn is_identifier_name(name: &str) -> bool {
     let mut chars = name.chars();
     match chars.next() {
-        Some(c) if c == '_' || c.is_ascii_alphabetic() => {}
+        Some(c) if c == '$' || c == '_' || is_xid_start(c) => {}
         _ => return false,
     }
-    chars.all(|c| c == '_' || c.is_ascii_alphanumeric())
+    chars.all(|c| c == '$' || c == '\u{200C}' || c == '\u{200D}' || is_xid_continue(c))
+}
+
+fn is_valid_var_name(name: &str) -> bool {
+    is_identifier_name(name)
+        && !RESERVED_VAR_NAMES.contains(&name)
+        && !PREDEFINED_TYPE_NAMES.contains(&name)
+}
+
+fn ensure_valid_var_name(name: String) -> String {
+    if is_valid_var_name(&name) {
+        name
+    } else {
+        format!("_{name}")
+    }
+}
+
+fn quote(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('\'');
+    for c in value.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\'' => out.push_str("\\'"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() || c == '\u{2028}' || c == '\u{2029}' => {
+                let mut units = [0u16; 2];
+                for unit in c.encode_utf16(&mut units) {
+                    out.push_str(&format!("\\u{unit:04x}"));
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('\'');
+    out
+}
+
+pub fn property_key(name: &str) -> String {
+    if is_identifier_name(name) {
+        name.to_string()
+    } else {
+        quote(name)
+    }
 }
 
 pub fn apply_ident_rule(raw: &str, rule: &IdentNamingRule) -> String {
     let base = if rule.preserve_valid_identifier
-        && is_valid_ts_identifier(raw)
+        && is_identifier_name(raw)
         && raw
             .chars()
             .next()
@@ -62,7 +114,16 @@ pub fn apply_ident_rule(raw: &str, rule: &IdentNamingRule) -> String {
     } else {
         to_case(raw, rule.case)
     };
-    format!("{}{base}{}", rule.prefix, rule.suffix)
+    ensure_valid_var_name(format!("{}{base}{}", rule.prefix, rule.suffix))
+}
+
+pub fn apply_affix_rule(base: &str, rule: &AffixNamingRule) -> String {
+    ensure_valid_var_name(format!(
+        "{}{}{}",
+        rule.prefix,
+        to_case(base, rule.case),
+        rule.suffix
+    ))
 }
 
 pub fn schema_type_name(schema_name: &str, style: CaseStyle) -> String {
@@ -78,29 +139,66 @@ pub fn schema_type_name(schema_name: &str, style: CaseStyle) -> String {
 }
 
 pub fn enum_member_name(type_name: &str, raw: &str, rule: &EnumMemberNamingRule) -> String {
-    let keyed = if rule.digit_prefix && key_starts_with_digit(raw) {
+    property_key(&escape_member(string_member(type_name, raw, rule)))
+}
+
+pub fn enum_members(
+    type_name: &str,
+    values: &[EnumValue],
+    rule: &EnumMemberNamingRule,
+) -> Vec<String> {
+    let mut taken = HashSet::new();
+    values
+        .iter()
+        .map(|value| {
+            let base = escape_member(match value {
+                EnumValue::String(raw) => string_member(type_name, raw, rule),
+                EnumValue::Number(n) => format!("Value{n}").replace('.', "_"),
+                EnumValue::Bool(true) => "True".to_string(),
+                EnumValue::Bool(false) => "False".to_string(),
+                EnumValue::Null => "Null".to_string(),
+            });
+            let mut name = base.clone();
+            let mut counter = 2;
+            while !taken.insert(name.clone()) {
+                name = format!("{base}_{counter}");
+                counter += 1;
+            }
+            property_key(&name)
+        })
+        .collect()
+}
+
+fn escape_member(name: String) -> String {
+    if is_identifier_name(&name) {
+        return name;
+    }
+    let prefixed = format!("_{name}");
+    if is_identifier_name(&prefixed) {
+        prefixed
+    } else {
+        name
+    }
+}
+
+fn string_member(type_name: &str, raw: &str, rule: &EnumMemberNamingRule) -> String {
+    let keyed = if rule.digit_prefix && parses_as_integer(raw) {
         format!("{type_name}_{raw}")
     } else {
         raw.to_string()
     };
 
-    let named = match rule.strategy {
-        EnumMemberStrategy::Preserve if is_valid_ts_identifier(&keyed) => keyed,
+    match rule.strategy {
+        EnumMemberStrategy::Preserve if is_identifier_name(&keyed) => keyed,
         EnumMemberStrategy::Case => to_case(&keyed, rule.case),
         EnumMemberStrategy::KubbCompat | EnumMemberStrategy::Preserve => {
             transform_key_kubb_compat(&keyed, rule)
         }
-    };
-
-    if is_valid_ts_identifier(&named) {
-        named
-    } else {
-        format!("_{named}")
     }
 }
 
 fn transform_key_kubb_compat(str: &str, rule: &EnumMemberNamingRule) -> String {
-    if !key_starts_with_digit(str) {
+    if !parses_as_integer(str) {
         if rule.preserve_screaming_snake && str == str.to_uppercase() && str.contains('_') {
             return str.to_string();
         }
@@ -109,8 +207,8 @@ fn transform_key_kubb_compat(str: &str, rule: &EnumMemberNamingRule) -> String {
         }
     }
 
-    let _ = rule.case;
-    str.split(|c: char| c.is_whitespace() || c == '-' || c == '_')
+    let pascal: String = str
+        .split(|c: char| c.is_whitespace() || c == '-' || c == '_')
         .filter(|s| !s.is_empty())
         .map(|word| {
             let mut chars = word.chars();
@@ -119,17 +217,15 @@ fn transform_key_kubb_compat(str: &str, rule: &EnumMemberNamingRule) -> String {
                 None => String::new(),
             }
         })
-        .collect()
+        .collect();
+    match rule.case {
+        CaseStyle::PascalCase => pascal,
+        other => to_case(&pascal, other),
+    }
 }
 
 pub fn enum_object_name(type_name: &str) -> String {
-    let name = kubb_camel_case(type_name);
-    let starts_with_digit = name.chars().next().is_none_or(|c| c.is_ascii_digit());
-    if starts_with_digit || RESERVED_VAR_NAMES.contains(&name.as_str()) {
-        format!("_{name}")
-    } else {
-        name
-    }
+    ensure_valid_var_name(kubb_camel_case(type_name))
 }
 
 fn kubb_camel_case(text: &str) -> String {
@@ -172,6 +268,10 @@ fn kubb_camel_case(text: &str) -> String {
         .filter(char::is_ascii_alphanumeric)
         .collect()
 }
+
+const PREDEFINED_TYPE_NAMES: &[&str] = &[
+    "any", "bigint", "never", "number", "object", "string", "symbol", "unknown",
+];
 
 const RESERVED_VAR_NAMES: &[&str] = &[
     "abstract",
@@ -261,7 +361,6 @@ const RESERVED_VAR_NAMES: &[&str] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::CaseStyle;
 
     fn kubb_rule() -> EnumMemberNamingRule {
         EnumMemberNamingRule::default()
@@ -333,5 +432,193 @@ mod tests {
             preserve_valid_identifier: false,
         };
         assert_eq!(apply_ident_rule("pet_status", &rule), "IPetStatusDto");
+    }
+
+    fn ident_rule(case: CaseStyle) -> IdentNamingRule {
+        IdentNamingRule {
+            case,
+            prefix: String::new(),
+            suffix: String::new(),
+            preserve_valid_identifier: true,
+        }
+    }
+
+    fn members(type_name: &str, raws: &[&str], rule: &EnumMemberNamingRule) -> Vec<String> {
+        let values: Vec<EnumValue> = raws
+            .iter()
+            .map(|raw| EnumValue::String((*raw).to_string()))
+            .collect();
+        enum_members(type_name, &values, rule)
+    }
+
+    #[test]
+    fn identifier_names_follow_ecmascript() {
+        for name in [
+            "$",
+            "$ref",
+            "_",
+            "a1",
+            "ñandú",
+            "日本",
+            "class",
+            "a\u{200C}b",
+            "A$b",
+        ] {
+            assert!(is_identifier_name(name), "{name}");
+        }
+        for name in ["", "1st", "a-b", "a.b", " a", "\u{200C}a", "a b", "-1"] {
+            assert!(!is_identifier_name(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn property_keys_are_quoted_only_when_not_identifier_names() {
+        assert_eq!(property_key("class"), "class");
+        assert_eq!(property_key("$ref"), "$ref");
+        assert_eq!(property_key("ñandú"), "ñandú");
+        assert_eq!(property_key("x-total"), "'x-total'");
+        assert_eq!(property_key("1st"), "'1st'");
+        assert_eq!(property_key(""), "''");
+        assert_eq!(property_key("it's"), "'it\\'s'");
+        assert_eq!(property_key("a\nb"), "'a\\nb'");
+    }
+
+    #[test]
+    fn type_names_escape_reserved_words() {
+        let camel = ident_rule(CaseStyle::CamelCase);
+        assert_eq!(apply_ident_rule("class", &camel), "_class");
+        assert_eq!(apply_ident_rule("default", &camel), "_default");
+        assert_eq!(apply_ident_rule("enum", &camel), "_enum");
+        assert_eq!(apply_ident_rule("string", &camel), "_string");
+        assert_eq!(apply_ident_rule("status", &camel), "status");
+        assert_eq!(schema_type_name("Date", CaseStyle::PascalCase), "_Date");
+        assert_eq!(schema_type_name("class", CaseStyle::PascalCase), "Class");
+    }
+
+    #[test]
+    fn type_names_escape_a_leading_digit() {
+        assert_eq!(schema_type_name("409", CaseStyle::PascalCase), "_409");
+        assert_eq!(
+            schema_type_name("504AccountCancel", CaseStyle::PascalCase),
+            "_504accountCancel"
+        );
+    }
+
+    #[test]
+    fn type_names_keep_unicode_letters() {
+        assert_eq!(schema_type_name("Ñandú", CaseStyle::PascalCase), "Ñandú");
+        assert_eq!(schema_type_name("_Ñandú", CaseStyle::PascalCase), "_Ñandú");
+    }
+
+    #[test]
+    fn affix_names_escape_reserved_words() {
+        let rule = AffixNamingRule {
+            case: CaseStyle::CamelCase,
+            prefix: String::new(),
+            suffix: String::new(),
+        };
+        assert_eq!(apply_affix_rule("Delete", &rule), "_delete");
+        assert_eq!(apply_affix_rule("Pet", &rule), "pet");
+    }
+
+    #[test]
+    fn enum_object_names_escape_reserved_words() {
+        assert_eq!(enum_object_name("Class"), "_class");
+        assert_eq!(enum_object_name("Enum"), "_enum");
+        assert_eq!(enum_object_name("409"), "_409");
+    }
+
+    #[test]
+    fn enum_keys_prefix_whatever_parse_int_reads_as_a_number() {
+        let rule = kubb_rule();
+        assert_eq!(enum_member_name("Status", "1st", &rule), "Status1st");
+        assert_eq!(enum_member_name("Status", "-1", &rule), "Status1");
+        assert_eq!(enum_member_name("Status", "+2", &rule), "'Status+2'");
+        assert_eq!(enum_member_name("Status", " 3", &rule), "Status3");
+        assert_eq!(enum_member_name("Status", "\t4x", &rule), "Status4x");
+        assert_eq!(enum_member_name("Status", "-", &rule), "'-'");
+        assert_eq!(enum_member_name("Status", "a1", &rule), "A1");
+    }
+
+    #[test]
+    fn enum_keys_from_awkward_values_are_valid_members() {
+        let rule = kubb_rule();
+        assert_eq!(
+            members(
+                "Status",
+                &["a-b", "1st", "", "$ref", "ñandú", "a.b", "class"],
+                &rule
+            ),
+            ["AB", "Status1st", "_", "$ref", "Ñandú", "'A.b'", "Class"]
+        );
+    }
+
+    #[test]
+    fn enum_keys_that_collide_after_sanitising_get_a_counter() {
+        let rule = kubb_rule();
+        assert_eq!(
+            members("Status", &["a-b", "a_b", "AB", "1", "-1", " 1"], &rule),
+            ["AB", "AB_2", "AB_3", "Status1", "Status1_2", "Status1_3"]
+        );
+    }
+
+    #[test]
+    fn enum_members_name_numbers_booleans_and_null() {
+        let values = [
+            EnumValue::Number(1.5),
+            EnumValue::Number(-2.0),
+            EnumValue::Bool(true),
+            EnumValue::Null,
+            EnumValue::String("null".into()),
+        ];
+        assert_eq!(
+            enum_members("Status", &values, &kubb_rule()),
+            ["Value1_5", "'Value-2'", "True", "Null", "Null_2"]
+        );
+    }
+
+    #[test]
+    fn preserve_keeps_reserved_words_as_enum_members() {
+        let rule = EnumMemberNamingRule {
+            strategy: EnumMemberStrategy::Preserve,
+            ..kubb_rule()
+        };
+        assert_eq!(enum_member_name("Status", "class", &rule), "class");
+        assert_eq!(enum_member_name("Status", "$ref", &rule), "$ref");
+    }
+
+    #[test]
+    fn preserve_applies_case_to_keys_it_cannot_keep() {
+        let rule = EnumMemberNamingRule {
+            strategy: EnumMemberStrategy::Preserve,
+            case: CaseStyle::CamelCase,
+            ..kubb_rule()
+        };
+        assert_eq!(
+            enum_member_name("Status", "no-additives", &rule),
+            "noAdditives"
+        );
+        assert_eq!(enum_member_name("Status", "keep_me", &rule), "keep_me");
+    }
+
+    #[test]
+    fn kubb_compat_applies_case() {
+        let camel = EnumMemberNamingRule {
+            case: CaseStyle::CamelCase,
+            ..kubb_rule()
+        };
+        assert_eq!(
+            enum_member_name("Status", "no_additives", &camel),
+            "noAdditives"
+        );
+        let snake = EnumMemberNamingRule {
+            case: CaseStyle::SnakeCase,
+            ..kubb_rule()
+        };
+        assert_eq!(
+            enum_member_name("Status", "no-additives", &snake),
+            "no_additives"
+        );
+        assert_eq!(enum_member_name("Status", "HTTP_OK", &snake), "HTTP_OK");
     }
 }

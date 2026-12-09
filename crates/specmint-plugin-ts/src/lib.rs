@@ -14,7 +14,7 @@ use specmint::config::{
     CaseStyle, Config, OutputConfig, OverrideKind, OverrideMatch, PluginOutput,
 };
 use specmint::error::Result;
-use specmint::naming::{Naming, Override, OverrideSet, is_valid_ts_identifier, to_case};
+use specmint::naming::{Naming, Override, OverrideSet, property_key, to_case};
 use specmint::plugin::{OutputFile, Plugin, PluginContext};
 
 pub struct TsPlugin;
@@ -872,7 +872,7 @@ fn write_responses_type(out: &mut String, op_names: &OperationTypeNames<'_>) {
     let name = op_names.responses();
     let _ = writeln!(out, "export type {name} = {{");
     for status in &op_names.statuses {
-        let key = ts_property_key(&status.code.to_ascii_lowercase());
+        let key = property_key(&status.code.to_ascii_lowercase());
         if status.variants.is_empty() {
             let _ = writeln!(out, "  {key}: {};", status.name);
             continue;
@@ -915,7 +915,7 @@ fn write_param_group(
     let group_name = &group.name;
     let _ = writeln!(out, "export type {group_name} = {{");
     for (name, optional, ts) in fields {
-        let key = ts_property_key(name);
+        let key = property_key(name);
         if optional {
             let _ = writeln!(out, "  {key}?: {ts};");
         } else {
@@ -988,7 +988,7 @@ fn write_as_const_object(
             EnumValue::Bool(b) => (b.to_string(), b.to_string()),
             EnumValue::Null => ("null".to_string(), "null".to_string()),
         };
-        let _ = writeln!(out, "  {}: {literal},", ts_property_key(&key));
+        let _ = writeln!(out, "  {}: {literal},", property_key(&key));
     }
     let _ = writeln!(out, "}} as const;");
     out.push('\n');
@@ -1004,28 +1004,29 @@ fn write_string_enum(
     values: &[EnumValue],
     schema_types: &SchemaTypeNames<'_>,
 ) -> Result<()> {
+    write_ts_enum(out, type_name, type_name, values, schema_types.naming);
+    Ok(())
+}
+
+fn write_ts_enum(
+    out: &mut String,
+    schema_name: &str,
+    type_name: &str,
+    values: &[EnumValue],
+    naming: &Naming,
+) {
     let _ = writeln!(out, "export enum {type_name} {{");
-    for value in values {
-        match value {
-            EnumValue::String(s) => {
-                let member = schema_types.naming.enum_member_name(type_name, s);
-                let _ = writeln!(out, "  {member} = '{s}',");
-            }
-            EnumValue::Number(n) => {
-                let member = format!("Value{n}").replace('.', "_");
-                let _ = writeln!(out, "  {member} = {n},");
-            }
-            EnumValue::Bool(b) => {
-                let member = if *b { "True" } else { "False" };
-                let _ = writeln!(out, "  {member} = {b},");
-            }
-            EnumValue::Null => {
-                let _ = writeln!(out, "  Null = null,");
-            }
-        }
+    let members = naming.enum_members(schema_name, type_name, values);
+    for (member, value) in members.iter().zip(values) {
+        let literal = match value {
+            EnumValue::String(s) => ts_string_literal(s),
+            EnumValue::Number(n) => n.to_string(),
+            EnumValue::Bool(b) => b.to_string(),
+            EnumValue::Null => "null".to_string(),
+        };
+        let _ = writeln!(out, "  {member} = {literal},");
     }
     let _ = writeln!(out, "}}");
-    Ok(())
 }
 
 fn enum_values_of(schema: &SchemaNode) -> Option<&[EnumValue]> {
@@ -1153,31 +1154,7 @@ fn write_declaration(
 ) -> Result<()> {
     match (schema, schema_types.styles.enum_shape(schema_name, schema)) {
         (SchemaNode::Enum { values, .. }, Some(EnumShape::TsEnum)) => {
-            let _ = writeln!(out, "export enum {type_name} {{");
-            for value in values {
-                match value {
-                    EnumValue::String(s) => {
-                        let member = schema_types.naming.enum_member_name_for_schema(
-                            schema_name,
-                            type_name,
-                            s,
-                        );
-                        let _ = writeln!(out, "  {member} = '{s}',");
-                    }
-                    EnumValue::Number(n) => {
-                        let member = format!("Value{n}").replace('.', "_");
-                        let _ = writeln!(out, "  {member} = {n},");
-                    }
-                    EnumValue::Bool(b) => {
-                        let member = if *b { "True" } else { "False" };
-                        let _ = writeln!(out, "  {member} = {b},");
-                    }
-                    EnumValue::Null => {
-                        let _ = writeln!(out, "  Null = null,");
-                    }
-                }
-            }
-            let _ = writeln!(out, "}}");
+            write_ts_enum(out, schema_name, type_name, values, schema_types.naming);
         }
         (SchemaNode::Enum { values, .. }, Some(EnumShape::AsConstObject)) => {
             let key_type_name = schema_types.reference_type_name(schema_name);
@@ -1227,7 +1204,7 @@ fn object_interface_body(
         }
         let optional = !required.iter().any(|r| r == prop);
         let ts = slot_type(prop_schema, schema_types, strip_readonly)?;
-        let key = ts_property_key(prop);
+        let key = property_key(prop);
         if let Some(desc) = prop_schema_description(prop_schema) {
             let _ = writeln!(body, "  /**");
             let _ = writeln!(body, "   * {desc}");
@@ -1328,7 +1305,7 @@ fn schema_to_ts(
                 }
                 let optional = !required.iter().any(|r| r == prop);
                 let ts = slot_type(prop_schema, schema_types, strip_readonly)?;
-                let key = ts_property_key(prop);
+                let key = property_key(prop);
                 if let Some(desc) = prop_schema_description(prop_schema) {
                     let _ = writeln!(body, "  /**");
                     let _ = writeln!(body, "   * {desc}");
@@ -1562,14 +1539,6 @@ fn discriminated_union_parts(
 
 fn ts_string_literal(value: &str) -> String {
     format!("'{}'", value.replace('\\', "\\\\").replace('\'', "\\'"))
-}
-
-fn ts_property_key(name: &str) -> String {
-    if is_valid_ts_identifier(name) {
-        name.to_string()
-    } else {
-        ts_string_literal(name)
-    }
 }
 
 fn merge_adjacent_allof_objects(items: &[SchemaNode]) -> Vec<SchemaNode> {
