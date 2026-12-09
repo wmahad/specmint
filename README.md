@@ -123,6 +123,8 @@ specmint checks the spec for spec problems: duplicate operation ids, unresolved 
 
 `specmint validate` reports the same spec problems as errors instead: it exits 1 on any spec problem that generate would only warn about.
 
+Every `$ref` in the spec is either resolved or reported. A `$ref` that OpenAPI doesn't follow is printed as a note: inside literal data (`example`, `examples.<name>.value`, `default`, `enum`, `const`), whether or not it resolves; inside an `x-*` extension, when it doesn't resolve; and to another document, which specmint doesn't read. A note is printed with its location, such as ``note: $ref `#/components/schemas/Pet` inside example data is literal; OpenAPI doesn't follow it (at components.schemas.Pet.example)``. It never fails `"strict"` or changes `specmint validate`'s exit code, and `-l silent` hides it.
+
 ### MSW handlers
 
 The msw plugin's `parser` picks where a handler's response body comes from:
@@ -162,7 +164,7 @@ pnpm specmint ./openapi.yaml --force   # read this spec instead of the config's 
 | `--force` | Regenerate even when the spec and config are unchanged |
 | `--timings` | Print how long each stage took |
 
-`specmint validate [input]` checks a spec without generating anything, like `kubb validate`. It reads the input argument (a file, URL or git input), or else the config's `input` (`-c` picks the config). It prints each spec problem to stderr as an error and exits 1 when there is any, or prints `specmint: <input> is valid` and exits 0. It takes `-c` and `-l` (`silent` prints only the spec problems), and the Rust CLI takes the same flags:
+`specmint validate [input]` checks a spec without generating anything, like `kubb validate`. It reads the input argument (a file, URL or git input), or else the config's `input` (`-c` picks the config). It prints each spec problem to stderr as an error and exits 1 when there is any, or prints `specmint: <input> is valid` and exits 0; notes are printed too and never change the exit code. It takes `-c` and `-l` (`silent` prints only the spec problems), and the Rust CLI takes the same flags:
 
 ```bash
 pnpm specmint validate ./openapi.yaml

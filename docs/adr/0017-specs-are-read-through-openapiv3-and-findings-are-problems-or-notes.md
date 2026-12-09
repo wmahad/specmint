@@ -1,0 +1,27 @@
+# Specs are read through openapiv3, and what validation finds is a spec problem or a note
+
+specmint parses specs with the `openapiv3` crate, which models OpenAPI 3.0. Real specs tagged `openapi: 3.0.3` still use 3.1 features, so those are rewritten into 3.0 shapes before deserializing: `const` becomes `enum: [value]` plus `x-const: true` (openapiv3 drops bare `const`), `type: [T, "null"]` becomes `type: T` with `nullable: true`, and `type: null` is read as a null primitive. A `$ref` callback at operation level is not supported by openapiv3 and fails the parse with an error naming where it is.
+
+Validation runs on the typed model (duplicate operation ids, path-parameter mismatches, a version other than 3.0.x), except for `$ref`s, which are checked on the document as the author wrote it, before the 3.0 rewrites, as kubb's parser does. Every `$ref` in the document is either resolved or reported, at one of two severities:
+
+| Finding | Severity |
+|---|---|
+| A duplicate operationId, a path template without a path parameter, a version other than 3.0.x | spec problem |
+| A local `$ref` in a reference position, to any component kind or as a deep JSON pointer, that points at nothing | spec problem |
+| A `$ref` inside literal data (`example`, `examples.<name>.value`, a JSON Schema `examples` array, `default`, `enum`, `const`), whether or not it resolves | note |
+| A `$ref` inside an `x-*` extension that doesn't resolve | note |
+| A `$ref` to another document, in a reference position or an extension | note |
+
+A spec problem is something wrong that specmint can still read. By default generate reports it as a warning and still generates, because a spec you don't own is often a little broken and the output is still useful. `adapter.validate` picks the behaviour: `true` (default) warns, `false` skips the checks, and `"strict"` fails the run before any plugin runs. `specmint validate [input]` runs the same checks without generating, reports each spec problem as an error and exits 1 when it finds any.
+
+A note is something the author probably wants to know that isn't wrong: OpenAPI treats a `$ref` in literal data as a value, extensions are free-form, and specmint reads only one document. A note is printed with its location in generate and `specmint validate`, in the Rust and npm CLIs alike, and is hidden by `-l silent`. It never fails `"strict"` and never changes `specmint validate`'s exit code.
+
+This follows kubb v5, where the OAS adapter's `validate` reports spec problems as warnings without stopping the build and `kubb validate <input>` is the check that fails. We differ in three ways: validation is on by default (kubb's is off, because its meta-schema check is slow on large specs; ours is cheap), `"strict"` exists so a CI run can refuse a broken spec without a second command, and a `$ref` in data or an extension is a note, where kubb follows it as a reference and fails on a payload that was never meant to resolve. A check that would be wrong as an error is reported at a lower severity, never dropped.
+
+## Consequences
+
+- Specs are not validated against the official OpenAPI meta-schema, which would reject 3.0.3-tagged specs that use `const`.
+- A `$ref` cannot carry `nullable` itself, so a nullable ref is wrapped to keep `| null`.
+- A numeric `exclusiveMinimum`/`exclusiveMaximum` (the 3.1 form) is rewritten to the 3.0 form, `minimum`/`maximum` plus `exclusiveMinimum: true`, when it is the tighter bound, and dropped when the inclusive bound is tighter. Only specs labelled 3.0.x reach the rewrite, because validation rejects a document labelled `openapi: 3.1.x`.
+- A spec with an unresolved `$ref` generates TypeScript that names a type nobody declares; the warning says where that came from. A spec that can't be parsed at all is still an error.
+- Reports carry spec problems and notes apart (`problems` and `notes`), so a caller can't count a note as a failure by accident.

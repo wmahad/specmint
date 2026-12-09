@@ -47,3 +47,7 @@ _Avoid_: rule, selector, match
 **Spec problem**:
 Something wrong in a spec that specmint can still read, such as a duplicate operationId or a `$ref` to a missing component, with where in the spec it is. Generate reports it as a warning; `specmint validate` reports it as an error.
 _Avoid_: diagnostic, issue, validation error
+
+**Note**:
+Something in a spec worth knowing that isn't wrong, such as a `$ref` inside example data that OpenAPI treats as literal, with where in the spec it is. It is printed but never fails a run or changes an exit code.
+_Avoid_: info, hint, lint

@@ -198,6 +198,34 @@ test("validate with -l silent prints only the spec problems", () => {
   assert.match(loud.stderr, /unknown log level `loud`/);
 });
 
+const notes = [
+  'note: unresolved $ref `#/components/x-docs/Pets` in extension `x-docs` (no components/x-docs/Pets) (at paths["/pets"].get["x-docs"])',
+  "note: $ref `#/components/schemas/Pet` inside example data is literal; OpenAPI doesn't follow it (at components.schemas.Pet.example)",
+];
+
+test("generate prints each note, and notes don't fail strict validation", () => {
+  for (const validate of [true, "strict"]) {
+    const dir = project({ adapter: { validate } });
+    copyFileSync(path.join(fixtures, "notes.openapi.yaml"), path.join(dir, "settings", "spec.yaml"));
+    const { code, stdout, stderr } = run(dir, "-c", "settings/specmint.config.json", "--plugins", "ts");
+    assert.equal(code, 0, String(validate));
+    assert.equal(stdout.trim(), path.join(dir, "settings", "gen", "types.ts"));
+    assert.deepEqual(stderr.trim().split("\n"), notes);
+
+    const silent = run(dir, "-c", "settings/specmint.config.json", "--plugins", "ts", "--force", "-l", "silent");
+    assert.deepEqual([silent.code, silent.stderr], [0, ""]);
+  }
+});
+
+test("validate prints notes and exits 0 when a spec has only notes", () => {
+  const spec = path.join(fixtures, "notes.openapi.yaml");
+  const loud = run(packageDir, "validate", spec);
+  assert.deepEqual([loud.code, loud.stdout.trim(), loud.stderr.trim().split("\n")], [0, `specmint: ${spec} is valid`, notes]);
+
+  const silent = run(packageDir, "validate", spec, "-l", "silent");
+  assert.deepEqual([silent.code, silent.stdout, silent.stderr], [0, "", ""]);
+});
+
 test("validate refuses the flags only generate takes", () => {
   const { code, stderr } = run(packageDir, "validate", path.join(fixtures, "tiny.openapi.yaml"), "--force");
   assert.equal(code, 2);

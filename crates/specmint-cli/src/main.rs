@@ -85,7 +85,7 @@ enum Commands {
             short = 'l',
             default_value = "info",
             value_parser = LogLevel::parse,
-            help = "silent prints only the problems, info (default) also says when the spec is valid"
+            help = "silent prints only the problems, info (default) also prints notes and says when the spec is valid"
         )]
         log_level: LogLevel,
     },
@@ -140,6 +140,9 @@ fn run() -> anyhow::Result<ExitCode> {
                 for problem in &report.problems {
                     eprintln!("warning: {problem}");
                 }
+                for note in &report.notes {
+                    eprintln!("note: {note}");
+                }
             }
 
             if timings || (report.skipped && level.prints_more_than_errors()) {
@@ -168,6 +171,11 @@ fn run() -> anyhow::Result<ExitCode> {
             })?;
             for problem in &report.problems {
                 eprintln!("error: {problem}");
+            }
+            if log_level.prints_more_than_errors() {
+                for note in &report.notes {
+                    eprintln!("note: {note}");
+                }
             }
             if report.is_valid() {
                 if log_level.prints_more_than_errors() {

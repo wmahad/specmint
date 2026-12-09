@@ -26,7 +26,34 @@ impl fmt::Display for SpecProblem {
     }
 }
 
-pub fn validate_openapi(spec: &OpenAPI, doc: &Value) -> Vec<SpecProblem> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpecNote {
+    pub message: String,
+    pub location: String,
+}
+
+impl SpecNote {
+    fn new(message: impl Into<String>, location: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            location: location.into(),
+        }
+    }
+}
+
+impl fmt::Display for SpecNote {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} (at {})", self.message, self.location)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SpecFindings {
+    pub problems: Vec<SpecProblem>,
+    pub notes: Vec<SpecNote>,
+}
+
+pub fn validate_openapi(spec: &OpenAPI, doc: &Value) -> SpecFindings {
     let mut problems = Vec::new();
 
     if !spec.openapi.starts_with("3.0") {
@@ -41,8 +68,12 @@ pub fn validate_openapi(spec: &OpenAPI, doc: &Value) -> Vec<SpecProblem> {
 
     check_duplicate_operation_ids(spec, &mut problems);
     check_path_parameters(spec, &mut problems);
-    check_local_refs(doc, &mut problems);
-    problems
+    let mut findings = SpecFindings {
+        problems,
+        notes: Vec::new(),
+    };
+    check_refs(doc, &mut findings);
+    findings
 }
 
 pub fn problems_message(problems: &[SpecProblem]) -> String {
@@ -157,28 +188,77 @@ fn path_param_name(spec: &OpenAPI, param: &ReferenceOr<Parameter>) -> Option<Str
     }
 }
 
-fn check_local_refs(doc: &Value, problems: &mut Vec<SpecProblem>) {
+fn check_refs(doc: &Value, findings: &mut SpecFindings) {
     let mut refs = Vec::new();
     collect_refs(doc, String::new(), Scope::Node, &mut refs);
-    for (reference, location) in refs {
-        let Some(pointer) = reference.strip_prefix('#') else {
-            continue;
+    for Found {
+        reference,
+        location,
+        place,
+    } in refs
+    {
+        let unresolved = |pointer: &str| {
+            resolve_pointer(doc, pointer)
+                .is_none()
+                .then(|| pointer.strip_prefix('/').unwrap_or(pointer).to_string())
         };
-        if resolve_pointer(doc, pointer).is_none() {
-            let shown = pointer.strip_prefix('/').unwrap_or(pointer);
-            problems.push(SpecProblem::new(
-                format!("unresolved $ref `{reference}` (no {shown})"),
+        match (place, reference.strip_prefix('#')) {
+            (Place::Data(kind), _) => findings.notes.push(SpecNote::new(
+                format!("$ref `{reference}` inside {kind} is literal; OpenAPI doesn't follow it"),
                 location,
-            ));
+            )),
+            (Place::Reference, Some(pointer)) => {
+                if let Some(shown) = unresolved(pointer) {
+                    findings.problems.push(SpecProblem::new(
+                        format!("unresolved $ref `{reference}` (no {shown})"),
+                        location,
+                    ));
+                }
+            }
+            (Place::Reference, None) => findings.notes.push(SpecNote::new(
+                format!(
+                    "$ref `{reference}` points outside the document, which specmint doesn't read"
+                ),
+                location,
+            )),
+            (Place::Extension(name), Some(pointer)) => {
+                if let Some(shown) = unresolved(pointer) {
+                    findings.notes.push(SpecNote::new(
+                        format!("unresolved $ref `{reference}` in extension `{name}` (no {shown})"),
+                        location,
+                    ));
+                }
+            }
+            (Place::Extension(name), None) => findings.notes.push(SpecNote::new(
+                format!(
+                    "$ref `{reference}` in extension `{name}` points outside the document, which specmint doesn't read"
+                ),
+                location,
+            )),
         }
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Scope {
+struct Found<'a> {
+    reference: &'a str,
+    location: String,
+    place: Place<'a>,
+}
+
+#[derive(Clone, Copy)]
+enum Place<'a> {
+    Reference,
+    Data(&'static str),
+    Extension(&'a str),
+}
+
+#[derive(Clone, Copy)]
+enum Scope<'a> {
     Node,
     NameMap(&'static str),
     Example,
+    Data(&'static str),
+    Extension(&'a str),
 }
 
 const NAME_MAPS: [&str; 17] = [
@@ -201,36 +281,45 @@ const NAME_MAPS: [&str; 17] = [
     "dependentSchemas",
 ];
 
-fn collect_refs<'a>(value: &'a Value, loc: String, scope: Scope, out: &mut Vec<(&'a str, String)>) {
+fn collect_refs<'a>(value: &'a Value, loc: String, scope: Scope<'a>, out: &mut Vec<Found<'a>>) {
     match value {
         Value::Object(map) => {
-            if let (false, Some(Value::String(reference))) =
-                (matches!(scope, Scope::NameMap(_)), map.get("$ref"))
-            {
-                out.push((reference, loc.clone()));
+            let place = match scope {
+                Scope::NameMap(_) => None,
+                Scope::Node | Scope::Example => Some(Place::Reference),
+                Scope::Data(kind) => Some(Place::Data(kind)),
+                Scope::Extension(name) => Some(Place::Extension(name)),
+            };
+            if let (Some(place), Some(Value::String(reference))) = (place, map.get("$ref")) {
+                out.push(Found {
+                    reference,
+                    location: loc.clone(),
+                    place,
+                });
             }
             for (name, child) in map {
                 let child_scope = match scope {
+                    Scope::Data(_) | Scope::Extension(_) => scope,
                     Scope::NameMap(kind) => {
-                        let extension =
-                            name.starts_with("x-") && matches!(kind, "paths" | "responses");
-                        if extension {
-                            continue;
-                        }
-                        if kind == "examples" {
+                        if name.starts_with("x-") && matches!(kind, "paths" | "responses") {
+                            Scope::Extension(name)
+                        } else if kind == "examples" {
                             Scope::Example
                         } else {
                             Scope::Node
                         }
                     }
-                    Scope::Example if name == "value" => continue,
+                    Scope::Example if name == "value" => Scope::Data("example data"),
                     Scope::Node | Scope::Example => {
-                        if is_data_key(name, child) {
-                            continue;
-                        }
-                        match NAME_MAPS.iter().find(|kind| **kind == name) {
-                            Some(kind) if child.is_object() => Scope::NameMap(kind),
-                            _ => Scope::Node,
+                        if let Some(kind) = data_kind(name, child) {
+                            Scope::Data(kind)
+                        } else if name.starts_with("x-") {
+                            Scope::Extension(name)
+                        } else {
+                            match NAME_MAPS.iter().find(|kind| **kind == name) {
+                                Some(kind) if child.is_object() => Scope::NameMap(kind),
+                                _ => Scope::Node,
+                            }
                         }
                     }
                 };
@@ -238,18 +327,27 @@ fn collect_refs<'a>(value: &'a Value, loc: String, scope: Scope, out: &mut Vec<(
             }
         }
         Value::Array(items) => {
+            let item_scope = match scope {
+                Scope::Data(_) | Scope::Extension(_) => scope,
+                Scope::Node | Scope::NameMap(_) | Scope::Example => Scope::Node,
+            };
             for (i, child) in items.iter().enumerate() {
-                collect_refs(child, index(&loc, i), Scope::Node, out);
+                collect_refs(child, index(&loc, i), item_scope, out);
             }
         }
         _ => {}
     }
 }
 
-fn is_data_key(name: &str, child: &Value) -> bool {
-    matches!(name, "example" | "default" | "enum" | "const")
-        || name.starts_with("x-")
-        || (name == "examples" && child.is_array())
+fn data_kind(name: &str, child: &Value) -> Option<&'static str> {
+    match name {
+        "example" => Some("example data"),
+        "examples" if child.is_array() => Some("example data"),
+        "default" => Some("a default value"),
+        "enum" => Some("an enum value"),
+        "const" => Some("a const value"),
+        _ => None,
+    }
 }
 
 fn resolve_pointer<'a>(doc: &'a Value, pointer: &str) -> Option<&'a Value> {
@@ -300,10 +398,16 @@ mod tests {
     use super::*;
 
     fn problems(yaml: &str) -> Vec<SpecProblem> {
+        let found = findings(yaml);
+        assert_eq!(found.notes, []);
+        found.problems
+    }
+
+    fn findings(yaml: &str) -> SpecFindings {
         validate_bytes(yaml.as_bytes())
     }
 
-    fn validate_bytes(bytes: &[u8]) -> Vec<SpecProblem> {
+    fn validate_bytes(bytes: &[u8]) -> SpecFindings {
         let (doc, spec) = crate::adapter::parse::load_openapi_with_document(bytes).unwrap();
         validate_openapi(&spec, &doc)
     }
@@ -641,15 +745,23 @@ openapi: 3.0.3
 info: { title: t, version: "1" }
 "#;
 
+    fn literal(reference: &str, kind: &str, location: &str) -> SpecNote {
+        SpecNote::new(
+            format!("$ref `{reference}` inside {kind} is literal; OpenAPI doesn't follow it"),
+            location,
+        )
+    }
+
+    const AT: &str = r#"paths["/pets"].get.responses["200"].content["application/json"]"#;
+
     #[test]
-    fn a_ref_inside_a_data_value_is_not_a_reference() {
-        let found = problems(&format!(
+    fn a_ref_inside_literal_data_is_a_note_whether_or_not_it_resolves() {
+        let found = findings(&format!(
             r#"{HEAD}
 paths:
   /pets:
     get:
       operationId: list
-      x-foo: {{ $ref: '#/nope' }}
       responses:
         "200":
           description: ok
@@ -658,16 +770,106 @@ paths:
               schema:
                 type: object
                 example: {{ $ref: '#/nope' }}
-                default: {{ $ref: '#/nope' }}
-                enum: [{{ $ref: '#/nope' }}]
+                default: {{ $ref: '#/info' }}
+                enum: [{{ nested: {{ $ref: '#/nope' }} }}]
                 const: {{ $ref: '#/nope' }}
-                x-foo: {{ $ref: '#/nope' }}
+                examples: [{{ $ref: '#/info' }}]
               examples:
                 sample:
-                  value: {{ $ref: '#/nope' }}
+                  value: {{ $ref: 'other.yaml#/Pet' }}
 "#
         ));
-        assert_eq!(found, []);
+        assert_eq!(found.problems, []);
+        assert_eq!(
+            found.notes,
+            [
+                literal("#/nope", "example data", &format!("{AT}.schema.example")),
+                literal("#/info", "a default value", &format!("{AT}.schema.default")),
+                literal(
+                    "#/nope",
+                    "an enum value",
+                    &format!("{AT}.schema.enum[0].nested"),
+                ),
+                literal("#/nope", "a const value", &format!("{AT}.schema.const")),
+                literal(
+                    "#/info",
+                    "example data",
+                    &format!("{AT}.schema.examples[0]")
+                ),
+                literal(
+                    "other.yaml#/Pet",
+                    "example data",
+                    &format!("{AT}.examples.sample.value"),
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_unresolved_ref_inside_an_extension_is_a_note() {
+        let found = findings(&format!(
+            r#"{HEAD}
+paths:
+  x-paths: {{ $ref: '#/nope' }}
+  /pets:
+    get:
+      operationId: list
+      x-found: {{ $ref: '#/info' }}
+      x-deep: {{ example: [{{ $ref: '#/components/schemas/Missing' }}] }}
+      x-remote: {{ $ref: 'other.yaml#/Pet' }}
+      responses:
+        x-responses: {{ $ref: '#/nope' }}
+        "200": {{ description: ok }}
+"#
+        ));
+        assert_eq!(found.problems, []);
+        assert_eq!(
+            found.notes,
+            [
+                SpecNote::new(
+                    "unresolved $ref `#/nope` in extension `x-paths` (no nope)",
+                    r#"paths["x-paths"]"#,
+                ),
+                SpecNote::new(
+                    "unresolved $ref `#/components/schemas/Missing` in extension `x-deep` (no components/schemas/Missing)",
+                    r#"paths["/pets"].get["x-deep"].example[0]"#,
+                ),
+                SpecNote::new(
+                    "$ref `other.yaml#/Pet` in extension `x-remote` points outside the document, which specmint doesn't read",
+                    r#"paths["/pets"].get["x-remote"]"#,
+                ),
+                SpecNote::new(
+                    "unresolved $ref `#/nope` in extension `x-responses` (no nope)",
+                    r#"paths["/pets"].get.responses["x-responses"]"#,
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_ref_to_another_document_is_a_note() {
+        let found = findings(&format!(
+            r#"{HEAD}
+paths:
+  /pets:
+    get:
+      operationId: list
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema: {{ $ref: 'other.yaml#/components/schemas/Pet' }}
+"#
+        ));
+        assert_eq!(found.problems, []);
+        assert_eq!(
+            found.notes,
+            [SpecNote::new(
+                "$ref `other.yaml#/components/schemas/Pet` points outside the document, which specmint doesn't read",
+                format!("{AT}.schema"),
+            )]
+        );
     }
 
     #[test]
@@ -751,6 +953,6 @@ components:
     #[test]
     fn the_tiny_fixture_has_no_problems() {
         let bytes = std::fs::read("tests/fixtures/tiny.openapi.yaml").unwrap();
-        assert_eq!(validate_bytes(&bytes), []);
+        assert_eq!(validate_bytes(&bytes), SpecFindings::default());
     }
 }

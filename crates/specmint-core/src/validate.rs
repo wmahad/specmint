@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use crate::adapter::{SpecProblem, parse_and_validate};
+use crate::adapter::{SpecNote, SpecProblem, parse_and_validate};
 use crate::config::{CacheConfig, Validation};
 use crate::error::{Error, Result};
 use crate::generate::{ConfigSource, checked_input};
@@ -16,6 +16,7 @@ pub struct ValidateOptions {
 pub struct ValidateReport {
     pub input: String,
     pub problems: Vec<SpecProblem>,
+    pub notes: Vec<SpecNote>,
 }
 
 impl ValidateReport {
@@ -46,9 +47,10 @@ pub fn validate(opts: ValidateOptions) -> Result<ValidateReport> {
         },
     };
     let schema = SourceLoader::new(&cache)?.load(&input, false)?;
-    let (_, problems) = parse_and_validate(&schema.bytes, Validation::Warn)?;
+    let (_, findings) = parse_and_validate(&schema.bytes, Validation::Warn)?;
     Ok(ValidateReport {
         input: input.to_string(),
-        problems,
+        problems: findings.problems,
+        notes: findings.notes,
     })
 }
