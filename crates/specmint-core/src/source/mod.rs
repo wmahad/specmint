@@ -1,5 +1,6 @@
 mod cache;
 mod fetch;
+mod git;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -7,8 +8,9 @@ use std::time::Duration;
 use sha2::{Digest, Sha256};
 use tracing::{debug, info};
 
-use crate::config::{CacheConfig, is_http_url};
+use crate::config::CacheConfig;
 use crate::error::{Error, Result};
+use crate::input::{GitInput, Input};
 
 pub use cache::{CacheMeta, SchemaCache};
 
@@ -25,6 +27,15 @@ pub(crate) fn hex_encode(bytes: impl AsRef<[u8]>) -> String {
 }
 
 impl LoadedSchema {
+    fn local(bytes: Vec<u8>) -> Self {
+        Self {
+            content_hash: Self::hash_bytes(&bytes),
+            bytes,
+            etag: None,
+            from_cache: false,
+        }
+    }
+
     pub fn hash_bytes(bytes: &[u8]) -> String {
         let mut hasher = Sha256::new();
         hasher.update(bytes);
@@ -47,22 +58,52 @@ impl SourceLoader {
         })
     }
 
-    pub fn load(&self, input: &str, force: bool) -> Result<LoadedSchema> {
-        if is_http_url(input) {
-            self.load_url(input.trim(), force)
-        } else {
-            self.load_path(Path::new(input.trim()))
+    pub fn load(&self, input: &Input, force: bool) -> Result<LoadedSchema> {
+        match input {
+            Input::Path(path) => self.load_path(path),
+            Input::Url(url) => self.load_url(url, force),
+            Input::Git(git) => self.load_git(git, force),
+            Input::Inline(text) => Ok(LoadedSchema::local(text.as_bytes().to_vec())),
+            Input::Object(spec) => Ok(LoadedSchema::local(serde_json::to_vec(spec)?)),
         }
     }
 
     fn load_path(&self, path: &Path) -> Result<LoadedSchema> {
         let bytes = std::fs::read(path)
             .map_err(|e| Error::source(format!("failed to read {}: {e}", path.display())))?;
-        let content_hash = LoadedSchema::hash_bytes(&bytes);
+        Ok(LoadedSchema::local(bytes))
+    }
+
+    fn load_git(&self, input: &GitInput, force: bool) -> Result<LoadedSchema> {
+        let key = git::cache_key(input);
+        let cache = SchemaCache::open(&self.cache.dir().join("git").join(&key))?;
+        if !force
+            && self.use_content_hash
+            && let Some(cached) = cache.read_if_fresh()?
+        {
+            let unchanged = input.pins_a_commit()
+                || !self.use_etag
+                || cached.meta.etag.is_some()
+                    && git::remote_commit(input)?.as_deref() == cached.meta.etag.as_deref();
+            if unchanged {
+                info!(input = %input, "git spec unchanged; using cache");
+                return Ok(LoadedSchema {
+                    bytes: cached.bytes,
+                    content_hash: cached.meta.content_hash,
+                    etag: cached.meta.etag,
+                    from_cache: true,
+                });
+            }
+        }
+        debug!(input = %input, "fetching git spec");
+        let work_dir = self.cache.dir().join("git").join(format!("{key}.fetch"));
+        let fetched = git::fetch(input, &work_dir)?;
+        let content_hash = LoadedSchema::hash_bytes(&fetched.bytes);
+        cache.write(&fetched.bytes, &content_hash, Some(&fetched.commit))?;
         Ok(LoadedSchema {
-            bytes,
+            bytes: fetched.bytes,
             content_hash,
-            etag: None,
+            etag: Some(fetched.commit),
             from_cache: false,
         })
     }

@@ -4,6 +4,7 @@ pub mod config;
 pub mod cycles;
 pub mod error;
 pub mod generate;
+pub mod input;
 pub mod naming;
 pub mod plugin;
 pub mod source;

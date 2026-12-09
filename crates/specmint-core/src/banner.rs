@@ -1,6 +1,7 @@
 use crate::adapter::SpecMeta;
-use crate::config::{BannerAndFooter, Config, DefaultBanner, is_http_url};
+use crate::config::{BannerAndFooter, Config, DefaultBanner};
 use crate::error::Result;
+use crate::input::Input;
 
 pub fn for_plugin(config: &Config, meta: &SpecMeta, plugin: &str) -> Result<BannerAndFooter> {
     let set = config
@@ -83,17 +84,15 @@ impl Values {
     }
 }
 
-fn source_name(input: &str) -> String {
-    let mut input = input.trim();
-    if is_http_url(input) {
-        input = input.split(['?', '#']).next().unwrap_or(input);
-    }
-    let input = input.trim_end_matches(['/', '\\']);
-    input
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(input)
-        .to_string()
+fn source_name(input: &Input) -> String {
+    let name = match input {
+        Input::Path(path) => path.to_string_lossy().into_owned(),
+        Input::Url(url) => url.split(['?', '#']).next().unwrap_or(url).to_owned(),
+        Input::Git(git) => git.path.clone(),
+        Input::Inline(_) | Input::Object(_) => return "text content".to_owned(),
+    };
+    let name = name.trim_end_matches(['/', '\\']);
+    name.rsplit(['/', '\\']).next().unwrap_or(name).to_string()
 }
 
 fn default_banner(kind: DefaultBanner, values: &Values) -> String {

@@ -49,7 +49,7 @@ fn the_summary_gives_each_stage_in_milliseconds_and_says_when_emit_was_skipped()
             write: ms(500),
         },
         from_cache: true,
-        source_is_url: true,
+        source_is_remote: true,
         schema_bytes: 3_000,
         problems: vec![],
     };

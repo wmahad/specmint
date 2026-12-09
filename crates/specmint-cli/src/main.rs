@@ -22,7 +22,7 @@ struct Cli {
 enum Commands {
     #[command(about = "Generate TypeScript files from an OpenAPI spec")]
     Generate {
-        #[arg(help = "Spec file or URL to read instead of the config's input")]
+        #[arg(help = "Spec file, URL or git input to read instead of the config's input")]
         input: Option<String>,
 
         #[arg(
@@ -70,7 +70,7 @@ enum Commands {
     },
     #[command(about = "Check an OpenAPI spec for problems without generating anything")]
     Validate {
-        #[arg(help = "Spec file or URL to check instead of the config's input")]
+        #[arg(help = "Spec file, URL or git input to check instead of the config's input")]
         input: Option<String>,
 
         #[arg(

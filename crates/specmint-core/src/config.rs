@@ -8,6 +8,7 @@ use serde::de::DeserializeOwned;
 
 use crate::adapter::SpecFilter;
 use crate::error::{Error, Result};
+use crate::input::Input;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GenerateMode {
@@ -31,7 +32,7 @@ impl GenerateMode {
 pub struct Config {
     #[serde(default)]
     pub root: Option<PathBuf>,
-    pub input: String,
+    pub input: Input,
     #[serde(default)]
     pub cache: CacheConfig,
     pub output: OutputConfig,
@@ -58,11 +59,6 @@ fn without_current_dir(path: &Path) -> PathBuf {
     path.components()
         .filter(|part| *part != std::path::Component::CurDir)
         .collect()
-}
-
-pub fn is_http_url(value: &str) -> bool {
-    let trimmed = value.trim();
-    trimmed.starts_with("http://") || trimmed.starts_with("https://")
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -627,7 +623,7 @@ impl Config {
         let raw: PluginsOnly = serde_json::from_value(raw)?;
         let cfg = Self {
             root: None,
-            input: String::new(),
+            input: Input::Object(serde_json::Map::new()),
             cache: CacheConfig::default(),
             output: OutputConfig::new(PathBuf::new()),
             adapter: AdapterConfig::default(),
@@ -641,7 +637,7 @@ impl Config {
     }
 
     fn finish(self) -> Result<Self> {
-        self.validate()?;
+        self.validate_naming()?;
         Ok(self)
     }
 
@@ -651,24 +647,11 @@ impl Config {
             None => default_root(config_dir),
         };
         let resolve = |path: &Path| without_current_dir(&base.join(path));
-        if !self.input_is_url() {
-            self.input = resolve(Path::new(self.input.trim()))
-                .to_string_lossy()
-                .into_owned();
+        if let Input::Path(path) = &self.input {
+            self.input = Input::Path(resolve(path));
         }
         self.output.path = resolve(&self.output.path);
         self.cache.dir = resolve(&self.cache.dir);
-    }
-
-    pub fn input_is_url(&self) -> bool {
-        is_http_url(&self.input)
-    }
-
-    fn validate(&self) -> Result<()> {
-        if self.input.trim().is_empty() {
-            return Err(Error::config("input must not be empty".to_string()));
-        }
-        self.validate_naming()
     }
 
     pub fn spec_filter(&self) -> Result<SpecFilter> {

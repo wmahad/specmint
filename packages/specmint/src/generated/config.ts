@@ -1,5 +1,10 @@
 export type Validation = boolean | "strict";
 export type FilterType = "tag" | "operationId" | "path" | "method" | "contentType" | "schemaName";
+export type Input =
+  | string
+  | {
+      [k: string]: unknown | undefined;
+    };
 export type CaseStyle = "PascalCase" | "CamelCase" | "SnakeCase";
 export type EnumMemberStrategy = "kubbCompat" | "case" | "preserve";
 export type OverrideKind = "schemaName" | "operationId";
@@ -95,7 +100,7 @@ export interface Config {
   cache?: CacheConfig;
   exclude?: Filter[];
   include?: Filter[];
-  input: string;
+  input: Input;
   naming?: NamingConfig;
   output: OutputConfig;
   plugins?: {
