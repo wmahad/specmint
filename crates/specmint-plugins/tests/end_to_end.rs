@@ -111,3 +111,44 @@ fn changing_a_filter_regenerates_an_unchanged_spec() {
     let (skipped, _) = run("store");
     assert!(skipped);
 }
+
+#[test]
+fn changing_an_inline_response_body_regenerates() {
+    let dir = tempdir().unwrap();
+    let out = dir.path().join("generated");
+    let spec_path = dir.path().join("spec.yaml");
+    let config_path = dir.path().join("specmint.config.json");
+    let config = serde_json::json!({
+        "input": spec_path,
+        "cache": { "dir": dir.path().join("cache") },
+        "output": { "path": out },
+        "plugins": { "ts": true }
+    });
+    std::fs::write(&config_path, config.to_string()).unwrap();
+    let run = |field: &str| {
+        let spec = format!(
+            "openapi: 3.0.3\ninfo:\n  title: Inline\n  version: 1.0.0\npaths:\n  /pets:\n    get:\n      operationId: listPets\n      responses:\n        \"200\":\n          description: ok\n          content:\n            application/json:\n              schema:\n                type: object\n                properties:\n                  {field}:\n                    type: string\n"
+        );
+        std::fs::write(&spec_path, spec).unwrap();
+        let report = generate(GenerateOptions {
+            config: ConfigSource::Path(config_path.clone()),
+            input: None,
+            plugins: specmint_plugins::builtin(),
+            mode: None,
+            plugin_filter: None,
+            force: false,
+            write_schema: None,
+        })
+        .unwrap();
+        let types = std::fs::read_to_string(out.join("types.ts")).unwrap();
+        (report.skipped, types)
+    };
+
+    let (_, first) = run("name");
+    assert!(first.contains("name"), "{first}");
+    let (skipped, second) = run("nickname");
+    assert!(!skipped);
+    assert!(second.contains("nickname"), "{second}");
+    let (skipped, _) = run("nickname");
+    assert!(skipped);
+}
