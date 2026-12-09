@@ -202,6 +202,10 @@ impl Naming {
         case::enum_object_name(type_name)
     }
 
+    pub fn status_code_name(&self, status: &str) -> String {
+        case::status_code_name(status)
+    }
+
     pub fn operation_type_base(&self, operation_id: &str) -> String {
         if let Some(rename) = self
             .overrides

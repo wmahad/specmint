@@ -76,6 +76,25 @@ Patterns use Rust's [regex syntax](https://docs.rs/regex/latest/regex/#syntax), 
 - A `RegExp` is sent to the Rust core as its `source`, with its `i`, `m` and `s` flags written inline (`/^pets$/i` becomes `"(?i)^pets$"`). The `g`, `y`, `u`, `v` and `d` flags are dropped.
 - `\d` and `\w` match Unicode digits and letters, where JavaScript matches only ASCII. Write `[0-9]` or `(?-u:\d)` for ASCII only.
 
+### Operation type names
+
+The ts plugin names each operation's types as kubb v5 does. Factories take the same names (`createListPetsStatus200`, `createListPetsResponse`), and handlers import them. For an operation `listPets`:
+
+| Type                   | kubb v5 (specmint now)                                            | kubb v2 to v4 (specmint before)                                           |
+| ---------------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| A response, per status | `ListPetsStatus200`, `ListPetsStatus4xx`, `ListPetsStatusDefault` | `ListPets200`, `ListPets4XX`, `ListPetsdefault`                           |
+| The success response   | `ListPetsResponse`                                                | `ListPetsQueryResponse` (GET), `ListPetsMutationResponse` (other methods) |
+| The request body       | `ListPetsBody`                                                    | `ListPetsQueryRequest` (GET), `ListPetsMutationRequest` (other methods)   |
+| Path parameters        | `ListPetsPath`                                                    | `ListPetsPathParams`                                                      |
+| Query parameters       | `ListPetsQuery`                                                   | `ListPetsQueryParams`                                                     |
+| Header parameters      | `ListPetsHeaders`                                                 | `ListPetsHeaderParams`                                                    |
+
+Handler helpers use the same status names (`listPetsHandlerResponse4xx`, `listPetsHandlerResponseDefault`). Inline parameter and error-code enums are named after the type they sit in (`ListPetsQueryStatus`, `ListPetsStatus400ErrorCode`).
+
+When an operation type's name is already taken by a schema or an earlier operation type, it gets the next free number (`ListPetsBody2`), as kubb v5's renamer does. `ListPetsResponse` is left out when any of the operation's responses, at any status, references the schema of that name; handlers then use the success status type.
+
+kubb v5's `<Op>Responses` (every response keyed by status) and `<Op>Options` types are not written yet; they come with #46.
+
 ### MSW handlers
 
 The msw plugin's `parser` picks where a handler's response body comes from:

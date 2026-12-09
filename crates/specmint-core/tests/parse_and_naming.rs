@@ -78,3 +78,12 @@ fn enum_object_names_follow_kubb_camel_case() {
     assert_eq!(naming.enum_object_name("Default"), "_default");
     assert_eq!(naming.enum_object_name("Name"), "_name");
 }
+
+#[test]
+fn status_code_names_follow_kubb_v5_pascal_case_with_lowercase_ranges() {
+    let naming = Naming::new(NamingConfig::default()).unwrap();
+    assert_eq!(naming.status_code_name("200"), "200");
+    assert_eq!(naming.status_code_name("default"), "Default");
+    assert_eq!(naming.status_code_name("4XX"), "4xx");
+    assert_eq!(naming.status_code_name("2xx"), "2xx");
+}

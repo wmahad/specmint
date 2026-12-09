@@ -10,6 +10,18 @@ pub fn to_case(input: &str, style: CaseStyle) -> String {
     }
 }
 
+pub fn status_code_name(status: &str) -> String {
+    let class = status
+        .strip_suffix("XX")
+        .or_else(|| status.strip_suffix("xx"));
+    match class {
+        Some(digit) if !digit.is_empty() && digit.chars().all(|c| c.is_ascii_digit()) => {
+            format!("{digit}xx")
+        }
+        _ => to_case(status, CaseStyle::PascalCase),
+    }
+}
+
 fn key_starts_with_digit(raw: &str) -> bool {
     raw.chars().next().is_some_and(|c| c.is_ascii_digit())
 }

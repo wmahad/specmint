@@ -2,7 +2,17 @@ use specmint::adapter::{ParameterLocation, ParsedSpec, parse_openapi};
 use specmint::config::NamingConfig;
 use specmint::naming::Naming;
 use specmint_plugin_faker::FakerOptions;
-use specmint_plugin_ts::{OperationTypeNames, TsOptions};
+use specmint_plugin_ts::{OperationTypeNames, OperationTypes, TsOptions};
+
+fn names_of<'t, 'a>(
+    types: &'t OperationTypes<'a>,
+    operation_id: &str,
+) -> &'t OperationTypeNames<'a> {
+    types
+        .iter()
+        .find(|names| names.operation().operation_id == operation_id)
+        .unwrap_or_else(|| panic!("no operation {operation_id}"))
+}
 
 const SPEC: &str = r#"
 openapi: 3.0.3
@@ -13,9 +23,12 @@ paths:
       operationId: getPet
       parameters:
         - { name: petId, in: path, required: true, schema: { type: string } }
+        - { name: expand, in: query, schema: { type: string } }
+        - { name: X-Trace, in: header, schema: { type: string } }
       responses:
         "200": { description: ok, content: { application/json: { schema: { type: string } } } }
         "404": { description: missing }
+        "5XX": { description: broken }
     post:
       operationId: update_pet
       requestBody:
@@ -31,21 +44,32 @@ paths:
         default: { description: error }
 "#;
 
+const COLLIDING_SPEC: &str = r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths:
+  /things:
+    get:
+      operationId: getThing
+      responses:
+        "200":
+          description: ok
+          content: { application/json: { schema: { $ref: "#/components/schemas/GetThingResponse" } } }
+    post:
+      operationId: addThing
+      requestBody:
+        content: { application/json: { schema: { type: string } } }
+      responses:
+        "201": { description: ok, content: { application/json: { schema: { type: string } } } }
+components:
+  schemas:
+    GetThingResponse: { type: object, properties: { id: { type: string } } }
+    AddThingBody: { type: string }
+    AddThingResponse: { type: string }
+"##;
+
 fn spec() -> ParsedSpec {
     parse_openapi(SPEC.as_bytes()).unwrap()
-}
-
-fn names_for<'a>(
-    spec: &'a ParsedSpec,
-    naming: &Naming,
-    operation_id: &str,
-) -> OperationTypeNames<'a> {
-    let op = spec
-        .operations
-        .iter()
-        .find(|op| op.operation_id == operation_id)
-        .unwrap();
-    OperationTypeNames::new(naming, op)
 }
 
 fn default_naming() -> Naming {
@@ -53,55 +77,55 @@ fn default_naming() -> Naming {
 }
 
 #[test]
-fn a_query_operation_names_its_responses_success_alias_and_params() {
+fn an_operation_names_its_status_types_success_alias_and_parameter_groups_as_kubb_v5_does() {
     let spec = spec();
-    let names = names_for(&spec, &default_naming(), "getPet");
+    let naming = default_naming();
+    let types = OperationTypes::new(&naming, &spec);
+    let names = names_of(&types, "getPet");
 
-    assert_eq!(names.response("200"), "GetPet200");
-    assert_eq!(names.response("404"), "GetPet404");
+    assert_eq!(names.status_type("200"), Some("GetPetStatus200"));
+    assert_eq!(names.status_type("404"), Some("GetPetStatus404"));
+    assert_eq!(names.status_type("5XX"), Some("GetPetStatus5xx"));
     assert_eq!(names.success_status(), Some("200"));
+    assert_eq!(names.success_alias(), Some("GetPetResponse"));
+    assert_eq!(names.body(), None);
+    assert_eq!(names.params(ParameterLocation::Query), Some("GetPetQuery"));
+    assert_eq!(names.params(ParameterLocation::Path), Some("GetPetPath"));
     assert_eq!(
-        names.success_response().as_deref(),
-        Some("GetPetQueryResponse")
-    );
-    assert_eq!(names.request(), None);
-    assert_eq!(
-        names.params(ParameterLocation::Query).as_deref(),
-        Some("GetPetQueryParams")
-    );
-    assert_eq!(
-        names.params(ParameterLocation::Path).as_deref(),
-        Some("GetPetPathParams")
-    );
-    assert_eq!(
-        names.params(ParameterLocation::Header).as_deref(),
-        Some("GetPetHeaderParams")
+        names.params(ParameterLocation::Header),
+        Some("GetPetHeaders")
     );
     assert_eq!(names.params(ParameterLocation::Cookie), None);
 }
 
 #[test]
-fn a_mutation_names_its_success_alias_and_request_body() {
+fn a_mutation_names_its_success_alias_and_request_body_like_a_query() {
     let spec = spec();
-    let names = names_for(&spec, &default_naming(), "update_pet");
+    let naming = default_naming();
+    let types = OperationTypes::new(&naming, &spec);
+    let names = names_of(&types, "update_pet");
 
     assert_eq!(names.success_status(), Some("201"));
-    assert_eq!(
-        names.success_response().as_deref(),
-        Some("UpdatePetMutationResponse")
-    );
-    assert_eq!(names.request().as_deref(), Some("UpdatePetMutationRequest"));
+    assert_eq!(names.success_alias(), Some("UpdatePetResponse"));
+    assert_eq!(names.body(), Some("UpdatePetBody"));
+    assert_eq!(names.params(ParameterLocation::Query), None);
 }
 
 #[test]
-fn a_get_with_a_body_has_a_query_request_and_no_success_alias_without_a_2xx() {
+fn a_get_with_a_body_names_it_body_and_has_no_success_alias_without_a_2xx() {
     let spec = spec();
-    let names = names_for(&spec, &default_naming(), "searchPets");
+    let naming = default_naming();
+    let types = OperationTypes::new(&naming, &spec);
+    let names = names_of(&types, "searchPets");
 
-    assert_eq!(names.request().as_deref(), Some("SearchPetsQueryRequest"));
+    assert_eq!(names.body(), Some("SearchPetsBody"));
     assert_eq!(names.success_status(), None);
-    assert_eq!(names.success_response(), None);
-    assert_eq!(names.response("default"), "SearchPetsdefault");
+    assert_eq!(names.success_alias(), None);
+    assert_eq!(names.success_data_type(), None);
+    assert_eq!(
+        names.status_type("default"),
+        Some("SearchPetsStatusDefault")
+    );
 }
 
 #[test]
@@ -114,17 +138,36 @@ fn an_operation_rename_changes_every_name() {
     }))
     .unwrap();
     let spec = spec();
-    let names = names_for(&spec, &Naming::new(naming).unwrap(), "getPet");
+    let naming = Naming::new(naming).unwrap();
+    let types = OperationTypes::new(&naming, &spec);
+    let names = names_of(&types, "getPet");
 
-    assert_eq!(names.response("200"), "FetchPet200");
-    assert_eq!(
-        names.success_response().as_deref(),
-        Some("FetchPetQueryResponse")
-    );
-    assert_eq!(
-        names.params(ParameterLocation::Path).as_deref(),
-        Some("FetchPetPathParams")
-    );
+    assert_eq!(names.status_type("200"), Some("FetchPetStatus200"));
+    assert_eq!(names.success_alias(), Some("FetchPetResponse"));
+    assert_eq!(names.params(ParameterLocation::Path), Some("FetchPetPath"));
+}
+
+#[test]
+fn a_success_alias_named_like_the_schema_its_response_references_is_left_out() {
+    let spec = parse_openapi(COLLIDING_SPEC.as_bytes()).unwrap();
+    let naming = default_naming();
+    let types = OperationTypes::new(&naming, &spec);
+    let names = names_of(&types, "getThing");
+
+    assert_eq!(names.success_alias(), None);
+    assert_eq!(names.success_data_type(), Some("GetThingStatus200"));
+}
+
+#[test]
+fn an_operation_type_named_like_an_unrelated_schema_gets_a_number_as_kubb_renames_it() {
+    let spec = parse_openapi(COLLIDING_SPEC.as_bytes()).unwrap();
+    let naming = default_naming();
+    let types = OperationTypes::new(&naming, &spec);
+    let names = names_of(&types, "addThing");
+
+    assert_eq!(names.body(), Some("AddThingBody2"));
+    assert_eq!(names.success_alias(), Some("AddThingResponse2"));
+    assert_eq!(names.success_data_type(), Some("AddThingResponse2"));
 }
 
 #[test]
@@ -144,7 +187,7 @@ fn the_factories_plugin_names_the_factory_for_a_type() {
         FakerOptions::default()
             .names()
             .unwrap()
-            .name("GetPetQueryResponse"),
-        "createGetPetQueryResponse"
+            .name("GetPetResponse"),
+        "createGetPetResponse"
     );
 }

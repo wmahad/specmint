@@ -13,7 +13,7 @@ use specmint::error::Result;
 use specmint::naming::{AffixNames, AffixOverride, apply_affix_rule};
 use specmint::plugin::{ActiveDependency, OutputFile, Plugin, PluginContext};
 use specmint_plugin_faker::FakerOptions;
-use specmint_plugin_ts::{OperationTypeNames, TsOptions};
+use specmint_plugin_ts::{OperationTypes, TsOptions};
 
 pub struct MswPlugin;
 
@@ -160,16 +160,18 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
     let mut factory_imports: IndexSet<String> = IndexSet::new();
     let mut handler_names: Vec<String> = Vec::new();
 
-    for op in &spec.operations {
-        let names = OperationTypeNames::new(naming, op);
-        for code in op.responses.keys() {
-            type_imports.insert(names.response(code));
-        }
-        if let Some(success) = names.success_response() {
+    let operation_types = OperationTypes::new(naming, spec);
+    for names in operation_types.iter() {
+        type_imports.extend(
+            names
+                .statuses()
+                .map(|(_, type_name, _)| type_name.to_string()),
+        );
+        if let Some(success) = names.success_data_type() {
             if use_faker {
-                factory_imports.insert(factory_names.name(&success));
+                factory_imports.insert(factory_names.name(success));
             }
-            type_imports.insert(success);
+            type_imports.insert(success.to_string());
         }
     }
 
@@ -194,10 +196,10 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
     out.push_str(PRELUDE);
     out.push('\n');
 
-    for op in &spec.operations {
+    for names in operation_types.iter() {
+        let op = names.operation();
         let handler = handler_names_for.name(&op.operation_id);
         handler_names.push(handler.clone());
-        let names = OperationTypeNames::new(naming, op);
         let method = op.method.to_ascii_lowercase();
         let http_method = msw_http_method(&method);
         let url = HandlerUrl::new(&msw_cfg.base_url, &op.path);
@@ -206,19 +208,19 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
         let primary = names
             .success_status()
             .map(|code| (code, &op.responses[code]));
-        let success_type = names.success_response();
+        let success_type = names.success_data_type();
         let success_factory = primary.and_then(|(_code, schema)| {
             if matches!(schema, SchemaNode::Unknown { .. }) {
                 None
             } else {
-                success_type.as_ref().map(|t| factory_names.name(t))
+                success_type.map(|t| factory_names.name(t))
             }
         });
 
         let success_ty = if matches!(primary.map(|(_, s)| s), Some(SchemaNode::Unknown { .. })) {
             "unknown".into()
         } else {
-            success_type.clone().unwrap_or_else(|| "unknown".into())
+            success_type.unwrap_or("unknown").to_string()
         };
         let status_lit = {
             let mut parts: Vec<&str> = op
@@ -251,14 +253,19 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
         let _ = writeln!(out, "    }}");
 
         if let Some((primary_code, _)) = primary {
+            let primary_status = if is_status_code(primary_code) {
+                primary_code.to_string()
+            } else {
+                range_fallback_status(primary_code)
+            };
             let _ = writeln!(
                 out,
-                "    const status = normalized.status ?? {primary_code};"
+                "    const status = normalized.status ?? {primary_status};"
             );
             let _ = writeln!(out, "    switch (status) {{");
-            for (code, schema) in op.responses.iter().filter(|(c, _)| is_status_code(c)) {
+            for (code, type_name, schema) in names.statuses().filter(|(c, _, _)| is_status_code(c))
+            {
                 let status_num: u16 = code.parse().unwrap_or(200);
-                let type_name = names.response(code);
                 let _ = writeln!(out, "      case {code}: {{");
                 if status_num == 204 {
                     let _ = writeln!(
@@ -270,7 +277,7 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
                         out,
                         "        return HttpResponse.json(normalized.data ?? null, {{ status: {status_num} }});"
                     );
-                } else if Some(code.as_str()) == Some(primary_code) && use_faker {
+                } else if code == primary_code && use_faker {
                     if let Some(ref factory) = success_factory {
                         let _ = writeln!(
                             out,
@@ -313,13 +320,14 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
         out.push('\n');
 
         let _ = writeln!(out, "{handler}.response = {{");
-        for (code, _) in &op.responses {
+        for (code, type_name, _) in names.statuses() {
             let status_num: u16 = code.parse().unwrap_or(200);
-            let type_name = names.response(code);
+            let key = response_key(code);
             if !is_status_code(code) {
+                let fallback = range_fallback_status(code);
                 let _ = writeln!(
                     out,
-                    "  {code}: (data: {type_name}, status = 500) => HttpResponse.json(data, {{ status }}),"
+                    "  {key}: (data: {type_name}, status = {fallback}) => HttpResponse.json(data, {{ status }}),"
                 );
             } else if status_num == 204 {
                 let _ = writeln!(
@@ -337,18 +345,20 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
         if let Some((primary_code, _)) = primary {
             let _ = writeln!(
                 out,
-                "{handler}.success = {handler}.response[{primary_code}];"
+                "{handler}.success = {handler}.response[{}];",
+                response_key(primary_code)
             );
         }
         for code in op.responses.keys() {
-            let access = if is_status_code(code) {
-                format!("[{code}]")
+            let access = if is_status_code(code) || !is_identifier(code) {
+                format!("[{}]", response_key(code))
             } else {
                 format!(".{code}")
             };
+            let helper_status = naming.status_code_name(code);
             let _ = writeln!(
                 out,
-                "export const {handler}Response{code} = {handler}.response{access};"
+                "export const {handler}Response{helper_status} = {handler}.response{access};"
             );
         }
         let _ = writeln!(out, "{handler}.path = {configured_url};");
@@ -425,6 +435,25 @@ function normalizeHandlerInput<TBody, TStatus extends number | string>(
 
 fn is_status_code(code: &str) -> bool {
     code.parse::<u16>().is_ok()
+}
+
+fn is_identifier(code: &str) -> bool {
+    code.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+}
+
+fn response_key(code: &str) -> String {
+    if is_status_code(code) || is_identifier(code) {
+        code.to_string()
+    } else {
+        format!("'{code}'")
+    }
+}
+
+fn range_fallback_status(code: &str) -> String {
+    match code.chars().next() {
+        Some(class) if class.is_ascii_digit() => format!("{class}00"),
+        _ => "500".to_string(),
+    }
 }
 
 fn msw_http_method(method: &str) -> &str {
