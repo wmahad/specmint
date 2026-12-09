@@ -70,6 +70,50 @@ paths:
                 properties:
                   error_code: { type: string, enum: [invalid_input, not_found] }
                   detail: { type: string }
+  /people:
+    get:
+      operationId: listPeople
+      responses:
+        "200":
+          description: a page of people
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PersonPage"
+components:
+  schemas:
+    Person:
+      type: object
+      properties:
+        firstName: { type: string }
+        lastName: { type: string }
+        email_address: { type: string }
+        rating: { type: integer, minimum: 1, maximum: 5 }
+    PersonPage:
+      type: object
+      required: [results, _meta]
+      properties:
+        results: { type: array, items: { $ref: "#/components/schemas/Person" } }
+        _meta:
+          type: object
+          required: [pagination]
+          properties:
+            pagination:
+              type: object
+              required: [count, page, pages, page_size]
+              properties:
+                count: { type: integer }
+                page: { type: integer }
+                pages: { type: integer }
+                page_size: { type: integer }
+    PersonList:
+      type: object
+      required: [items, total, per_page, total_pages]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/Person" } }
+        total: { type: integer }
+        per_page: { type: integer }
+        total_pages: { type: integer }
 `;
 
 const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "specmint-generated-")));
@@ -112,3 +156,21 @@ for (const style of ["asConst", "enum", "literal"]) {
     assert.equal(checked.status, 0);
   });
 }
+
+test("a paginated list factory counts its own items and keeps the counts a caller sets", async () => {
+  const project = path.join(dir, "asConst");
+  const factories = await import(path.join(project, "gen", "factories.ts"));
+  const page = factories.createPersonPage();
+  assert.equal(page._meta.pagination.count, page.results.length);
+  assert.equal(page._meta.pagination.page, 1);
+  assert.equal(page._meta.pagination.pages, 1);
+  const two = factories.createPersonPage({ results: [factories.createPerson(), factories.createPerson()] });
+  assert.equal(two._meta.pagination.count, 2);
+  const fixed = factories.createPersonPage({ _meta: { pagination: { count: 40, page: 3, pages: 0, page_size: 10 } } });
+  assert.deepEqual(fixed._meta.pagination, { count: 40, page: 3, pages: 0, page_size: 10 });
+  const list = factories.createPersonList({ total: 40, per_page: 10 });
+  assert.equal(list.total_pages, 4);
+  const person = factories.createPerson();
+  assert.ok(person.rating >= 1 && person.rating <= 5);
+  assert.match(person.email_address, /@/);
+});

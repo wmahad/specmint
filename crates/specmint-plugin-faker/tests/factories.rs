@@ -410,3 +410,262 @@ paths:
         );
     }
 }
+
+fn property_line<'a>(factory: &'a str, property: &str) -> &'a str {
+    let needle = format!("\n    {property}: ");
+    let start = factory
+        .find(&needle)
+        .unwrap_or_else(|| panic!("no {property} in\n{factory}"))
+        + 5;
+    let len = factory[start..].find('\n').unwrap_or(factory.len() - start);
+    &factory[start..start + len]
+}
+
+#[test]
+fn person_names_get_the_matching_faker_name_in_camel_and_snake_case() {
+    let factories = one_file_with_defaults(
+        &FakerPlugin,
+        r#"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:
+    Person:
+      type: object
+      properties:
+        firstName: { type: string }
+        lastName: { type: string }
+        first_name: { type: string }
+        last_name: { type: string }
+        fullName: { type: string }
+        emailAddress: { type: string }
+        phoneNumber: { type: string }
+"#,
+    );
+    let person = factory_body(&factories, "createPerson");
+    for (property, expr) in [
+        ("firstName", "faker.person.firstName(),"),
+        ("lastName", "faker.person.lastName(),"),
+        ("first_name", "faker.person.firstName(),"),
+        ("last_name", "faker.person.lastName(),"),
+        ("fullName", "faker.person.fullName(),"),
+        ("emailAddress", "faker.internet.email(),"),
+        ("phoneNumber", "faker.phone.number(),"),
+    ] {
+        assert_eq!(
+            property_line(person, property),
+            format!("{property}: {expr}")
+        );
+    }
+}
+
+#[test]
+fn field_rules_written_for_one_product_no_longer_apply() {
+    let factories = one_file_with_defaults(
+        &FakerPlugin,
+        r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:
+    ApplicationForm:
+      type: object
+      properties:
+        step: { type: integer }
+    ApplicationDocument:
+      type: object
+      properties:
+        file: { type: string }
+    Product:
+      type: object
+      properties:
+        id: { type: string }
+        portfolio_product_id: { type: string }
+        gtin: { type: string }
+        price: { type: string, format: decimal }
+        is_highlighted: { type: boolean }
+        unable_to_comply: { type: boolean }
+        can_access_admin_dashboard: { type: boolean }
+        page: { type: integer }
+        page_size: { type: integer }
+        count: { type: integer }
+        total: { type: integer }
+        signatory_place: { type: string }
+        name: { type: string }
+        attachment:
+          oneOf:
+            - $ref: "#/components/schemas/ApplicationForm"
+            - $ref: "#/components/schemas/ApplicationDocument"
+    Settings:
+      type: object
+      properties:
+        modules: { type: array, items: { type: string, format: email } }
+"##,
+    );
+    let product = factory_body(&factories, "createProduct");
+    let alphanumeric = "faker.string.alphanumeric({ length: { min: 8, max: 16 } }),";
+    let int = "faker.number.int({ min: 0, max: 10_000 }),";
+    for (property, expr) in [
+        ("id", alphanumeric),
+        ("portfolio_product_id", alphanumeric),
+        ("gtin", alphanumeric),
+        (
+            "price",
+            "faker.number.float({ min: 0, max: 10_000, fractionDigits: 2 }).toString(),",
+        ),
+        ("is_highlighted", "faker.datatype.boolean(),"),
+        ("unable_to_comply", "faker.datatype.boolean(),"),
+        ("can_access_admin_dashboard", "faker.datatype.boolean(),"),
+        ("page", int),
+        ("page_size", int),
+        ("count", int),
+        ("total", int),
+        ("signatory_place", alphanumeric),
+        ("name", alphanumeric),
+        (
+            "attachment",
+            "faker.helpers.arrayElement([() => (createApplicationForm()), () => (createApplicationDocument())])(),",
+        ),
+    ] {
+        assert_eq!(
+            property_line(product, property),
+            format!("{property}: {expr}")
+        );
+    }
+    assert!(!product.contains("withSyncedPagination"), "{product}");
+    assert_eq!(
+        property_line(factory_body(&factories, "createSettings"), "modules"),
+        "modules: arrayOf(() => (faker.internet.email())),"
+    );
+}
+
+#[test]
+fn the_schema_wins_over_a_property_name() {
+    let factories = one_file_with_defaults(
+        &FakerPlugin,
+        r#"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:
+    Place:
+      type: object
+      properties:
+        email: { type: string, format: uuid }
+        city: { type: string, maxLength: 4 }
+        latitude: { type: number, minimum: 10, maximum: 20 }
+        rating: { type: integer, minimum: 1, maximum: 5 }
+        floor: { type: integer, exclusiveMinimum: true, minimum: 0, exclusiveMaximum: true, maximum: 10 }
+        score: { type: number, minimum: 50000 }
+        debt: { type: integer, maximum: -5 }
+"#,
+    );
+    let place = factory_body(&factories, "createPlace");
+    for (property, expr) in [
+        ("email", "faker.string.uuid(),"),
+        (
+            "city",
+            "faker.string.alphanumeric({ length: { min: 1, max: 4 } }),",
+        ),
+        (
+            "latitude",
+            "faker.number.float({ min: 10, max: 20, fractionDigits: 2 }),",
+        ),
+        ("rating", "faker.number.int({ min: 1, max: 5 }),"),
+        ("floor", "faker.number.int({ min: 1, max: 9 }),"),
+        (
+            "score",
+            "faker.number.float({ min: 50000, max: 60000, fractionDigits: 2 }),",
+        ),
+        ("debt", "faker.number.int({ min: -10005, max: -5 }),"),
+    ] {
+        assert_eq!(
+            property_line(place, property),
+            format!("{property}: {expr}")
+        );
+    }
+}
+
+#[test]
+fn pagination_fields_sync_only_inside_a_paginated_list() {
+    let factories = one_file_with_defaults(
+        &FakerPlugin,
+        r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:
+    Pet:
+      type: object
+      properties:
+        name: { type: string }
+    Pagination:
+      type: object
+      properties:
+        count: { type: integer }
+        page: { type: integer }
+        pages: { type: integer }
+        page_size: { type: integer }
+    PetPage:
+      type: object
+      properties:
+        results: { type: array, items: { $ref: "#/components/schemas/Pet" } }
+        _meta:
+          type: object
+          properties:
+            pagination: { $ref: "#/components/schemas/Pagination" }
+    PetList:
+      type: object
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/Pet" } }
+        totalCount: { type: integer }
+        currentPage: { type: integer }
+        perPage: { type: integer }
+        totalPages: { type: integer }
+        offset: { type: integer }
+    Stats:
+      type: object
+      properties:
+        page: { type: integer }
+        count: { type: integer }
+"##,
+    );
+
+    let page = factory_body(&factories, "createPetPage");
+    assert!(
+        page.contains(
+            "withSyncedPagination(defaults, { list: ['results'], count: [['_meta', 'pagination', 'count']], page: [['_meta', 'pagination', 'page']], pages: [['_meta', 'pagination', 'pages']], pageSize: [['_meta', 'pagination', 'page_size']], offset: [] }"
+        ),
+        "{page}"
+    );
+    let list = factory_body(&factories, "createPetList");
+    assert!(
+        list.contains(
+            "withSyncedPagination(defaults, { list: ['items'], count: [['totalCount']], page: [['currentPage']], pages: [['totalPages']], pageSize: [['perPage']], offset: [['offset']] }"
+        ),
+        "{list}"
+    );
+    assert!(
+        !factory_body(&factories, "createStats").contains("withSyncedPagination"),
+        "{factories}"
+    );
+    assert!(
+        !factory_body(&factories, "createPagination").contains("withSyncedPagination"),
+        "{factories}"
+    );
+}
+
+#[test]
+fn the_prelude_names_no_product() {
+    let factories = one_file(
+        &FakerPlugin,
+        &spec(TINY),
+        &config(json!({ "plugins": { "faker": true } })),
+    );
+    assert!(!factories.contains("_meta"), "{factories}");
+    assert!(!factories.contains("LinearProgress"), "{factories}");
+}

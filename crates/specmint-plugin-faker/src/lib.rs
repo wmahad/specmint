@@ -1,5 +1,6 @@
 mod faker_expr;
 mod locale;
+mod pagination;
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -10,6 +11,7 @@ use serde::Deserialize;
 
 use crate::faker_expr::{FakerCtx, TypePath, enum_literal_list, faker_expr};
 pub use crate::locale::FakerLocale;
+use crate::pagination::Pagination;
 use specmint::adapter::{SchemaMap, SchemaNode};
 use specmint::config::{
     AffixNamingPatch, AffixNamingRule, CaseStyle, Config, OutputConfig, OverrideKind, PluginOutput,
@@ -333,16 +335,17 @@ fn write_schema_factory(
             let faker_ctx = FakerCtx::for_schema(root_schema_name, ctx.cycles, ctx.factory_names)
                 .with_type(Some(&type_path));
             let defaults = faker_expr(schema, naming, schemas, faker_ctx);
-            let paginated = is_paginated_list_schema(schema);
+            let pagination = Pagination::detect(schema, schemas);
             let _ = writeln!(
                 out,
                 "export function {factory}(\n  overrides?: DeepPartial<{type_name}>,\n): {type_name} {{"
             );
             let _ = writeln!(out, "  const defaults: {type_name} = {defaults};");
-            if paginated {
+            if let Some(pagination) = pagination {
+                let paths = pagination.literal();
                 let _ = writeln!(
                     out,
-                    "  return overrides === undefined ? withSyncedPagination(defaults) : withSyncedPagination(applyOverrides<{type_name}>(defaults, overrides), overrides);"
+                    "  return overrides === undefined ? withSyncedPagination(defaults, {paths}) : withSyncedPagination(applyOverrides<{type_name}>(defaults, overrides), {paths}, overrides);"
                 );
             } else {
                 let _ = writeln!(
@@ -363,49 +366,65 @@ fn prelude() -> String {
     ? { [K in keyof T]?: DeepPartial<T[K]> }
     : T;
 
-// Default length matches Kubb's `helpers.multiple(fn)` (always 3). A `min: 0`
-// range often yields `[]`, which breaks tests that need at least one list item
-// (e.g. data-versions → SRA dimension filters → table never leaves LinearProgress).
 function arrayOf<T>(item: () => T, count: { min: number; max: number } = { min: 1, max: 3 }): T[] {
   return faker.helpers.multiple(item, { count });
 }
 
-/** Kubb-style shallow overrides. Nested objects replace wholesale — never deep-merge
- *  onto a random oneOf/anyOf arm (that produced invalid hybrid API shapes). */
 function applyOverrides<T>(base: T, overrides: DeepPartial<T>): T {
   if (overrides === null || overrides === undefined) return base;
   if (Array.isArray(overrides)) return overrides as T;
   if (typeof overrides !== 'object') return overrides as T;
   if (typeof base !== 'object' || base === null || Array.isArray(base)) return overrides as T;
-  // Spread materialises lazy getters (cycle breaks) once — Kubb does the same.
   return { ...(base as Record<string, unknown>), ...(overrides as Record<string, unknown>) } as T;
 }
 
-/** Keep `_meta.pagination.count` aligned with `results` unless the caller set count. */
-function withSyncedPagination<T>(value: T, overrides?: DeepPartial<T>): T {
-  const v = value as {
-    results?: unknown[];
-    _meta?: { pagination?: { count?: number; page?: number; pages?: number; page_size?: number } };
+type PaginationPaths = {
+  list: string[];
+  count: string[][];
+  page: string[][];
+  pages: string[][];
+  pageSize: string[][];
+  offset: string[][];
+};
+
+function readPath(value: unknown, path: string[]): unknown {
+  let current = value;
+  for (const key of path) {
+    if (typeof current !== 'object' || current === null) return undefined;
+    current = (current as Record<string, unknown>)[key];
+  }
+  return current;
+}
+
+function writePath(value: unknown, path: string[], next: unknown): unknown {
+  if (path.length === 0) return next;
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return value;
+  const record = value as Record<string, unknown>;
+  const [key, ...rest] = path;
+  if (key === undefined || !(key in record)) return value;
+  return { ...record, [key]: writePath(record[key], rest, next) };
+}
+
+function withSyncedPagination<T>(value: T, paths: PaginationPaths, overrides?: DeepPartial<T>): T {
+  const list = readPath(value, paths.list);
+  if (!Array.isArray(list)) return value;
+  let result: unknown = value;
+  const sync = (fieldPaths: string[][], fieldValue: number) => {
+    for (const path of fieldPaths) {
+      if (readPath(overrides, path) === undefined) result = writePath(result, path, fieldValue);
+    }
   };
-  if (!v || !Array.isArray(v.results) || !v._meta?.pagination) return value;
-  const overrideCount = (overrides as { _meta?: { pagination?: { count?: number } } } | undefined)
-    ?._meta?.pagination?.count;
-  if (overrideCount !== undefined) return value;
-  const count = v.results.length;
-  const pageSize = v._meta.pagination.page_size || 100;
-  return {
-    ...v,
-    _meta: {
-      ...v._meta,
-      pagination: {
-        ...v._meta.pagination,
-        count,
-        page: v._meta.pagination.page || 1,
-        page_size: pageSize,
-        pages: Math.max(1, Math.ceil(count / pageSize) || 1),
-      },
-    },
-  } as T;
+  const firstNumber = (fieldPaths: string[][]) =>
+    fieldPaths
+      .map((path) => readPath(result, path))
+      .find((field): field is number => typeof field === 'number' && field > 0);
+  sync(paths.count, list.length);
+  sync(paths.page, 1);
+  sync(paths.offset, 0);
+  const count = firstNumber(paths.count) ?? list.length;
+  const pageSize = firstNumber(paths.pageSize);
+  sync(paths.pages, pageSize === undefined ? 1 : Math.max(1, Math.ceil(count / pageSize)));
+  return result as T;
 }
 
 export function configureFaker(opts: { seed?: number }): void {
@@ -413,15 +432,4 @@ export function configureFaker(opts: { seed?: number }): void {
 }
 "#
     .into()
-}
-
-fn is_paginated_list_schema(schema: &SchemaNode) -> bool {
-    match schema {
-        SchemaNode::Object { properties, .. } => {
-            properties.contains_key("results") && properties.contains_key("_meta")
-        }
-        SchemaNode::AllOf { items, .. } => items.iter().any(is_paginated_list_schema),
-        SchemaNode::Ref { .. } => false,
-        _ => false,
-    }
 }

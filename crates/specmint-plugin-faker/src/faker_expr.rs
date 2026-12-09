@@ -1,5 +1,8 @@
 use crate::FactoryNames;
-use specmint::adapter::{EnumValue, PrimitiveKind, SchemaMap, SchemaNode};
+use heck::ToSnakeCase;
+use specmint::adapter::{
+    Constraints, EnumValue, NumberBounds, PrimitiveKind, SchemaMap, SchemaNode,
+};
 use specmint::cycles::{CycleKind, Cycles, resolve_ref_name, schema_is_array};
 use specmint::naming::Naming;
 
@@ -60,7 +63,7 @@ impl TypePath {
     }
 }
 
-fn quoted_key(name: &str) -> String {
+pub fn quoted_key(name: &str) -> String {
     let mut out = String::with_capacity(name.len() + 2);
     out.push('\'');
     for c in name.chars() {
@@ -129,12 +132,7 @@ pub fn faker_expr(
             format,
             constraints,
             ..
-        } => primitive_faker(
-            *primitive,
-            format.as_deref(),
-            constraints.length.min,
-            constraints.length.max,
-        ),
+        } => primitive_faker(*primitive, format.as_deref(), constraints),
         SchemaNode::Enum { values, .. } => {
             let literals = enum_literal_list(values);
             match ctx.type_path {
@@ -263,12 +261,6 @@ fn faker_property_key(name: &str) -> String {
     }
 }
 
-fn prefer_document_branch<'a>(ref_names: &[&'a str]) -> Option<&'a str> {
-    let has_form = ref_names.iter().any(|n| n.contains("Form"));
-    let document = ref_names.iter().copied().find(|n| n.contains("Document"));
-    if has_form { document } else { None }
-}
-
 fn faker_union_expr(
     items: &[SchemaNode],
     discriminator: Option<&specmint::adapter::Discriminator>,
@@ -307,18 +299,6 @@ fn faker_union_expr(
                 _ => None,
             })
             .collect();
-        let preferred = if discriminator.is_some() {
-            None
-        } else {
-            prefer_document_branch(&ref_names)
-        };
-        if let Some(name) = preferred {
-            let resolved = resolve_ref_name(name, schemas);
-            if ctx.root_schema == Some(resolved) {
-                return "undefined as never".into();
-            }
-            return ref_factory_call(name, naming, schemas, ctx.factory_names);
-        }
         let factories: Vec<String> = if let Some(disc) = discriminator {
             let mut out = Vec::new();
             let mut seen = std::collections::HashSet::new();
@@ -427,29 +407,71 @@ fn merge_allof_for_faker(
     out
 }
 
-pub fn primitive_faker(
+fn primitive_faker(
     primitive: PrimitiveKind,
     format: Option<&str>,
-    min_length: Option<u32>,
-    max_length: Option<u32>,
+    constraints: &Constraints,
 ) -> String {
     match primitive {
-        PrimitiveKind::String => string_faker_from_format(format, min_length, max_length),
-        PrimitiveKind::Integer => match format {
-            Some("int64") => "faker.number.int({ min: 0, max: 1_000_000 })".into(),
-            _ => "faker.number.int({ min: 0, max: 10_000 })".into(),
-        },
-        PrimitiveKind::Number => match format {
-            Some("float") => {
-                "faker.number.float({ min: 0, max: 10_000, fractionDigits: 2 })".into()
-            }
-            Some("double") | Some("decimal") => {
-                "faker.number.float({ min: 0, max: 10_000, fractionDigits: 4 })".into()
-            }
-            _ => "faker.number.float({ min: 0, max: 10_000, fractionDigits: 2 })".into(),
-        },
+        PrimitiveKind::String => {
+            string_faker_from_format(format, constraints.length.min, constraints.length.max)
+        }
+        PrimitiveKind::Integer | PrimitiveKind::Number => {
+            number_faker(primitive, format, &constraints.number)
+        }
         PrimitiveKind::Boolean => "faker.datatype.boolean()".into(),
         PrimitiveKind::Null => "null".into(),
+    }
+}
+
+const NUMBER_SPAN: f64 = 10_000.0;
+
+fn number_faker(primitive: PrimitiveKind, format: Option<&str>, bounds: &NumberBounds) -> String {
+    let whole = primitive == PrimitiveKind::Integer;
+    let (default_max, default_max_text) = match (whole, format) {
+        (true, Some("int64")) => (1_000_000.0, "1_000_000"),
+        _ => (NUMBER_SPAN, "10_000"),
+    };
+    let fraction_digits = match format {
+        Some("double") | Some("decimal") => 4,
+        _ => 2,
+    };
+    let lower = match (bounds.minimum, bounds.exclusive_minimum) {
+        (Some(min), _) if whole => Some(min.ceil()),
+        (Some(min), _) => Some(min),
+        (None, Some(min)) if whole => Some(min.floor() + 1.0),
+        (None, Some(min)) => Some(min),
+        (None, None) => None,
+    };
+    let upper = match (bounds.maximum, bounds.exclusive_maximum) {
+        (Some(max), _) if whole => Some(max.floor()),
+        (Some(max), _) => Some(max),
+        (None, Some(max)) if whole => Some(max.ceil() - 1.0),
+        (None, Some(max)) => Some(max),
+        (None, None) => None,
+    };
+    let (min, max) = match (lower, upper) {
+        (None, None) => {
+            return if whole {
+                format!("faker.number.int({{ min: 0, max: {default_max_text} }})")
+            } else {
+                format!(
+                    "faker.number.float({{ min: 0, max: {default_max_text}, fractionDigits: {fraction_digits} }})"
+                )
+            };
+        }
+        (Some(min), None) if min > default_max => (min, min + NUMBER_SPAN),
+        (Some(min), None) => (min, default_max),
+        (None, Some(max)) if max < 0.0 => (max - NUMBER_SPAN, max),
+        (None, Some(max)) => (0.0, max),
+        (Some(min), Some(max)) => (min, max),
+    };
+    if whole {
+        format!("faker.number.int({{ min: {min}, max: {max} }})")
+    } else {
+        format!(
+            "faker.number.float({{ min: {min}, max: {max}, fractionDigits: {fraction_digits} }})"
+        )
     }
 }
 
@@ -470,7 +492,7 @@ fn string_faker_from_format(
         Some("ipv6") => "faker.internet.ipv6()".into(),
         Some("password") => "faker.internet.password()".into(),
         Some("decimal") | Some("float") | Some("double") => {
-            "faker.number.float({ min: -180, max: 180, fractionDigits: 6 }).toString()".into()
+            "faker.number.float({ min: 0, max: 10_000, fractionDigits: 2 }).toString()".into()
         }
         Some("byte") | Some("binary") => "faker.string.alphanumeric(24)".into(),
         _ => alphanumeric_with_bounds(min_length, max_length),
@@ -478,8 +500,14 @@ fn string_faker_from_format(
 }
 
 fn alphanumeric_with_bounds(min_length: Option<u32>, max_length: Option<u32>) -> String {
-    let min = min_length.unwrap_or(8).max(1);
-    let max = max_length.unwrap_or(16.max(min)).max(min);
+    let min = min_length.unwrap_or(match max_length {
+        Some(max) => max.min(1),
+        None => 8,
+    });
+    let max = max_length
+        .unwrap_or(16.max(min))
+        .max(min)
+        .min(min.saturating_add(100));
     format!("faker.string.alphanumeric({{ length: {{ min: {min}, max: {max} }} }})")
 }
 
@@ -503,229 +531,123 @@ fn faker_expr_for_property(
     schemas: &SchemaMap,
     ctx: FakerCtx<'_>,
 ) -> String {
-    match schema {
-        SchemaNode::Primitive {
-            primitive: PrimitiveKind::String,
-            format,
-            constraints,
-            ..
-        } => infer_string_faker_from_prop(prop).unwrap_or_else(|| {
-            string_faker_from_format(
-                format.as_deref(),
-                constraints.length.min,
-                constraints.length.max,
-            )
-        }),
-        SchemaNode::Primitive {
-            primitive,
-            format,
-            constraints,
-            ..
-        } if matches!(*primitive, PrimitiveKind::Number | PrimitiveKind::Integer) => {
-            infer_number_faker_from_prop(prop).unwrap_or_else(|| {
-                primitive_faker(
-                    *primitive,
-                    format.as_deref(),
-                    constraints.length.min,
-                    constraints.length.max,
-                )
-            })
-        }
-        SchemaNode::Primitive {
-            primitive: PrimitiveKind::Boolean,
-            ..
-        } => {
-            infer_boolean_faker_from_prop(prop).unwrap_or_else(|| "faker.datatype.boolean()".into())
-        }
-        SchemaNode::Array { items, .. }
-            if is_string_list_prop(prop)
-                && matches!(
-                    items.as_ref(),
-                    SchemaNode::Primitive {
-                        primitive: PrimitiveKind::String,
-                        ..
-                    }
-                ) =>
-        {
-            "arrayOf(() => (faker.string.alphanumeric({ length: { min: 8, max: 16 } })))".into()
-        }
-        _ => faker_expr(schema, naming, schemas, ctx),
-    }
+    let SchemaNode::Primitive {
+        primitive,
+        format,
+        constraints,
+        ..
+    } = schema
+    else {
+        return faker_expr(schema, naming, schemas, ctx);
+    };
+    let unconstrained = format.is_none()
+        && constraints.pattern.is_none()
+        && constraints.length == Default::default()
+        && constraints.number == Default::default();
+    let inferred = match primitive {
+        _ if !unconstrained => None,
+        PrimitiveKind::String => infer_string_faker_from_prop(prop),
+        PrimitiveKind::Number | PrimitiveKind::Integer => infer_number_faker_from_prop(prop),
+        _ => None,
+    };
+    inferred
+        .map(str::to_string)
+        .unwrap_or_else(|| primitive_faker(*primitive, format.as_deref(), constraints))
 }
 
-pub fn infer_string_faker_from_prop(prop: &str) -> Option<String> {
-    let p = prop.to_ascii_lowercase();
-
-    if p == "email" || p.ends_with("_email") {
-        return Some("faker.internet.email()".into());
-    }
-    if p == "gtin" || p.ends_with("_gtin") {
-        return Some("faker.string.numeric({ length: { min: 8, max: 14 } })".into());
-    }
-    if matches!(
-        p.as_str(),
-        "url" | "uri" | "href" | "logo" | "image" | "avatar" | "thumbnail"
-    ) || p.ends_with("_url")
-        || p.ends_with("_uri")
-        || p.ends_with("_href")
-        || p.ends_with("_logo")
-        || p.ends_with("image_url")
-    {
-        return Some("faker.internet.url()".into());
-    }
-    if p == "uuid" || p.ends_with("_uuid") || p.ends_with("uuid") {
-        return Some("faker.string.uuid()".into());
-    }
-    if p == "id" || p.ends_with("_id") {
-        return Some("faker.string.uuid()".into());
-    }
-    if matches!(
-        p.as_str(),
-        "phone" | "telephone" | "mobile" | "fax" | "phone_number" | "contact_phone"
-    ) || p.ends_with("_phone")
-        || p.ends_with("_telephone")
-    {
-        return Some("faker.phone.number()".into());
-    }
-    if matches!(p.as_str(), "postal_code" | "zip" | "zip_code" | "postcode") {
-        return Some("faker.location.zipCode()".into());
-    }
-    if p == "city" || p.ends_with("_city") {
-        return Some("faker.location.city()".into());
-    }
-    if matches!(p.as_str(), "address" | "street" | "street_address") || p.ends_with("_address") {
-        return Some("faker.location.streetAddress()".into());
-    }
-    if p == "country" || p == "country_code" || p.contains("country") {
-        return Some("faker.location.countryCode()".into());
-    }
-    if p == "latitude" || p == "lat" {
-        return Some("faker.location.latitude().toString()".into());
-    }
-    if p == "longitude" || p == "lng" || p == "lon" {
-        return Some("faker.location.longitude().toString()".into());
-    }
-    if matches!(
-        p.as_str(),
-        "first_name"
-            | "lastname"
-            | "last_name"
-            | "full_name"
-            | "signatory_full_name"
-            | "contact_person"
-            | "authorised_representative"
-    ) || p.ends_with("_full_name")
-        || p.ends_with("_first_name")
-        || p.ends_with("_last_name")
-    {
-        return Some("faker.person.fullName()".into());
-    }
-    if matches!(
-        p.as_str(),
-        "job_title" | "contact_job_title" | "signatory_position" | "position"
-    ) || p.ends_with("_job_title")
-        || p.ends_with("_position")
-    {
-        return Some("faker.person.jobTitle()".into());
-    }
-    if matches!(p.as_str(), "place" | "signatory_place") || p.ends_with("_place") {
-        return Some("faker.location.city()".into());
-    }
-    if matches!(
-        p.as_str(),
-        "organisation_name" | "organization_name" | "company" | "company_name"
-    ) || p.ends_with("_company")
-    {
-        return Some("faker.company.name()".into());
-    }
-    if p == "name" || p == "custom_name" || p.ends_with("_name") {
-        return Some("faker.commerce.productName()".into());
-    }
-    if matches!(
-        p.as_str(),
-        "description"
-            | "notes"
-            | "message"
-            | "text"
-            | "detail"
-            | "comment"
-            | "body"
-            | "is_blocked_notes"
-    ) || p.ends_with("_notes")
-        || p.ends_with("_description")
-        || p.ends_with("_message")
-    {
-        return Some("faker.lorem.sentence()".into());
-    }
-    if p == "slug" || p.ends_with("_slug") {
-        return Some("faker.lorem.slug()".into());
-    }
-    if p == "password" || p.ends_with("_password") {
-        return Some("faker.internet.password()".into());
-    }
-    if p == "color" || p.ends_with("_color") || p.ends_with("_colour") {
-        return Some("faker.color.rgb()".into());
-    }
-    if p == "ipv4" || p == "ip" || p == "ip_address" {
-        return Some("faker.internet.ipv4()".into());
-    }
-    if p == "ipv6" {
-        return Some("faker.internet.ipv6()".into());
-    }
-    if p == "hostname" || p == "host" || p == "domain" {
-        return Some("faker.internet.domainName()".into());
-    }
-    None
+pub fn snake_name(prop: &str) -> String {
+    prop.to_snake_case()
 }
 
-fn infer_boolean_faker_from_prop(prop: &str) -> Option<String> {
-    let p = prop.to_ascii_lowercase();
-    if matches!(
-        p.as_str(),
-        "is_active" | "is_highlighted" | "has_children" | "is_default" | "is_success"
-    ) {
-        return Some("true".into());
-    }
-    if matches!(
-        p.as_str(),
-        "is_blocked"
-            | "is_unreachable"
-            | "is_hidden"
-            | "is_deleted"
-            | "unable_to_comply"
-            | "can_access_admin_dashboard"
-    ) {
-        return Some("false".into());
-    }
-    None
+fn infer_string_faker_from_prop(prop: &str) -> Option<&'static str> {
+    let p = snake_name(prop);
+    let p = p.as_str();
+    let is = |names: &[&str]| names.contains(&p);
+    let ends = |suffixes: &[&str]| {
+        suffixes
+            .iter()
+            .any(|s| p.strip_suffix(s).is_some_and(|rest| rest.ends_with('_')))
+    };
+
+    let expr = if is(&["email", "email_address"]) || ends(&["email", "email_address"]) {
+        "faker.internet.email()"
+    } else if is(&["uuid"]) || ends(&["uuid"]) {
+        "faker.string.uuid()"
+    } else if is(&["url", "uri", "href", "website", "homepage"]) || ends(&["url", "uri", "href"]) {
+        "faker.internet.url()"
+    } else if is(&[
+        "phone",
+        "telephone",
+        "mobile",
+        "fax",
+        "phone_number",
+        "mobile_number",
+    ]) || ends(&["phone", "telephone", "phone_number"])
+    {
+        "faker.phone.number()"
+    } else if is(&["first_name", "given_name"]) || ends(&["first_name"]) {
+        "faker.person.firstName()"
+    } else if is(&["last_name", "family_name", "surname"]) || ends(&["last_name"]) {
+        "faker.person.lastName()"
+    } else if is(&["full_name"]) || ends(&["full_name"]) {
+        "faker.person.fullName()"
+    } else if is(&["username", "user_name"]) {
+        "faker.internet.username()"
+    } else if is(&["job_title"]) || ends(&["job_title"]) {
+        "faker.person.jobTitle()"
+    } else if is(&[
+        "company",
+        "company_name",
+        "organization_name",
+        "organisation_name",
+    ]) {
+        "faker.company.name()"
+    } else if is(&["postal_code", "zip", "zip_code", "postcode"]) || ends(&["postal_code"]) {
+        "faker.location.zipCode()"
+    } else if is(&["city"]) || ends(&["city"]) {
+        "faker.location.city()"
+    } else if is(&["country", "country_code"]) || ends(&["country", "country_code"]) {
+        "faker.location.countryCode()"
+    } else if is(&["latitude", "lat"]) {
+        "faker.location.latitude().toString()"
+    } else if is(&["longitude", "lng", "lon"]) {
+        "faker.location.longitude().toString()"
+    } else if is(&["ip", "ipv4", "ip_address"]) {
+        "faker.internet.ipv4()"
+    } else if is(&["ipv6"]) {
+        "faker.internet.ipv6()"
+    } else if is(&["hostname", "host", "domain"]) {
+        "faker.internet.domainName()"
+    } else if is(&["address", "street", "street_address"]) || ends(&["address"]) {
+        "faker.location.streetAddress()"
+    } else if is(&[
+        "description",
+        "notes",
+        "message",
+        "comment",
+        "summary",
+        "detail",
+    ]) || ends(&["description", "notes", "message"])
+    {
+        "faker.lorem.sentence()"
+    } else if is(&["slug"]) || ends(&["slug"]) {
+        "faker.lorem.slug()"
+    } else if is(&["password"]) || ends(&["password"]) {
+        "faker.internet.password()"
+    } else if is(&["color", "colour"]) || ends(&["color", "colour"]) {
+        "faker.color.rgb()"
+    } else {
+        return None;
+    };
+    Some(expr)
 }
 
-fn infer_number_faker_from_prop(prop: &str) -> Option<String> {
-    let p = prop.to_ascii_lowercase();
-    if p == "page" || p == "pages" {
-        return Some("1".into());
+fn infer_number_faker_from_prop(prop: &str) -> Option<&'static str> {
+    match snake_name(prop).as_str() {
+        "latitude" | "lat" => Some("faker.location.latitude()"),
+        "longitude" | "lng" | "lon" => Some("faker.location.longitude()"),
+        _ => None,
     }
-    if p == "page_size" {
-        return Some("100".into());
-    }
-    if matches!(p.as_str(), "count" | "total" | "total_count" | "row_count") {
-        return Some("0".into());
-    }
-    if p == "latitude" || p == "lat" {
-        return Some("faker.location.latitude()".into());
-    }
-    if p == "longitude" || p == "lng" || p == "lon" {
-        return Some("faker.location.longitude()".into());
-    }
-    None
-}
-
-fn is_string_list_prop(prop: &str) -> bool {
-    matches!(
-        prop,
-        "modules" | "tags" | "permissions" | "scopes" | "roles"
-    ) || prop.ends_with("_modules")
-        || prop.ends_with("_tags")
 }
 
 #[cfg(test)]
@@ -760,68 +682,48 @@ mod tests {
     #[test]
     fn property_names_infer_realistic_values() {
         assert_eq!(
-            infer_string_faker_from_prop("uuid").as_deref(),
+            infer_string_faker_from_prop("uuid"),
             Some("faker.string.uuid()")
         );
         assert_eq!(
-            infer_string_faker_from_prop("packaging_unit_uuid").as_deref(),
+            infer_string_faker_from_prop("parent_uuid"),
             Some("faker.string.uuid()")
         );
         assert_eq!(
-            infer_string_faker_from_prop("portfolio_product_id").as_deref(),
-            Some("faker.string.uuid()")
-        );
-        assert_eq!(
-            infer_string_faker_from_prop("email").as_deref(),
+            infer_string_faker_from_prop("email"),
             Some("faker.internet.email()")
         );
         assert_eq!(
-            infer_string_faker_from_prop("telephone").as_deref(),
+            infer_string_faker_from_prop("telephone"),
             Some("faker.phone.number()")
         );
         assert_eq!(
-            infer_string_faker_from_prop("postal_code").as_deref(),
+            infer_string_faker_from_prop("postal_code"),
             Some("faker.location.zipCode()")
         );
         assert_eq!(
-            infer_string_faker_from_prop("city").as_deref(),
+            infer_string_faker_from_prop("city"),
             Some("faker.location.city()")
         );
         assert_eq!(
-            infer_string_faker_from_prop("address").as_deref(),
+            infer_string_faker_from_prop("address"),
             Some("faker.location.streetAddress()")
         );
         assert_eq!(
-            infer_string_faker_from_prop("organisation_name").as_deref(),
+            infer_string_faker_from_prop("organisation_name"),
             Some("faker.company.name()")
         );
         assert_eq!(
-            infer_string_faker_from_prop("name").as_deref(),
-            Some("faker.commerce.productName()")
-        );
-        assert_eq!(
-            infer_string_faker_from_prop("latitude").as_deref(),
+            infer_string_faker_from_prop("latitude"),
             Some("faker.location.latitude().toString()")
         );
         assert_eq!(
-            infer_string_faker_from_prop("signatory_place").as_deref(),
-            Some("faker.location.city()")
-        );
-        assert_eq!(
-            infer_string_faker_from_prop("contact_job_title").as_deref(),
+            infer_string_faker_from_prop("contact_job_title"),
             Some("faker.person.jobTitle()")
         );
         assert_eq!(
-            string_faker_from_format(Some("decimal"), None, None),
-            "faker.number.float({ min: -180, max: 180, fractionDigits: 6 }).toString()"
-        );
-        assert_eq!(
-            infer_string_faker_from_prop("notes").as_deref(),
+            infer_string_faker_from_prop("notes"),
             Some("faker.lorem.sentence()")
-        );
-        assert_eq!(
-            infer_string_faker_from_prop("gtin").as_deref(),
-            Some("faker.string.numeric({ length: { min: 8, max: 14 } })")
         );
     }
 }
