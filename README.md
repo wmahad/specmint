@@ -221,4 +221,4 @@ Generated and not committed: `target/`, and in `packages/specmint` the addon fil
 
 - npm package: `specmint` (JS stubs + bin; no `.node`)
 - Native binaries: GitHub Release assets on `specmint-v*`, fetched by `postinstall`
-- Platforms: `darwin-arm64`, `darwin-x64`, `linux-x64-gnu`, `linux-arm64-gnu`, `win32-x64-msvc`
+- Platforms: `darwin-arm64`, `darwin-x64`, `linux-x64-gnu`, `linux-arm64-gnu`, `linux-x64-musl`, `linux-arm64-musl`, `win32-x64-msvc` (the musl binaries ship once #8 lands)
