@@ -215,3 +215,36 @@ fn changing_only_the_output_banner_regenerates_an_unchanged_spec() {
     let (skipped, _) = run_with_config(dir.path(), config("// second"));
     assert!(skipped);
 }
+
+#[test]
+fn changing_only_the_plugin_selection_regenerates_an_unchanged_spec() {
+    let dir = tempdir().unwrap();
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../specmint-core/tests/fixtures/tiny.openapi.yaml");
+    let config_path = dir.path().join("specmint.config.json");
+    let config = serde_json::json!({
+        "input": fixture,
+        "cache": { "dir": dir.path().join("cache") },
+        "output": { "path": dir.path().join("generated") },
+        "plugins": { "ts": true, "zod": true }
+    });
+    std::fs::write(&config_path, config.to_string()).unwrap();
+    let run = |filter: Option<Vec<String>>| {
+        generate(GenerateOptions {
+            config: ConfigSource::Path(config_path.clone()),
+            input: None,
+            plugins: specmint_plugins::builtin(),
+            mode: None,
+            plugin_filter: filter,
+            force: false,
+            write_schema: None,
+        })
+        .unwrap()
+        .skipped
+    };
+
+    assert!(!run(Some(vec!["ts".into()])));
+    assert!(run(Some(vec!["ts".into()])));
+    assert!(!run(None));
+    assert!(run(None));
+}
