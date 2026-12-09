@@ -1,6 +1,15 @@
-import type { Config, FakerOptions, MswOptions, TsOptions, ZodOptions } from "./generated/config.ts";
+import type {
+  Config as GeneratedConfig,
+  FakerOptions,
+  Filter as GeneratedFilter,
+  MswOptions,
+  TsOptions,
+  ZodOptions,
+} from "./generated/config.ts";
 
-export type { Config, FakerOptions, MswOptions, TsOptions, ZodOptions };
+export type { FakerOptions, MswOptions, TsOptions, ZodOptions };
+export type Filter = Omit<GeneratedFilter, "pattern"> & { pattern: string | RegExp };
+export type Config = Omit<GeneratedConfig, "include" | "exclude"> & { include?: Filter[]; exclude?: Filter[] };
 export type SpecmintConfig = Config;
 
 type PluginsOf<C> = C extends { plugins?: infer P } ? NonNullable<P> : {};
@@ -36,7 +45,7 @@ export type PluginDependencyError<C> =
 
 type KnownPlugins = NonNullable<Config["plugins"]>;
 
-type NoUnknownKeys<C> = Record<Exclude<keyof C, keyof Config>, never> &
+type NoUnknownKeys<C> = Record<Exclude<keyof C, keyof GeneratedConfig>, never> &
   (C extends { plugins: infer P } ? { plugins: Record<Exclude<keyof P, keyof KnownPlugins>, never> } : unknown);
 
 type WithDependencyError<C> = [PluginDependencyError<C>] extends [never]

@@ -1,0 +1,106 @@
+openapi: 3.0.3
+info:
+  title: Filters Fixture API
+  version: 0.0.1
+paths:
+  /pets:
+    get:
+      operationId: listPets
+      tags: [pets]
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Pet"
+    post:
+      operationId: createPet
+      tags: [pets]
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: "#/components/schemas/Pet"
+      responses:
+        "201":
+          description: created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Pet"
+  /store/order:
+    post:
+      operationId: placeOrder
+      tags: [store]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Order"
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Order"
+  /store/inventory:
+    get:
+      operationId: getInventory
+      tags: [store]
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Inventory"
+components:
+  schemas:
+    Pet:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+        category:
+          $ref: "#/components/schemas/Category"
+        tags:
+          type: array
+          items:
+            $ref: "#/components/schemas/Tag"
+    Category:
+      type: object
+      properties:
+        name:
+          type: string
+    Tag:
+      type: object
+      properties:
+        name:
+          type: string
+    Order:
+      type: object
+      properties:
+        petId:
+          type: integer
+        status:
+          type: string
+          enum: [placed, delivered]
+    Inventory:
+      type: object
+      additionalProperties:
+        type: integer
+    Unused:
+      type: object
+      properties:
+        child:
+          $ref: "#/components/schemas/UnusedChild"
+    UnusedChild:
+      type: object
+      properties:
+        id:
+          type: integer

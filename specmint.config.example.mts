@@ -14,6 +14,9 @@ export default defineConfig({
 
   adapter: { validate: true },
 
+  include: [{ type: "tag", pattern: "pet" }],
+  exclude: [{ type: "operationId", pattern: /^delete/i }],
+
   naming: {
     schema: { case: "PascalCase", preserveValidIdentifier: true },
     enumMember: { strategy: "kubbCompat", digitPrefix: true },

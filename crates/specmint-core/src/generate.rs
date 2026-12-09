@@ -59,6 +59,7 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
         }
         config.input = input;
     }
+    let spec_filter = config.spec_filter()?;
     let registry = PluginRegistry::new(opts.plugins)?;
     let selection = registry.select(&config, opts.mode, opts.plugin_filter.as_deref())?;
     if selection.is_empty() {
@@ -95,6 +96,7 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
             validate: config.adapter.validate,
         },
     )?;
+    let spec = spec_filter.apply(spec);
     timings.parse = t1.elapsed();
     let spec_hash = spec.content_hash();
     info!(

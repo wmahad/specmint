@@ -178,6 +178,33 @@
       },
       "type": "object"
     },
+    "Filter": {
+      "additionalProperties": false,
+      "properties": {
+        "pattern": {
+          "type": "string"
+        },
+        "type": {
+          "$ref": "#/$defs/FilterType"
+        }
+      },
+      "required": [
+        "type",
+        "pattern"
+      ],
+      "type": "object"
+    },
+    "FilterType": {
+      "enum": [
+        "tag",
+        "operationId",
+        "path",
+        "method",
+        "contentType",
+        "schemaName"
+      ],
+      "type": "string"
+    },
     "IdentNamingPatch": {
       "additionalProperties": false,
       "properties": {
@@ -452,6 +479,18 @@
     },
     "cache": {
       "$ref": "#/$defs/CacheConfig"
+    },
+    "exclude": {
+      "items": {
+        "$ref": "#/$defs/Filter"
+      },
+      "type": "array"
+    },
+    "include": {
+      "items": {
+        "$ref": "#/$defs/Filter"
+      },
+      "type": "array"
     },
     "input": {
       "type": "string"

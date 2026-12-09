@@ -35,3 +35,7 @@ _Avoid_: trailer
 **Handler**:
 A generated MSW request handler that answers one operation with the data a test passes, or with a factory's fake data when the msw plugin's parser is `faker`.
 _Avoid_: mock, stub, route
+
+**Filter**:
+An `include` or `exclude` entry, `{ type, pattern }`, that picks which operations and schemas every plugin generates.
+_Avoid_: rule, selector, match
