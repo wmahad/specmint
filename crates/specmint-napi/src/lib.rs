@@ -3,7 +3,7 @@ use std::sync::Once;
 use napi_derive::napi;
 use tracing_subscriber::EnvFilter;
 
-use specmint::adapter::SpecProblem;
+use specmint::adapter::{SpecNote, SpecProblem};
 use specmint::config::GenerateMode;
 use specmint::generate::{ConfigSource, GenerateOptions, GenerateReport, LogLevel};
 use specmint::validate::{ValidateOptions, ValidateReport};
@@ -27,10 +27,18 @@ pub struct GenerateReportJs {
     pub from_cache: bool,
     pub summary: String,
     pub problems: Vec<SpecProblemJs>,
+    pub notes: Vec<SpecNoteJs>,
 }
 
 #[napi(object)]
 pub struct SpecProblemJs {
+    pub message: String,
+    pub location: String,
+    pub text: String,
+}
+
+#[napi(object)]
+pub struct SpecNoteJs {
     pub message: String,
     pub location: String,
     pub text: String,
@@ -50,6 +58,7 @@ pub struct ValidateReportJs {
     pub input: String,
     pub valid: bool,
     pub problems: Vec<SpecProblemJs>,
+    pub notes: Vec<SpecNoteJs>,
 }
 
 fn spec_problem_js(problem: &SpecProblem) -> SpecProblemJs {
@@ -57,6 +66,14 @@ fn spec_problem_js(problem: &SpecProblem) -> SpecProblemJs {
         text: problem.to_string(),
         message: problem.message.clone(),
         location: problem.location.clone(),
+    }
+}
+
+fn spec_note_js(note: &SpecNote) -> SpecNoteJs {
+    SpecNoteJs {
+        text: note.to_string(),
+        message: note.message.clone(),
+        location: note.location.clone(),
     }
 }
 
@@ -76,6 +93,7 @@ fn report_js(report: GenerateReport) -> GenerateReportJs {
         spec_hash: report.spec_hash,
         from_cache: report.from_cache,
         problems: report.problems.iter().map(spec_problem_js).collect(),
+        notes: report.notes.iter().map(spec_note_js).collect(),
     }
 }
 
@@ -83,6 +101,7 @@ fn validate_report_js(report: ValidateReport) -> ValidateReportJs {
     ValidateReportJs {
         valid: report.is_valid(),
         problems: report.problems.iter().map(spec_problem_js).collect(),
+        notes: report.notes.iter().map(spec_note_js).collect(),
         input: report.input,
     }
 }

@@ -1,0 +1,26 @@
+openapi: 3.0.3
+info:
+  title: Notes
+  version: "1"
+paths:
+  /pets:
+    get:
+      operationId: listPets
+      x-docs:
+        $ref: "#/components/x-docs/Pets"
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Pet"
+components:
+  schemas:
+    Pet:
+      type: object
+      properties:
+        name:
+          type: string
+      example:
+        $ref: "#/components/schemas/Pet"
