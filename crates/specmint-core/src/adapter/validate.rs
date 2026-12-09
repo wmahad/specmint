@@ -159,7 +159,7 @@ fn path_param_name(spec: &OpenAPI, param: &ReferenceOr<Parameter>) -> Option<Str
 
 fn check_local_refs(doc: &Value, problems: &mut Vec<SpecProblem>) {
     let mut refs = Vec::new();
-    collect_refs(doc, String::new(), &mut refs);
+    collect_refs(doc, String::new(), Scope::Node, &mut refs);
     for (reference, location) in refs {
         let Some(pointer) = reference.strip_prefix('#') else {
             continue;
@@ -174,23 +174,82 @@ fn check_local_refs(doc: &Value, problems: &mut Vec<SpecProblem>) {
     }
 }
 
-fn collect_refs<'a>(value: &'a Value, loc: String, out: &mut Vec<(&'a str, String)>) {
+#[derive(Clone, Copy, PartialEq)]
+enum Scope {
+    Node,
+    NameMap(&'static str),
+    Example,
+}
+
+const NAME_MAPS: [&str; 17] = [
+    "properties",
+    "patternProperties",
+    "schemas",
+    "responses",
+    "parameters",
+    "examples",
+    "requestBodies",
+    "headers",
+    "securitySchemes",
+    "links",
+    "callbacks",
+    "content",
+    "paths",
+    "encoding",
+    "definitions",
+    "$defs",
+    "dependentSchemas",
+];
+
+fn collect_refs<'a>(value: &'a Value, loc: String, scope: Scope, out: &mut Vec<(&'a str, String)>) {
     match value {
         Value::Object(map) => {
-            if let Some(Value::String(reference)) = map.get("$ref") {
+            if let (false, Some(Value::String(reference))) =
+                (matches!(scope, Scope::NameMap(_)), map.get("$ref"))
+            {
                 out.push((reference, loc.clone()));
             }
             for (name, child) in map {
-                collect_refs(child, key(&loc, name), out);
+                let child_scope = match scope {
+                    Scope::NameMap(kind) => {
+                        let extension =
+                            name.starts_with("x-") && matches!(kind, "paths" | "responses");
+                        if extension {
+                            continue;
+                        }
+                        if kind == "examples" {
+                            Scope::Example
+                        } else {
+                            Scope::Node
+                        }
+                    }
+                    Scope::Example if name == "value" => continue,
+                    Scope::Node | Scope::Example => {
+                        if is_data_key(name, child) {
+                            continue;
+                        }
+                        match NAME_MAPS.iter().find(|kind| **kind == name) {
+                            Some(kind) if child.is_object() => Scope::NameMap(kind),
+                            _ => Scope::Node,
+                        }
+                    }
+                };
+                collect_refs(child, key(&loc, name), child_scope, out);
             }
         }
         Value::Array(items) => {
             for (i, child) in items.iter().enumerate() {
-                collect_refs(child, index(&loc, i), out);
+                collect_refs(child, index(&loc, i), Scope::Node, out);
             }
         }
         _ => {}
     }
+}
+
+fn is_data_key(name: &str, child: &Value) -> bool {
+    matches!(name, "example" | "default" | "enum" | "const")
+        || name.starts_with("x-")
+        || (name == "examples" && child.is_array())
 }
 
 fn resolve_pointer<'a>(doc: &'a Value, pointer: &str) -> Option<&'a Value> {
@@ -241,8 +300,11 @@ mod tests {
     use super::*;
 
     fn problems(yaml: &str) -> Vec<SpecProblem> {
-        let doc = crate::adapter::parse::read_document(yaml.as_bytes()).unwrap();
-        let spec = crate::adapter::parse::deserialize_openapi(&doc).unwrap();
+        validate_bytes(yaml.as_bytes())
+    }
+
+    fn validate_bytes(bytes: &[u8]) -> Vec<SpecProblem> {
+        let (doc, spec) = crate::adapter::parse::load_openapi_with_document(bytes).unwrap();
         validate_openapi(&spec, &doc)
     }
 
@@ -574,11 +636,121 @@ components:
         );
     }
 
+    const HEAD: &str = r#"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+"#;
+
+    #[test]
+    fn a_ref_inside_a_data_value_is_not_a_reference() {
+        let found = problems(&format!(
+            r#"{HEAD}
+paths:
+  /pets:
+    get:
+      operationId: list
+      x-foo: {{ $ref: '#/nope' }}
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object
+                example: {{ $ref: '#/nope' }}
+                default: {{ $ref: '#/nope' }}
+                enum: [{{ $ref: '#/nope' }}]
+                const: {{ $ref: '#/nope' }}
+                x-foo: {{ $ref: '#/nope' }}
+              examples:
+                sample:
+                  value: {{ $ref: '#/nope' }}
+"#
+        ));
+        assert_eq!(found, []);
+    }
+
+    #[test]
+    fn schema_properties_named_like_keywords_are_still_checked() {
+        let found = problems(&format!(
+            r#"{HEAD}
+paths: {{}}
+components:
+  schemas:
+    Odd:
+      type: object
+      properties:
+        $ref: {{ type: string }}
+        default: {{ $ref: '#/components/schemas/Missing' }}
+        value: {{ $ref: '#/components/schemas/Missing' }}
+"#
+        ));
+        assert_eq!(
+            found,
+            [
+                unresolved(
+                    "#/components/schemas/Missing",
+                    r#"components.schemas.Odd.properties.default"#,
+                ),
+                unresolved(
+                    "#/components/schemas/Missing",
+                    "components.schemas.Odd.properties.value",
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_ref_to_a_target_a_rewrite_removes_resolves_against_the_original() {
+        let found = problems(&format!(
+            r#"{HEAD}
+paths: {{}}
+components:
+  schemas:
+    X:
+      type: object
+      properties:
+        y: {{ const: fixed }}
+    Z:
+      type: object
+      properties:
+        copy: {{ $ref: '#/components/schemas/X/properties/y/const' }}
+"#
+        ));
+        assert_eq!(found, []);
+    }
+
+    #[test]
+    fn the_document_root_and_odd_pointer_tokens() {
+        let found = problems(&format!(
+            r#"{HEAD}
+paths: {{}}
+components:
+  schemas:
+    List:
+      type: object
+      allOf: [{{ type: string }}, {{ type: string }}]
+      properties:
+        root: {{ $ref: '#' }}
+        leading: {{ $ref: '#/components/schemas/List/allOf/01' }}
+        negative: {{ $ref: '#/components/schemas/List/allOf/-1' }}
+        percent: {{ $ref: '#/components/schemas/List/allOf/%zz' }}
+"#
+        ));
+        let at = |name: &str| format!("components.schemas.List.properties.{name}");
+        assert_eq!(
+            found,
+            [
+                unresolved("#/components/schemas/List/allOf/01", &at("leading")),
+                unresolved("#/components/schemas/List/allOf/-1", &at("negative")),
+                unresolved("#/components/schemas/List/allOf/%zz", &at("percent")),
+            ]
+        );
+    }
+
     #[test]
     fn the_tiny_fixture_has_no_problems() {
         let bytes = std::fs::read("tests/fixtures/tiny.openapi.yaml").unwrap();
-        let doc = crate::adapter::parse::read_document(&bytes).unwrap();
-        let spec = crate::adapter::parse::deserialize_openapi(&doc).unwrap();
-        assert_eq!(validate_openapi(&spec, &doc), []);
+        assert_eq!(validate_bytes(&bytes), []);
     }
 }

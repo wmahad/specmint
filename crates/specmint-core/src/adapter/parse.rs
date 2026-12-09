@@ -19,8 +19,7 @@ pub fn parse_and_validate(
     bytes: &[u8],
     validation: Validation,
 ) -> Result<(ParsedSpec, Vec<SpecProblem>)> {
-    let doc = read_document(bytes)?;
-    let spec = deserialize_openapi(&doc)?;
+    let (doc, spec) = load_openapi_with_document(bytes)?;
     let problems = match validation {
         Validation::Off => Vec::new(),
         Validation::Warn | Validation::Strict => validate_openapi(&spec, &doc),
@@ -32,27 +31,55 @@ pub fn parse_and_validate(
 }
 
 pub(crate) fn load_openapi(bytes: &[u8]) -> Result<OpenAPI> {
-    deserialize_openapi(&read_document(bytes)?)
+    Ok(load_openapi_with_document(bytes)?.1)
 }
 
-pub(crate) fn read_document(bytes: &[u8]) -> Result<Value> {
-    let mut doc = load_document(bytes)?;
+pub(crate) fn load_openapi_with_document(bytes: &[u8]) -> Result<(Value, OpenAPI)> {
+    let doc = load_document(bytes)?;
+    let spec = deserialize_openapi(&doc)?;
+    Ok((doc, spec))
+}
+
+fn deserialize_openapi(original: &Value) -> Result<OpenAPI> {
+    let mut doc = original.clone();
     order_keys_as_javascript_does(&mut doc);
     rewrite_const_to_enum(&mut doc);
     rewrite_nullable_type_arrays(&mut doc);
     rewrite_numeric_exclusive_bounds(&mut doc);
-    Ok(doc)
-}
 
-pub(crate) fn deserialize_openapi(doc: &Value) -> Result<OpenAPI> {
-    let bytes = serde_json::to_vec(doc)?;
+    let bytes = serde_json::to_vec(&doc)?;
     let mut de = serde_json::Deserializer::from_slice(&bytes);
     serde_path_to_error::deserialize(&mut de).map_err(|e| {
+        if let Some(location) = operation_callback_ref(original) {
+            return Error::adapter(format!(
+                "callback $ref at operation level is not supported yet (at {location}); declare the callback inline"
+            ));
+        }
         Error::adapter(format!(
             "failed to deserialize OpenAPI 3.0 document at `{}`: {e}",
             e.path()
         ))
     })
+}
+
+fn operation_callback_ref(doc: &Value) -> Option<String> {
+    let paths = doc.get("paths")?.as_object()?;
+    for (path, item) in paths {
+        let Some(item) = item.as_object() else {
+            continue;
+        };
+        for (method, operation) in item {
+            let Some(callbacks) = operation.get("callbacks").and_then(Value::as_object) else {
+                continue;
+            };
+            for (name, callback) in callbacks {
+                if callback.get("$ref").is_some_and(Value::is_string) {
+                    return Some(format!("paths[{path:?}].{method}.callbacks.{name}"));
+                }
+            }
+        }
+    }
+    None
 }
 
 fn convert_spec(spec: OpenAPI) -> Result<ParsedSpec> {
@@ -1002,4 +1029,31 @@ fn set_root_nullable(schema: &mut SchemaNode, nullable: bool) {
 
 fn ref_name(r: &str) -> String {
     r.rsplit('/').next().unwrap_or(r).trim().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_operation_level_callback_ref_names_its_location() {
+        let yaml = r#"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths:
+  /a:
+    post:
+      responses: { "200": { description: ok } }
+      callbacks:
+        ev:
+          $ref: '#/components/callbacks/Ev'
+components:
+  callbacks:
+    Ev: {}
+"#;
+        let err = load_openapi(yaml.as_bytes()).unwrap_err().to_string();
+        assert!(err.contains(
+            r#"callback $ref at operation level is not supported yet (at paths["/a"].post.callbacks.ev)"#
+        ), "{err}");
+    }
 }
