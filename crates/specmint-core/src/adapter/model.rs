@@ -66,6 +66,10 @@ pub enum SchemaNode {
     },
     Array {
         items: Box<SchemaNode>,
+        #[serde(default)]
+        min_items: Option<u32>,
+        #[serde(default)]
+        max_items: Option<u32>,
         nullable: bool,
         description: Option<String>,
     },
@@ -81,6 +85,16 @@ pub enum SchemaNode {
         format: Option<String>,
         min_length: Option<u32>,
         max_length: Option<u32>,
+        #[serde(default)]
+        pattern: Option<String>,
+        #[serde(default)]
+        minimum: Option<f64>,
+        #[serde(default)]
+        maximum: Option<f64>,
+        #[serde(default)]
+        exclusive_minimum: Option<f64>,
+        #[serde(default)]
+        exclusive_maximum: Option<f64>,
         nullable: bool,
         description: Option<String>,
     },
@@ -138,10 +152,14 @@ impl SchemaNode {
             }
             SchemaNode::Array {
                 items,
+                min_items,
+                max_items,
                 nullable,
                 description,
             } => SchemaNode::Array {
                 items: Box::new(items.without_write_only()),
+                min_items: *min_items,
+                max_items: *max_items,
                 nullable: *nullable,
                 description: description.clone(),
             },
@@ -218,6 +236,11 @@ mod tests {
             nullable: false,
             min_length: None,
             max_length: None,
+            pattern: None,
+            minimum: None,
+            maximum: None,
+            exclusive_minimum: None,
+            exclusive_maximum: None,
             description: None,
         }
     }
@@ -237,6 +260,8 @@ mod tests {
                 &["id", "password"],
                 &["password"],
             )),
+            min_items: None,
+            max_items: None,
             nullable: false,
             description: None,
         };
@@ -247,6 +272,8 @@ mod tests {
                 &["id"],
                 &[],
             )),
+            min_items: None,
+            max_items: None,
             nullable: false,
             description: None,
         };

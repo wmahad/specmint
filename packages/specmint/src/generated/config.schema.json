@@ -66,6 +66,34 @@
       ],
       "type": "string"
     },
+    "Coercion": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "$ref": "#/$defs/CoercionPick"
+        }
+      ]
+    },
+    "CoercionPick": {
+      "additionalProperties": false,
+      "properties": {
+        "dates": {
+          "default": false,
+          "type": "boolean"
+        },
+        "numbers": {
+          "default": false,
+          "type": "boolean"
+        },
+        "strings": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
     "DefaultBanner": {
       "default": "simple",
       "enum": [
@@ -288,6 +316,13 @@
       ],
       "type": "string"
     },
+    "GuidType": {
+      "enum": [
+        "uuid",
+        "guid"
+      ],
+      "type": "string"
+    },
     "IdentNamingPatch": {
       "additionalProperties": false,
       "properties": {
@@ -416,6 +451,13 @@
       ],
       "type": "string"
     },
+    "OneOfType": {
+      "enum": [
+        "union",
+        "xor"
+      ],
+      "type": "string"
+    },
     "OutputConfig": {
       "additionalProperties": false,
       "properties": {
@@ -486,6 +528,13 @@
       ],
       "type": "object"
     },
+    "RegexType": {
+      "enum": [
+        "literal",
+        "constructor"
+      ],
+      "type": "string"
+    },
     "TsOptions": {
       "additionalProperties": false,
       "properties": {
@@ -547,6 +596,12 @@
     "ZodOptions": {
       "additionalProperties": false,
       "properties": {
+        "coercion": {
+          "$ref": "#/$defs/Coercion"
+        },
+        "guidType": {
+          "$ref": "#/$defs/GuidType"
+        },
         "importPath": {
           "default": "zod",
           "type": "string"
@@ -558,8 +613,14 @@
         "naming": {
           "$ref": "#/$defs/AffixNamingPatch"
         },
+        "oneOfType": {
+          "$ref": "#/$defs/OneOfType"
+        },
         "output": {
           "$ref": "#/$defs/PluginOutput"
+        },
+        "regexType": {
+          "$ref": "#/$defs/RegexType"
         }
       },
       "type": "object"

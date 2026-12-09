@@ -69,6 +69,57 @@ components:
     assert!(!is_const("Mode"));
 }
 
+fn schema_facts(yaml: &str) -> serde_json::Value {
+    let spec = parse_openapi(yaml.as_bytes()).unwrap();
+    serde_json::to_value(&spec.schemas).unwrap()
+}
+
+#[test]
+fn the_parsed_spec_keeps_string_number_and_array_constraints() {
+    let schemas = schema_facts(
+        r#"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:
+    Slug: { type: string, minLength: 2, maxLength: 4, pattern: "^[a-z]+$" }
+    Score: { type: number, minimum: 1.5, maximum: 9 }
+    Count: { type: integer, minimum: 0, exclusiveMinimum: true, maximum: 10, exclusiveMaximum: true }
+    Tags: { type: array, minItems: 1, maxItems: 3, items: { type: string } }
+"#,
+    );
+    assert_eq!(schemas["Slug"]["min_length"], 2);
+    assert_eq!(schemas["Slug"]["max_length"], 4);
+    assert_eq!(schemas["Slug"]["pattern"], "^[a-z]+$");
+    assert_eq!(schemas["Score"]["minimum"], 1.5);
+    assert_eq!(schemas["Score"]["maximum"], 9.0);
+    assert!(schemas["Count"]["minimum"].is_null());
+    assert_eq!(schemas["Count"]["exclusive_minimum"], 0.0);
+    assert_eq!(schemas["Count"]["exclusive_maximum"], 10.0);
+    assert_eq!(schemas["Tags"]["min_items"], 1);
+    assert_eq!(schemas["Tags"]["max_items"], 3);
+}
+
+#[test]
+fn numeric_exclusive_bounds_from_openapi_3_1_parse_as_exclusive_bounds() {
+    let schemas = schema_facts(
+        r#"
+openapi: 3.1.0
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:
+    Open: { type: number, exclusiveMinimum: 0, exclusiveMaximum: 1 }
+    Looser: { type: integer, minimum: 5, exclusiveMinimum: 2 }
+"#,
+    );
+    assert_eq!(schemas["Open"]["exclusive_minimum"], 0.0);
+    assert_eq!(schemas["Open"]["exclusive_maximum"], 1.0);
+    assert_eq!(schemas["Looser"]["minimum"], 5.0);
+    assert!(schemas["Looser"]["exclusive_minimum"].is_null());
+}
+
 #[test]
 fn enum_object_names_follow_kubb_camel_case() {
     let naming = Naming::new(NamingConfig::default()).unwrap();
