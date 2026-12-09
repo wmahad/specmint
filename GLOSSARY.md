@@ -32,6 +32,10 @@ _Avoid_: header, notice, frame
 The user's text core writes at the bottom of every generated file, after the plugin's content.
 _Avoid_: trailer
 
+**Import extension**:
+The extension core writes on every relative import in generated files, set by `output.extension`: none by default, `.js` or `.ts`.
+_Avoid_: module suffix, file extension
+
 **Handler**:
 A generated MSW request handler that answers one operation with the data a test passes, or with a factory's fake data when the msw plugin's parser is `faker`.
 _Avoid_: mock, stub, route

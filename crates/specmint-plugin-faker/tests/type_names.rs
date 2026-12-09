@@ -176,9 +176,10 @@ fn plugins_expose_the_import_path_of_their_file() {
         output: specmint::config::PluginOutput::new("models/api.ts"),
         ..TsOptions::default()
     };
-    assert_eq!(types.import_path(), "./models/api");
-    assert_eq!(TsOptions::default().import_path(), "./types");
-    assert_eq!(FakerOptions::default().import_path(), "./factories");
+    let output = specmint::config::OutputConfig::new("gen");
+    assert_eq!(types.import_path(&output), "./models/api");
+    assert_eq!(TsOptions::default().import_path(&output), "./types");
+    assert_eq!(FakerOptions::default().import_path(&output), "./factories");
 }
 
 #[test]

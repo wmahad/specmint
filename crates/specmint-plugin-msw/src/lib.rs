@@ -150,9 +150,9 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
     let spec = ctx.spec;
     let naming = ctx.naming;
     let use_faker = msw_cfg.parser == MswParser::Faker;
-    let types_file = TsOptions::from_config(ctx.config)?.import_path();
+    let types_file = TsOptions::from_config(ctx.config)?.import_path(&ctx.config.output);
     let factories = FakerOptions::from_config(ctx.config)?;
-    let factories_file = factories.import_path();
+    let factories_file = factories.import_path(&ctx.config.output);
     let factory_names = factories.names()?;
     let handler_names_for = msw_cfg.handler_names()?;
 

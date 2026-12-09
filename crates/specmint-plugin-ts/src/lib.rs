@@ -10,7 +10,9 @@ use specmint::adapter::{
     PrimitiveKind, SchemaNode,
 };
 
-use specmint::config::{CaseStyle, Config, OverrideKind, OverrideMatch, PluginOutput};
+use specmint::config::{
+    CaseStyle, Config, OutputConfig, OverrideKind, OverrideMatch, PluginOutput,
+};
 use specmint::error::Result;
 use specmint::naming::{Naming, Override, OverrideSet, is_valid_ts_identifier, to_case};
 use specmint::plugin::{OutputFile, Plugin, PluginContext};
@@ -227,8 +229,8 @@ impl TsOptions {
         })
     }
 
-    pub fn import_path(&self) -> String {
-        specmint::write::relative_import(&self.output.path)
+    pub fn import_path(&self, output: &OutputConfig) -> String {
+        specmint::write::relative_import(output, &self.output.path)
     }
 }
 
