@@ -1,5 +1,6 @@
 mod faker_expr;
 mod locale;
+mod names;
 mod pagination;
 
 use std::fmt::Write as _;
