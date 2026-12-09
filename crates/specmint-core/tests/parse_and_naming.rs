@@ -1,4 +1,4 @@
-use specmint::adapter::{SchemaNode, parse_openapi};
+use specmint::adapter::{MediaType, ParameterLocation, SchemaNode, parse_openapi};
 use specmint::config::{EnumMemberNamingRule, NamingConfig};
 use specmint::naming::{Naming, enum_member_name_with_rule};
 
@@ -149,4 +149,92 @@ fn status_code_names_follow_kubb_v5_pascal_case_with_lowercase_ranges() {
     assert_eq!(naming.status_code_name("default"), "Default");
     assert_eq!(naming.status_code_name("4XX"), "4xx");
     assert_eq!(naming.status_code_name("2xx"), "2xx");
+}
+
+#[test]
+fn a_request_body_and_response_headers_parse_with_their_required_flags() {
+    let spec = parse_openapi(
+        br##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths:
+  /a:
+    post:
+      operationId: needsBody
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: string } } }
+      responses:
+        "200":
+          description: ok
+          headers:
+            X-Rate-Limit: { schema: { type: integer } }
+            X-Expires-After: { required: true, schema: { type: string } }
+            Content-Type: { schema: { type: string } }
+  /b:
+    post:
+      operationId: optionalBody
+      requestBody:
+        content: { application/json: { schema: { type: string } } }
+      responses:
+        "204": { description: none }
+  /c:
+    get:
+      operationId: noBody
+      responses:
+        "204": { description: none }
+"##,
+    )
+    .unwrap();
+    let operation = |id: &str| {
+        spec.operations
+            .iter()
+            .find(|op| op.operation_id == id)
+            .unwrap()
+    };
+
+    assert!(operation("needsBody").request_body_required);
+    assert!(!operation("optionalBody").request_body_required);
+    assert!(!operation("noBody").request_body_required);
+
+    let headers = &operation("needsBody").response_headers["200"];
+    let mut summary: Vec<_> = headers
+        .iter()
+        .map(|h| (h.name.as_str(), h.required))
+        .collect();
+    summary.sort();
+    assert_eq!(
+        summary,
+        [("X-Expires-After", true), ("X-Rate-Limit", false)]
+    );
+    assert!(
+        headers
+            .iter()
+            .all(|h| h.location == ParameterLocation::Header)
+    );
+    assert!(operation("noBody").response_headers.is_empty());
+}
+
+#[test]
+fn a_media_type_drops_its_parameters_and_reads_case_insensitively() {
+    let media_type = MediaType::parse("Application/Vnd.Api+JSON; charset=utf-8");
+    assert_eq!(media_type.essence(), "application/vnd.api+json");
+    assert_eq!(media_type.subtype(), "vnd.api+json");
+    assert!(media_type.is_json());
+    assert!(MediaType::parse("text/json").is_json());
+    assert!(!MediaType::parse("application/xml").is_json());
+}
+
+#[test]
+fn content_type_names_come_from_the_naming_with_kubbs_three_well_known_types() {
+    let naming = Naming::new(NamingConfig::default()).unwrap();
+    let name = |content_type: &str| naming.content_type_name(&MediaType::parse(content_type));
+    assert_eq!(name("application/json"), "Json");
+    assert_eq!(name("Application/JSON; charset=utf-8"), "Json");
+    assert_eq!(name("multipart/form-data"), "FormData");
+    assert_eq!(name("application/x-www-form-urlencoded"), "FormUrlEncoded");
+    assert_eq!(name("application/vnd.api+json"), "VndApiJson");
+    assert_eq!(name("application/xml"), "Xml");
+    assert_eq!(name("text/plain"), "Plain");
+    assert_eq!(name("*/*"), "Unknown");
 }

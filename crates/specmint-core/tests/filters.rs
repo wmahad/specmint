@@ -54,6 +54,15 @@ fn assert_refs_resolve(spec: &ParsedSpec) {
         op.parameters.iter().for_each(|p| walk(&p.schema, spec));
         op.request_body.iter().for_each(|b| walk(b, spec));
         op.responses.values().for_each(|r| walk(r, spec));
+        op.request_content
+            .iter()
+            .chain(op.response_content.values().flatten())
+            .filter_map(|content| content.schema.as_ref())
+            .for_each(|s| walk(s, spec));
+        op.response_headers
+            .values()
+            .flatten()
+            .for_each(|h| walk(&h.schema, spec));
     }
 }
 
