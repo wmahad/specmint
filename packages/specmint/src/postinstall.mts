@@ -3,7 +3,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { nodeFileName, platformArchString } from "./platform.mts";
+import { SUPPORTED_TARGETS, nodeFileName, platformArchString } from "./platform.mts";
 
 const GITHUB_REPO = "wmahad/specmint";
 const rootDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -76,7 +76,7 @@ async function main() {
   if (!target) {
     console.error(
       `specmint: unsupported platform ${process.platform}-${process.arch}. ` +
-        "Supported: darwin-arm64, darwin-x64, linux-x64-gnu, linux-arm64-gnu, win32-x64-msvc."
+        `Supported: ${SUPPORTED_TARGETS.join(", ")}.`
     );
     process.exit(1);
   }
