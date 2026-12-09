@@ -146,7 +146,7 @@ fn an_excluded_schema_that_a_kept_schema_references_is_kept() {
 }
 
 #[test]
-fn an_invalid_pattern_fails_the_config_and_names_the_entry() {
+fn an_invalid_filter_pattern_fails_the_run_and_names_the_entry() {
     let err = Config::from_json_str(
         &json!({
             "input": "spec.yaml",
@@ -155,9 +155,29 @@ fn an_invalid_pattern_fails_the_config_and_names_the_entry() {
         })
         .to_string(),
     )
+    .unwrap()
+    .spec_filter()
     .unwrap_err()
     .to_string();
     assert!(err.contains("exclude[1].pattern: invalid regex"), "{err}");
+}
+
+#[test]
+fn an_invalid_naming_override_pattern_names_the_entry_in_the_same_style() {
+    let err = Config::from_json_str(
+        &json!({
+            "input": "spec.yaml",
+            "output": { "path": "out" },
+            "naming": { "overrides": [{ "match": { "kind": "schemaName", "pattern": "(" } }] }
+        })
+        .to_string(),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err.contains("naming.overrides[0].match.pattern: invalid regex"),
+        "{err}"
+    );
 }
 
 #[test]

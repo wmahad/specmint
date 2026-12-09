@@ -185,7 +185,7 @@
           "type": "string"
         },
         "type": {
-          "$ref": "#/$defs/FilterKind"
+          "$ref": "#/$defs/FilterType"
         }
       },
       "required": [
@@ -194,7 +194,7 @@
       ],
       "type": "object"
     },
-    "FilterKind": {
+    "FilterType": {
       "enum": [
         "tag",
         "operationId",

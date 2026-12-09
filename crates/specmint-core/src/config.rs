@@ -418,13 +418,13 @@ impl OverrideKind {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Filter {
     #[serde(rename = "type")]
-    pub kind: FilterKind,
+    pub filter_type: FilterType,
     pub pattern: String,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub enum FilterKind {
+pub enum FilterType {
     Tag,
     OperationId,
     Path,
@@ -581,15 +581,18 @@ impl Config {
         if self.input.trim().is_empty() {
             return Err(Error::config("input must not be empty".to_string()));
         }
-        SpecFilter::new(&self.include, &self.exclude)?;
         self.validate_naming()
     }
 
+    pub fn spec_filter(&self) -> Result<SpecFilter> {
+        SpecFilter::new(&self.include, &self.exclude)
+    }
+
     fn validate_naming(&self) -> Result<()> {
-        for ovr in &self.naming.overrides {
+        for (index, ovr) in self.naming.overrides.iter().enumerate() {
             Regex::new(&ovr.target.pattern).map_err(|e| {
                 Error::config(format!(
-                    "invalid naming override regex {:?}: {e}",
+                    "naming.overrides[{index}].match.pattern: invalid regex {:?}: {e}",
                     ovr.target.pattern
                 ))
             })?;

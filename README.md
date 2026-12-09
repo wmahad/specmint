@@ -63,12 +63,18 @@ export default defineConfig({
 });
 ```
 
-- An operation is generated when no `exclude` entry matches it and, if there is an `include`, an `include` entry does.
+- An operation is generated when no `exclude` entry matches it and, if there is an `include`, an `include` entry does. An empty `include: []` means no filter, where kubb would generate nothing.
 - `include` keeps only the schemas the kept operations use, directly or through other schemas, plus the schemas a `schemaName` entry matches and the schemas those use. An `include` with only `schemaName` entries generates no operations.
 - `exclude` with operation entries keeps every schema. A `schemaName` entry drops the matched schemas and the schemas only they use.
 - A schema that a generated operation or schema references is always kept, even when an `exclude` entry matches it, so the generated files never reference a type that is missing.
 
-kubb v5 sets these per plugin; specmint sets them once for every plugin. A `RegExp` pattern is sent to the Rust core as its `source`, with its `i`, `m` and `s` flags written inline (`/^pets$/i` becomes `"(?i)^pets$"`); other flags are dropped. Patterns use Rust's [regex syntax](https://docs.rs/regex/latest/regex/#syntax), which has no lookaround or backreferences; a pattern that doesn't compile fails the run and names the entry.
+kubb v5 sets these per plugin; specmint sets them once for every plugin.
+
+Patterns use Rust's [regex syntax](https://docs.rs/regex/latest/regex/#syntax), not JavaScript's:
+
+- There is no lookaround and no backreferences. A pattern that doesn't compile fails the run and names the entry, such as `include[0].pattern`.
+- A `RegExp` is sent to the Rust core as its `source`, with its `i`, `m` and `s` flags written inline (`/^pets$/i` becomes `"(?i)^pets$"`). The `g`, `y`, `u`, `v` and `d` flags are dropped.
+- `\d` and `\w` match Unicode digits and letters, where JavaScript matches only ASCII. Write `[0-9]` or `(?-u:\d)` for ASCII only.
 
 ### MSW handlers
 

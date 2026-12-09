@@ -3,67 +3,95 @@ use std::collections::HashSet;
 use regex::{Regex, RegexBuilder};
 
 use super::model::{OperationNode, ParsedSpec, SchemaMap, SchemaNode};
-use crate::config::{Filter, FilterKind};
+use crate::config::{Filter, FilterType};
 use crate::error::{Error, Result};
 
 #[derive(Debug, Default)]
 pub struct SpecFilter {
-    include: Vec<CompiledFilter>,
-    exclude: Vec<CompiledFilter>,
+    include: FilterSet,
+    exclude: FilterSet,
 }
 
-#[derive(Debug)]
-struct CompiledFilter {
-    kind: FilterKind,
-    regex: Regex,
+#[derive(Debug, Default)]
+struct FilterSet {
+    operations: Vec<(OperationField, Regex)>,
+    schema_names: Vec<Regex>,
 }
 
-impl CompiledFilter {
-    fn new(option: &str, index: usize, filter: &Filter) -> Result<Self> {
-        let regex = RegexBuilder::new(&filter.pattern)
-            .case_insensitive(filter.kind == FilterKind::Method)
-            .build()
-            .map_err(|e| {
-                Error::config(format!(
-                    "{option}[{index}].pattern: invalid regex {:?}: {e}",
-                    filter.pattern
-                ))
-            })?;
-        Ok(Self {
-            kind: filter.kind,
-            regex,
-        })
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OperationField {
+    Tag,
+    OperationId,
+    Path,
+    Method,
+    ContentType,
+}
 
-    fn matches_operation(&self, op: &OperationNode) -> bool {
-        let test = |value: &str| self.regex.is_match(value);
-        match self.kind {
-            FilterKind::Tag => op.tags.iter().any(|tag| test(tag)),
-            FilterKind::OperationId => test(&op.operation_id),
-            FilterKind::Path => test(&op.path),
-            FilterKind::Method => test(&op.method),
-            FilterKind::ContentType => op.request_content_types.iter().any(|ct| test(ct)),
-            FilterKind::SchemaName => false,
+impl OperationField {
+    fn of(filter_type: FilterType) -> Option<Self> {
+        match filter_type {
+            FilterType::Tag => Some(Self::Tag),
+            FilterType::OperationId => Some(Self::OperationId),
+            FilterType::Path => Some(Self::Path),
+            FilterType::Method => Some(Self::Method),
+            FilterType::ContentType => Some(Self::ContentType),
+            FilterType::SchemaName => None,
         }
     }
 
+    fn matches(self, op: &OperationNode, regex: &Regex) -> bool {
+        let test = |value: &str| regex.is_match(value);
+        match self {
+            Self::Tag => op.tags.iter().any(|tag| test(tag)),
+            Self::OperationId => test(&op.operation_id),
+            Self::Path => test(&op.path),
+            Self::Method => test(&op.method),
+            Self::ContentType => op.request_content_types.iter().any(|ct| test(ct)),
+        }
+    }
+}
+
+impl FilterSet {
+    fn new(option: &str, filters: &[Filter]) -> Result<Self> {
+        let mut set = Self::default();
+        for (index, filter) in filters.iter().enumerate() {
+            let regex = RegexBuilder::new(&filter.pattern)
+                .case_insensitive(filter.filter_type == FilterType::Method)
+                .build()
+                .map_err(|e| {
+                    Error::config(format!(
+                        "{option}[{index}].pattern: invalid regex {:?}: {e}",
+                        filter.pattern
+                    ))
+                })?;
+            match OperationField::of(filter.filter_type) {
+                Some(field) => set.operations.push((field, regex)),
+                None => set.schema_names.push(regex),
+            }
+        }
+        Ok(set)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.operations.is_empty() && self.schema_names.is_empty()
+    }
+
+    fn matches_operation(&self, op: &OperationNode) -> bool {
+        self.operations
+            .iter()
+            .any(|(field, regex)| field.matches(op, regex))
+    }
+
     fn matches_schema(&self, name: &str) -> bool {
-        self.kind == FilterKind::SchemaName && self.regex.is_match(name)
+        self.schema_names.iter().any(|regex| regex.is_match(name))
     }
 }
 
 impl SpecFilter {
     pub fn new(include: &[Filter], exclude: &[Filter]) -> Result<Self> {
-        let compile = |option: &str, filters: &[Filter]| {
-            filters
-                .iter()
-                .enumerate()
-                .map(|(index, filter)| CompiledFilter::new(option, index, filter))
-                .collect::<Result<Vec<_>>>()
-        };
         Ok(Self {
-            include: compile("include", include)?,
-            exclude: compile("exclude", exclude)?,
+            include: FilterSet::new("include", include)?,
+            exclude: FilterSet::new("exclude", exclude)?,
         })
     }
 
@@ -84,23 +112,9 @@ impl SpecFilter {
             }
         }
         if self.include.is_empty() {
-            let excluded: Vec<&str> = spec
-                .schemas
-                .keys()
-                .map(String::as_str)
-                .filter(|name| self.excludes_schema(name))
-                .collect();
-            let shadowed = reachable(&spec.schemas, excluded);
-            roots.extend(
-                spec.schemas
-                    .keys()
-                    .map(String::as_str)
-                    .filter(|name| !shadowed.contains(name)),
-            );
+            roots.extend(self.schemas_outside_excluded_reach(&spec.schemas));
         } else {
-            roots.extend(spec.schemas.keys().map(String::as_str).filter(|name| {
-                self.include.iter().any(|f| f.matches_schema(name)) && !self.excludes_schema(name)
-            }));
+            roots.extend(self.included_schemas(&spec.schemas));
         }
         let kept: HashSet<String> = reachable(&spec.schemas, roots)
             .into_iter()
@@ -111,14 +125,30 @@ impl SpecFilter {
     }
 
     fn keeps_operation(&self, op: &OperationNode) -> bool {
-        if self.exclude.iter().any(|f| f.matches_operation(op)) {
-            return false;
-        }
-        self.include.is_empty() || self.include.iter().any(|f| f.matches_operation(op))
+        !self.exclude.matches_operation(op)
+            && (self.include.is_empty() || self.include.matches_operation(op))
     }
 
-    fn excludes_schema(&self, name: &str) -> bool {
-        self.exclude.iter().any(|f| f.matches_schema(name))
+    fn included_schemas<'a>(&self, schemas: &'a SchemaMap) -> Vec<&'a str> {
+        schemas
+            .keys()
+            .map(String::as_str)
+            .filter(|name| self.include.matches_schema(name) && !self.exclude.matches_schema(name))
+            .collect()
+    }
+
+    fn schemas_outside_excluded_reach<'a>(&self, schemas: &'a SchemaMap) -> Vec<&'a str> {
+        let excluded = schemas
+            .keys()
+            .map(String::as_str)
+            .filter(|name| self.exclude.matches_schema(name))
+            .collect();
+        let excluded_and_what_they_reach = reachable(schemas, excluded);
+        schemas
+            .keys()
+            .map(String::as_str)
+            .filter(|name| !excluded_and_what_they_reach.contains(name))
+            .collect()
     }
 }
 

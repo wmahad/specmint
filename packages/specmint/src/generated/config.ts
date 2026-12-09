@@ -1,4 +1,4 @@
-export type FilterKind = "tag" | "operationId" | "path" | "method" | "contentType" | "schemaName";
+export type FilterType = "tag" | "operationId" | "path" | "method" | "contentType" | "schemaName";
 export type CaseStyle = "PascalCase" | "CamelCase" | "SnakeCase";
 export type EnumMemberStrategy = "kubbCompat" | "case" | "preserve";
 export type OverrideKind = "schemaName" | "operationId";
@@ -33,7 +33,7 @@ export interface CacheConfig {
 }
 export interface Filter {
   pattern: string;
-  type: FilterKind;
+  type: FilterType;
 }
 export interface NamingConfig {
   enumMember?: EnumMemberNamingRule;

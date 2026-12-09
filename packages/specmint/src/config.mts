@@ -1,16 +1,15 @@
 import type {
-  Config as JsonConfig,
+  Config as GeneratedConfig,
   FakerOptions,
-  Filter as JsonFilter,
-  FilterKind,
+  Filter as GeneratedFilter,
   MswOptions,
   TsOptions,
   ZodOptions,
 } from "./generated/config.ts";
 
-export type { FakerOptions, FilterKind, JsonConfig, JsonFilter, MswOptions, TsOptions, ZodOptions };
-export type Filter = Omit<JsonFilter, "pattern"> & { pattern: string | RegExp };
-export type Config = Omit<JsonConfig, "include" | "exclude"> & { include?: Filter[]; exclude?: Filter[] };
+export type { FakerOptions, MswOptions, TsOptions, ZodOptions };
+export type Filter = Omit<GeneratedFilter, "pattern"> & { pattern: string | RegExp };
+export type Config = Omit<GeneratedConfig, "include" | "exclude"> & { include?: Filter[]; exclude?: Filter[] };
 export type SpecmintConfig = Config;
 
 type PluginsOf<C> = C extends { plugins?: infer P } ? NonNullable<P> : {};
@@ -46,7 +45,7 @@ export type PluginDependencyError<C> =
 
 type KnownPlugins = NonNullable<Config["plugins"]>;
 
-type NoUnknownKeys<C> = Record<Exclude<keyof C, keyof JsonConfig>, never> &
+type NoUnknownKeys<C> = Record<Exclude<keyof C, keyof GeneratedConfig>, never> &
   (C extends { plugins: infer P } ? { plugins: Record<Exclude<keyof P, keyof KnownPlugins>, never> } : unknown);
 
 type WithDependencyError<C> = [PluginDependencyError<C>] extends [never]
