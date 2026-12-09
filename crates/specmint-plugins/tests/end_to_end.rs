@@ -152,3 +152,99 @@ fn changing_an_inline_response_body_regenerates() {
     let (skipped, _) = run("nickname");
     assert!(skipped);
 }
+
+fn run_with_config(dir: &std::path::Path, config: serde_json::Value) -> (bool, String) {
+    let config_path = dir.join("specmint.config.json");
+    std::fs::write(&config_path, config.to_string()).unwrap();
+    let report = generate(GenerateOptions {
+        config: ConfigSource::Path(config_path),
+        input: None,
+        plugins: specmint_plugins::builtin(),
+        mode: None,
+        plugin_filter: None,
+        force: false,
+        write_schema: None,
+    })
+    .unwrap();
+    let types = std::fs::read_to_string(dir.join("generated/types.ts")).unwrap();
+    (report.skipped, types)
+}
+
+#[test]
+fn changing_only_a_plugin_option_regenerates_an_unchanged_spec() {
+    let dir = tempdir().unwrap();
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../specmint-core/tests/fixtures/tiny.openapi.yaml");
+    let config = |style: &str| {
+        serde_json::json!({
+            "input": fixture,
+            "cache": { "dir": dir.path().join("cache") },
+            "output": { "path": dir.path().join("generated") },
+            "plugins": { "ts": { "enum": { "type": style } } }
+        })
+    };
+
+    let (_, as_const) = run_with_config(dir.path(), config("asConst"));
+    assert!(as_const.contains("as const"), "{as_const}");
+    let (skipped, literal) = run_with_config(dir.path(), config("literal"));
+    assert!(!skipped);
+    assert!(!literal.contains("as const"), "{literal}");
+    let (skipped, _) = run_with_config(dir.path(), config("literal"));
+    assert!(skipped);
+}
+
+#[test]
+fn changing_only_the_output_banner_regenerates_an_unchanged_spec() {
+    let dir = tempdir().unwrap();
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../specmint-core/tests/fixtures/tiny.openapi.yaml");
+    let config = |banner: &str| {
+        serde_json::json!({
+            "input": fixture,
+            "cache": { "dir": dir.path().join("cache") },
+            "output": { "path": dir.path().join("generated"), "banner": banner },
+            "plugins": { "ts": true }
+        })
+    };
+
+    let (_, first) = run_with_config(dir.path(), config("// first"));
+    assert!(first.starts_with("// first\n"), "{first}");
+    let (skipped, second) = run_with_config(dir.path(), config("// second"));
+    assert!(!skipped);
+    assert!(second.starts_with("// second\n"), "{second}");
+    let (skipped, _) = run_with_config(dir.path(), config("// second"));
+    assert!(skipped);
+}
+
+#[test]
+fn changing_only_the_plugin_selection_regenerates_an_unchanged_spec() {
+    let dir = tempdir().unwrap();
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../specmint-core/tests/fixtures/tiny.openapi.yaml");
+    let config_path = dir.path().join("specmint.config.json");
+    let config = serde_json::json!({
+        "input": fixture,
+        "cache": { "dir": dir.path().join("cache") },
+        "output": { "path": dir.path().join("generated") },
+        "plugins": { "ts": true, "zod": true }
+    });
+    std::fs::write(&config_path, config.to_string()).unwrap();
+    let run = |filter: Option<Vec<String>>| {
+        generate(GenerateOptions {
+            config: ConfigSource::Path(config_path.clone()),
+            input: None,
+            plugins: specmint_plugins::builtin(),
+            mode: None,
+            plugin_filter: filter,
+            force: false,
+            write_schema: None,
+        })
+        .unwrap()
+        .skipped
+    };
+
+    assert!(!run(Some(vec!["ts".into()])));
+    assert!(run(Some(vec!["ts".into()])));
+    assert!(!run(None));
+    assert!(run(None));
+}

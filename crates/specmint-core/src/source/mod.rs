@@ -202,24 +202,24 @@ impl GenerateFingerprint {
         }
     }
 
-    pub fn read_spec_hash(&self) -> Result<Option<String>> {
+    pub fn read_hash(&self) -> Result<Option<String>> {
         if !self.path.exists() {
             return Ok(None);
         }
         let raw = std::fs::read_to_string(&self.path)?;
         let value: serde_json::Value = serde_json::from_str(&raw)?;
         Ok(value
-            .get("spec_hash")
+            .get("hash")
             .and_then(|v| v.as_str())
             .map(str::to_owned))
     }
 
-    pub fn write_spec_hash(&self, spec_hash: &str) -> Result<()> {
+    pub fn write_hash(&self, hash: &str) -> Result<()> {
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent)?;
         }
         let body = serde_json::json!({
-            "spec_hash": spec_hash,
+            "hash": hash,
             "written_at": chrono_timestamp(),
         });
         std::fs::write(&self.path, serde_json::to_vec_pretty(&body)?)?;
