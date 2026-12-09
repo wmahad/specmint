@@ -4,6 +4,7 @@ export type CaseStyle = "PascalCase" | "CamelCase" | "SnakeCase";
 export type EnumMemberStrategy = "kubbCompat" | "case" | "preserve";
 export type OverrideKind = "schemaName" | "operationId";
 export type DefaultBanner = "simple" | "full" | false;
+export type ImportExtension = "" | ".js" | ".ts";
 export type FakerLocale =
   | "af_ZA"
   | "ar"
@@ -164,8 +165,12 @@ export interface OutputConfig {
   banner?: string;
   clean?: boolean;
   defaultBanner?: DefaultBanner;
+  extension?: ImportExtensions;
   footer?: string;
   path: string;
+}
+export interface ImportExtensions {
+  ".ts"?: ImportExtension;
 }
 export interface FakerOptions {
   locale?: FakerLocale;

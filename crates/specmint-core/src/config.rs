@@ -104,6 +104,36 @@ pub struct OutputConfig {
     pub banner_and_footer: BannerAndFooter,
     #[serde(default)]
     pub default_banner: DefaultBanner,
+    #[serde(default)]
+    pub extension: ImportExtensions,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ImportExtensions {
+    #[serde(rename = ".ts", default)]
+    pub ts: ImportExtension,
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, JsonSchema, PartialEq, Eq)]
+pub enum ImportExtension {
+    #[default]
+    #[serde(rename = "")]
+    None,
+    #[serde(rename = ".js")]
+    Js,
+    #[serde(rename = ".ts")]
+    Ts,
+}
+
+impl ImportExtension {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "",
+            Self::Js => ".js",
+            Self::Ts => ".ts",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema, PartialEq, Eq)]
@@ -131,6 +161,7 @@ impl OutputConfig {
             clean: false,
             banner_and_footer: BannerAndFooter::default(),
             default_banner: DefaultBanner::default(),
+            extension: ImportExtensions::default(),
         }
     }
 }

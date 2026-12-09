@@ -9,6 +9,7 @@ export default defineConfig({
     path: "./src/gen",
     clean: false,
     defaultBanner: "simple",
+    extension: { ".ts": ".js" },
     footer: "// {title} {version}, from {source}",
   },
 

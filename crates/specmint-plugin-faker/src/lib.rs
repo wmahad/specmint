@@ -80,8 +80,8 @@ impl FakerOptions {
         config.plugins.section_or_default(FakerPlugin.name())
     }
 
-    pub fn import_path(&self) -> String {
-        specmint::write::relative_import(&self.output.path)
+    pub fn import_path(&self, config: &Config) -> String {
+        specmint::write::relative_import(config, &self.output.path)
     }
 
     pub fn names(&self) -> Result<FactoryNames> {
@@ -135,7 +135,7 @@ fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<Strin
     let spec = ctx.spec;
     let naming = ctx.naming;
     let types = TsOptions::from_config(ctx.config)?;
-    let types_file = types.import_path();
+    let types_file = types.import_path(ctx.config);
     let type_styles = types.styles()?;
     let schema_types = SchemaTypeNames::new(naming, &type_styles, &spec.schemas);
     let schemas: &SchemaMap = &spec.schemas;

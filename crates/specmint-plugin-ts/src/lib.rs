@@ -227,8 +227,8 @@ impl TsOptions {
         })
     }
 
-    pub fn import_path(&self) -> String {
-        specmint::write::relative_import(&self.output.path)
+    pub fn import_path(&self, config: &Config) -> String {
+        specmint::write::relative_import(config, &self.output.path)
     }
 }
 

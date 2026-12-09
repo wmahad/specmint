@@ -362,6 +362,23 @@
       },
       "type": "object"
     },
+    "ImportExtension": {
+      "enum": [
+        "",
+        ".js",
+        ".ts"
+      ],
+      "type": "string"
+    },
+    "ImportExtensions": {
+      "additionalProperties": false,
+      "properties": {
+        ".ts": {
+          "$ref": "#/$defs/ImportExtension"
+        }
+      },
+      "type": "object"
+    },
     "MswOptions": {
       "additionalProperties": false,
       "properties": {
@@ -471,6 +488,9 @@
         },
         "defaultBanner": {
           "$ref": "#/$defs/DefaultBanner"
+        },
+        "extension": {
+          "$ref": "#/$defs/ImportExtensions"
         },
         "footer": {
           "default": null,
