@@ -6,7 +6,7 @@ Schemas follow kubb v5's rules for mixing operation and `schemaName` entries, wi
 
 ## Consequences
 
-- The skip-unchanged check hashes the filtered parsed spec, so changing a filter regenerates whenever it changes what is generated.
+- The skip-unchanged check hashes the filtered parsed spec along with the config, so changing a filter regenerates.
 - The config JSON carries patterns as strings, compiled with Rust's `regex` crate. The npm CLI turns a JavaScript `RegExp` into its `source`, with its `i`, `m` and `s` flags written inline as `(?ims)`. JavaScript-only syntax such as lookaround fails the run and names the entry. Because a `RegExp` can't be expressed in the JSON Schema, the TypeScript `Filter` type is widened by hand, the second exception to ADR 0012.
 - The Rust config calls the entry `Filter` and its `type` key `FilterType`, keeping kubb's user-facing `type`.
 - kubb's `extension` filter type is left out, because the parsed spec doesn't keep `x-*` keys yet.

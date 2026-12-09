@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use sha2::{Digest, Sha256};
 use tracing::info;
 
 use crate::adapter::{SpecProblem, parse_and_validate};
@@ -8,8 +9,8 @@ use crate::config::{Config, GenerateMode};
 use crate::error::{Error, Result};
 use crate::input::Input;
 use crate::naming::Naming;
-use crate::plugin::{Plugin, PluginContext, PluginRegistry};
-use crate::source::{GenerateFingerprint, SourceLoader};
+use crate::plugin::{Plugin, PluginContext, PluginRegistry, Selection};
+use crate::source::{GenerateFingerprint, SourceLoader, hex_encode};
 use crate::write::{outputs_exist, write_outputs};
 
 pub enum ConfigSource {
@@ -115,12 +116,13 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
     );
 
     let fingerprint = GenerateFingerprint::in_cache_dir(&config.cache.dir);
+    let run_hash = run_hash(&spec_hash, &config, &selection);
     let expected_files = selection.output_files(&config)?;
     if !opts.force
-        && fingerprint.read_spec_hash()?.as_deref() == Some(spec_hash.as_str())
+        && fingerprint.read_hash()?.as_deref() == Some(run_hash.as_str())
         && outputs_exist(&config.output.path, &expected_files)
     {
-        info!("parsed spec unchanged and outputs present; skipping emit");
+        info!("parsed spec and config unchanged and outputs present; skipping emit");
         return Ok(GenerateReport {
             written: expected_files
                 .into_iter()
@@ -155,7 +157,7 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
     let written = write_outputs(&config.output.path, clean, &files)?;
     timings.write = t3.elapsed();
 
-    fingerprint.write_spec_hash(&spec_hash)?;
+    fingerprint.write_hash(&run_hash)?;
 
     Ok(GenerateReport {
         written,
@@ -170,6 +172,20 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
         schema_bytes: schema.bytes.len(),
         problems,
     })
+}
+
+fn run_hash(spec_hash: &str, config: &Config, selection: &Selection) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(env!("CARGO_PKG_VERSION"));
+    hasher.update([0]);
+    hasher.update(spec_hash);
+    hasher.update([0]);
+    hasher.update(format!("{config:?}"));
+    for name in selection.names() {
+        hasher.update([0]);
+        hasher.update(name);
+    }
+    hex_encode(hasher.finalize())
 }
 
 impl GenerateReport {
