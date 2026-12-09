@@ -24,6 +24,10 @@ _Avoid_: requirement, peer
 A generated function that returns realistic fake data for one schema, for use in tests and mocks.
 _Avoid_: mock, fixture, builder
 
+**Paginated list**:
+An object schema with exactly one array property and pagination counters (count, page, page size, page count or offset) beside it or nested below it, whose factory keeps the counters in line with the list.
+_Avoid_: page response, envelope
+
 **Banner**:
 The text core writes at the top of every generated file: the default banner that `output.defaultBanner` picks, or the user's own `banner` when one is set.
 _Avoid_: header, notice, frame
