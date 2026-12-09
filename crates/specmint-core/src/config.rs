@@ -168,19 +168,11 @@ impl JsonSchema for DefaultBanner {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct AdapterConfig {
     #[serde(default)]
     pub validate: Validation,
-}
-
-impl Default for AdapterConfig {
-    fn default() -> Self {
-        Self {
-            validate: Validation::Warn,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -213,7 +205,8 @@ impl JsonSchema for Validation {
 
     fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
         schemars::json_schema!({
-            "anyOf": [{ "type": "boolean" }, { "const": "strict" }]
+            "anyOf": [{ "type": "boolean" }, { "const": "strict" }],
+            "default": true
         })
     }
 }

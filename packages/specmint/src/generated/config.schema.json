@@ -541,7 +541,8 @@
         {
           "const": "strict"
         }
-      ]
+      ],
+      "default": true
     },
     "ZodOptions": {
       "additionalProperties": false,

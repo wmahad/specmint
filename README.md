@@ -97,11 +97,13 @@ kubb v5's `<Op>Responses` (every response keyed by status) and `<Op>Options` typ
 
 ### Validation
 
-specmint checks the spec for duplicate operation ids, unresolved local `$ref`s and path parameters missing from an operation. `adapter.validate` (as in kubb v5's OAS adapter) picks what a problem does:
+specmint checks the spec for spec problems: duplicate operation ids, unresolved local `$ref`s, path templates with no matching path parameter, and an `openapi` version other than 3.0.x. Each one says where in the spec it is, such as `paths["/pets"].get.operationId`. `adapter.validate` (as in kubb v5's OAS adapter) picks what a spec problem does when you generate:
 
-- `true` (default): the run still generates and prints each problem to stderr as a warning that says where it is. `-l silent` hides them.
-- `"strict"`: the run fails and lists every problem.
+- `true` (default): the run still generates and prints each spec problem to stderr as a warning. `-l silent` hides them. The generated files may not compile: a `$ref` to a missing schema, for example, leaves a type that nothing declares.
+- `"strict"`: the run fails, lists every spec problem and writes nothing.
 - `false`: no checks.
+
+`specmint validate` reports the same spec problems as errors instead: it exits 1 on any spec problem that generate would only warn about.
 
 ### MSW handlers
 
@@ -141,7 +143,7 @@ pnpm specmint ./openapi.yaml --force   # read this spec instead of the config's 
 | `--force` | Regenerate even when the spec is unchanged |
 | `--timings` | Print how long each stage took |
 
-`specmint validate [input]` checks a spec without generating anything, like `kubb validate`. It reads the input argument (a file or URL), or else the config's `input` (`-c` picks the config). It prints each problem to stderr and exits 1 when there is any, or prints `specmint: <input> is valid` and exits 0:
+`specmint validate [input]` checks a spec without generating anything, like `kubb validate`. It reads the input argument (a file or URL), or else the config's `input` (`-c` picks the config). It prints each spec problem to stderr as an error and exits 1 when there is any, or prints `specmint: <input> is valid` and exits 0. It takes `-c` and `-l` (`silent` prints only the spec problems), and the Rust CLI takes the same flags:
 
 ```bash
 pnpm specmint validate ./openapi.yaml

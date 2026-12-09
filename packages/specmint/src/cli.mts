@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
@@ -26,7 +27,8 @@ Generates TypeScript files from an OpenAPI spec.
 
 Commands:
   validate                 Check the spec for problems without generating anything.
-                           Exits 0 when it has none, 1 when it has some
+                           Exits 0 when it has none, 1 when it has some.
+                           Takes -c and -l; silent prints only the problems
 
 Arguments:
   input                    Spec file or URL to read instead of the config's input
@@ -125,6 +127,7 @@ async function configJson(configPath: string): Promise<string | undefined> {
 }
 
 function validate(options: Binding.ValidateOptionsJs): void {
+  const silent = options.logLevel === "silent";
   let report: Binding.ValidateReportJs;
   try {
     report = loadBinding().validate(options);
@@ -133,7 +136,7 @@ function validate(options: Binding.ValidateOptionsJs): void {
   }
   for (const problem of report.problems) console.error(`error: ${problem.text}`);
   if (report.valid) {
-    console.log(`specmint: ${report.input} is valid`);
+    if (!silent) console.log(`specmint: ${report.input} is valid`);
     return;
   }
   console.error(`specmint: ${report.input} has ${report.problems.length} problem(s)`);
@@ -156,11 +159,16 @@ async function main(): Promise<void> {
 
   const configPath = findConfig(process.cwd(), values.config);
   if (isValidate) {
+    for (const flag of ["mode", "plugins", "force", "timings"] as const) {
+      if (values[flag] !== undefined) fail(`--${flag} is not a validate option`, 2);
+    }
     if (!configPath && !inputs[0]) fail(`pass a spec to validate, or run it next to a ${CONFIG_NAMES.join(", ")}`);
     validate({
       configPath,
       configJson: configPath ? await configJson(configPath) : undefined,
       input: inputs[0],
+      cacheDirWithoutConfig: path.join(tmpdir(), "specmint-validate"),
+      logLevel: values["log-level"],
     });
     return;
   }
@@ -182,7 +190,7 @@ async function main(): Promise<void> {
     fail((err as Error).message);
   }
   const silent = values["log-level"] === "silent";
-  if (!silent) for (const warning of report.warnings) console.error(`warning: ${warning.text}`);
+  if (!silent) for (const problem of report.problems) console.error(`warning: ${problem.text}`);
   if (values.timings || (report.skipped && !silent)) console.error(report.summary);
   if (!silent && !report.skipped) for (const file of report.written) console.log(file);
 }

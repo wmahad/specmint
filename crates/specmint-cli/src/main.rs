@@ -79,7 +79,25 @@ enum Commands {
             help = "Config file (default: specmint.config.json when it exists)"
         )]
         config: Option<std::path::PathBuf>,
+
+        #[arg(
+            long,
+            short = 'l',
+            default_value = "info",
+            value_parser = LogLevel::parse,
+            help = "silent prints only the problems, info (default) also says when the spec is valid"
+        )]
+        log_level: LogLevel,
     },
+}
+
+fn init_logging(level: LogLevel) {
+    let filter =
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(level.filter()));
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .init();
 }
 
 fn main() -> ExitCode {
@@ -106,12 +124,7 @@ fn run() -> anyhow::Result<ExitCode> {
             write_schema,
         } => {
             let level = log_level;
-            let filter = EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| EnvFilter::new(level.filter()));
-            tracing_subscriber::fmt()
-                .with_env_filter(filter)
-                .with_writer(std::io::stderr)
-                .init();
+            init_logging(level);
 
             let report = generate(GenerateOptions {
                 config: ConfigSource::Path(config),
@@ -123,35 +136,43 @@ fn run() -> anyhow::Result<ExitCode> {
                 write_schema,
             })?;
 
-            if level != LogLevel::Silent {
-                for warning in &report.warnings {
-                    eprintln!("warning: {warning}");
+            if level.prints_more_than_errors() {
+                for problem in &report.problems {
+                    eprintln!("warning: {problem}");
                 }
             }
 
-            if timings || (report.skipped && level.prints_files()) {
+            if timings || (report.skipped && level.prints_more_than_errors()) {
                 eprintln!("{}", report.summary());
             }
 
-            if level.prints_files() && !report.skipped {
+            if level.prints_more_than_errors() && !report.skipped {
                 for path in &report.written {
                     println!("{}", path.display());
                 }
             }
             Ok(ExitCode::SUCCESS)
         }
-        Commands::Validate { input, config } => {
+        Commands::Validate {
+            input,
+            config,
+            log_level,
+        } => {
+            init_logging(log_level);
             let default_config = std::path::PathBuf::from("specmint.config.json");
             let config = config.or_else(|| default_config.exists().then_some(default_config));
             let report = validate(ValidateOptions {
                 config: config.map(ConfigSource::Path),
                 input,
+                cache_dir_without_config: std::env::temp_dir().join("specmint-validate"),
             })?;
             for problem in &report.problems {
                 eprintln!("error: {problem}");
             }
             if report.is_valid() {
-                println!("specmint: {} is valid", report.input);
+                if log_level.prints_more_than_errors() {
+                    println!("specmint: {} is valid", report.input);
+                }
                 Ok(ExitCode::SUCCESS)
             } else {
                 eprintln!(

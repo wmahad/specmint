@@ -3,7 +3,7 @@ use std::sync::Once;
 use napi_derive::napi;
 use tracing_subscriber::EnvFilter;
 
-use specmint::adapter::Diagnostic;
+use specmint::adapter::SpecProblem;
 use specmint::config::GenerateMode;
 use specmint::generate::{ConfigSource, GenerateOptions, GenerateReport, LogLevel};
 use specmint::validate::{ValidateOptions, ValidateReport};
@@ -26,11 +26,11 @@ pub struct GenerateReportJs {
     pub spec_hash: String,
     pub from_cache: bool,
     pub summary: String,
-    pub warnings: Vec<DiagnosticJs>,
+    pub problems: Vec<SpecProblemJs>,
 }
 
 #[napi(object)]
-pub struct DiagnosticJs {
+pub struct SpecProblemJs {
     pub message: String,
     pub location: String,
     pub text: String,
@@ -41,20 +41,22 @@ pub struct ValidateOptionsJs {
     pub config_path: Option<String>,
     pub config_json: Option<String>,
     pub input: Option<String>,
+    pub cache_dir_without_config: String,
+    pub log_level: Option<String>,
 }
 
 #[napi(object)]
 pub struct ValidateReportJs {
     pub input: String,
     pub valid: bool,
-    pub problems: Vec<DiagnosticJs>,
+    pub problems: Vec<SpecProblemJs>,
 }
 
-fn diagnostic_js(diagnostic: &Diagnostic) -> DiagnosticJs {
-    DiagnosticJs {
-        text: diagnostic.to_string(),
-        message: diagnostic.message.clone(),
-        location: diagnostic.location.clone(),
+fn spec_problem_js(problem: &SpecProblem) -> SpecProblemJs {
+    SpecProblemJs {
+        text: problem.to_string(),
+        message: problem.message.clone(),
+        location: problem.location.clone(),
     }
 }
 
@@ -73,14 +75,14 @@ fn report_js(report: GenerateReport) -> GenerateReportJs {
         skipped: report.skipped,
         spec_hash: report.spec_hash,
         from_cache: report.from_cache,
-        warnings: report.warnings.iter().map(diagnostic_js).collect(),
+        problems: report.problems.iter().map(spec_problem_js).collect(),
     }
 }
 
 fn validate_report_js(report: ValidateReport) -> ValidateReportJs {
     ValidateReportJs {
         valid: report.is_valid(),
-        problems: report.problems.iter().map(diagnostic_js).collect(),
+        problems: report.problems.iter().map(spec_problem_js).collect(),
         input: report.input,
     }
 }
@@ -113,13 +115,18 @@ fn parse_mode(mode: Option<&str>) -> napi::Result<Option<GenerateMode>> {
         .map_err(napi::Error::from_reason)
 }
 
-#[napi]
-pub fn generate(options: GenerateOptionsJs) -> napi::Result<GenerateReportJs> {
-    let level = match options.log_level.as_deref() {
+fn start_logging(level: Option<&str>) -> napi::Result<()> {
+    let level = match level {
         Some(level) => LogLevel::parse(level).map_err(napi::Error::from_reason)?,
         None => LogLevel::default(),
     };
     init_logging(level);
+    Ok(())
+}
+
+#[napi]
+pub fn generate(options: GenerateOptionsJs) -> napi::Result<GenerateReportJs> {
+    start_logging(options.log_level.as_deref())?;
     specmint::generate(GenerateOptions {
         config: config_source(options.config_path, options.config_json),
         input: options.input,
@@ -135,11 +142,13 @@ pub fn generate(options: GenerateOptionsJs) -> napi::Result<GenerateReportJs> {
 
 #[napi]
 pub fn validate(options: ValidateOptionsJs) -> napi::Result<ValidateReportJs> {
+    start_logging(options.log_level.as_deref())?;
     specmint::validate::validate(ValidateOptions {
         config: options
             .config_path
             .map(|path| config_source(path, options.config_json)),
         input: options.input,
+        cache_dir_without_config: options.cache_dir_without_config.into(),
     })
     .map(validate_report_js)
     .map_err(to_napi_err)

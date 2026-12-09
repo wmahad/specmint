@@ -1,3 +1,4 @@
+use std::borrow::Borrow;
 use std::collections::BTreeSet;
 use std::fmt;
 
@@ -9,13 +10,13 @@ use regex::Regex;
 use tracing::warn;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Diagnostic {
+pub struct SpecProblem {
     pub message: String,
     pub location: String,
 }
 
-impl Diagnostic {
-    fn new(location: impl Into<String>, message: impl Into<String>) -> Self {
+impl SpecProblem {
+    fn new(message: impl Into<String>, location: impl Into<String>) -> Self {
         Self {
             message: message.into(),
             location: location.into(),
@@ -23,22 +24,22 @@ impl Diagnostic {
     }
 }
 
-impl fmt::Display for Diagnostic {
+impl fmt::Display for SpecProblem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} (at {})", self.message, self.location)
     }
 }
 
-pub fn validate_openapi(spec: &OpenAPI) -> Vec<Diagnostic> {
+pub fn validate_openapi(spec: &OpenAPI) -> Vec<SpecProblem> {
     let mut problems = Vec::new();
 
     if !spec.openapi.starts_with("3.0") {
-        problems.push(Diagnostic::new(
-            "openapi",
+        problems.push(SpecProblem::new(
             format!(
                 "unsupported openapi version `{}` (expected 3.0.x)",
                 spec.openapi
             ),
+            "openapi",
         ));
     }
 
@@ -49,7 +50,7 @@ pub fn validate_openapi(spec: &OpenAPI) -> Vec<Diagnostic> {
     problems
 }
 
-pub fn problems_message(problems: &[Diagnostic]) -> String {
+pub fn problems_message(problems: &[SpecProblem]) -> String {
     let mut msg = format!(
         "OpenAPI validation failed with {} problem(s):",
         problems.len()
@@ -118,22 +119,22 @@ impl ComponentCatalogs {
     }
 }
 
-fn check_duplicate_operation_ids(spec: &OpenAPI, problems: &mut Vec<Diagnostic>) {
+fn check_duplicate_operation_ids(spec: &OpenAPI, problems: &mut Vec<SpecProblem>) {
     let mut seen = BTreeSet::new();
     for (path, method, op) in spec.operations() {
         let Some(id) = op.operation_id.as_deref() else {
             continue;
         };
         if !seen.insert(id.to_string()) {
-            problems.push(Diagnostic::new(
-                key(&operation_location(path, method), "operationId"),
+            problems.push(SpecProblem::new(
                 format!("duplicate operationId `{id}`"),
+                key(&operation_location(path, method), "operationId"),
             ));
         }
     }
 }
 
-fn check_path_parameters(spec: &OpenAPI, problems: &mut Vec<Diagnostic>) {
+fn check_path_parameters(spec: &OpenAPI, problems: &mut Vec<SpecProblem>) {
     let brace_re = Regex::new(r"\{([^}/]+)\}").expect("static regex");
     for (path, item_ref) in spec.paths.iter() {
         let Some(item) = item_ref.as_item() else {
@@ -151,9 +152,9 @@ fn check_path_parameters(spec: &OpenAPI, problems: &mut Vec<Diagnostic>) {
             let declared = declared_path_param_names(spec, item, op);
             for name in &template_params {
                 if !declared.contains(name) {
-                    problems.push(Diagnostic::new(
-                        operation_location(path, method),
+                    problems.push(SpecProblem::new(
                         format!("path template `{{{name}}}` has no matching path parameter"),
+                        operation_location(path, method),
                     ));
                 }
             }
@@ -194,10 +195,13 @@ fn path_param_name(spec: &OpenAPI, param: &ReferenceOr<Parameter>) -> Option<Str
     }
 }
 
-type Refs = Vec<(String, String)>;
+struct RefUse {
+    reference: String,
+    location: String,
+}
 
-fn check_local_refs(spec: &OpenAPI, catalogs: &ComponentCatalogs, problems: &mut Vec<Diagnostic>) {
-    let mut refs = Refs::new();
+fn check_local_refs(spec: &OpenAPI, catalogs: &ComponentCatalogs, problems: &mut Vec<SpecProblem>) {
+    let mut refs = Vec::new();
 
     if let Some(c) = &spec.components {
         for (name, schema) in &c.schemas {
@@ -241,12 +245,16 @@ fn check_local_refs(spec: &OpenAPI, catalogs: &ComponentCatalogs, problems: &mut
     }
 
     let mut skipped = BTreeSet::new();
-    for (r, location) in refs {
+    for RefUse {
+        reference: r,
+        location,
+    } in refs
+    {
         if let Some((kind, name)) = parse_components_ref(&r) {
             if !catalogs.contains(kind, name) {
-                problems.push(Diagnostic::new(
-                    location,
+                problems.push(SpecProblem::new(
                     format!("unresolved $ref `{r}` (no components/{kind}/{name})"),
+                    location,
                 ));
             }
         } else if r.starts_with("#/") && skipped.insert(r.clone()) {
@@ -264,26 +272,26 @@ fn parse_components_ref(r: &str) -> Option<(&str, &str)> {
     Some((kind, name))
 }
 
-fn collect_schema_refs(schema: &ReferenceOr<Schema>, loc: String, out: &mut Refs) {
+fn collect_schema_refs<S: Borrow<Schema>>(
+    schema: &ReferenceOr<S>,
+    loc: String,
+    out: &mut Vec<RefUse>,
+) {
     match schema {
-        ReferenceOr::Reference { reference } => out.push((reference.clone(), loc)),
-        ReferenceOr::Item(schema) => collect_schema_body_refs(schema, &loc, out),
+        ReferenceOr::Reference { reference } => out.push(RefUse {
+            reference: reference.clone(),
+            location: loc,
+        }),
+        ReferenceOr::Item(schema) => collect_schema_body_refs(schema.borrow(), &loc, out),
     }
 }
 
-fn collect_boxed_schema_refs(schema: &ReferenceOr<Box<Schema>>, loc: String, out: &mut Refs) {
-    match schema {
-        ReferenceOr::Reference { reference } => out.push((reference.clone(), loc)),
-        ReferenceOr::Item(schema) => collect_schema_body_refs(schema, &loc, out),
-    }
-}
-
-fn collect_schema_body_refs(schema: &Schema, loc: &str, out: &mut Refs) {
+fn collect_schema_body_refs(schema: &Schema, loc: &str, out: &mut Vec<RefUse>) {
     match &schema.schema_kind {
         SchemaKind::Type(Type::Object(obj)) => {
             let props = key(loc, "properties");
             for (name, prop) in &obj.properties {
-                collect_boxed_schema_refs(prop, key(&props, name), out);
+                collect_schema_refs(prop, key(&props, name), out);
             }
             if let Some(AdditionalProperties::Schema(s)) = &obj.additional_properties {
                 collect_schema_refs(s, key(loc, "additionalProperties"), out);
@@ -291,7 +299,7 @@ fn collect_schema_body_refs(schema: &Schema, loc: &str, out: &mut Refs) {
         }
         SchemaKind::Type(Type::Array(arr)) => {
             if let Some(items) = &arr.items {
-                collect_boxed_schema_refs(items, key(loc, "items"), out);
+                collect_schema_refs(items, key(loc, "items"), out);
             }
         }
         SchemaKind::OneOf { one_of } => collect_list_refs(one_of, &key(loc, "oneOf"), out),
@@ -301,13 +309,13 @@ fn collect_schema_body_refs(schema: &Schema, loc: &str, out: &mut Refs) {
         SchemaKind::Any(any) => {
             let props = key(loc, "properties");
             for (name, prop) in &any.properties {
-                collect_boxed_schema_refs(prop, key(&props, name), out);
+                collect_schema_refs(prop, key(&props, name), out);
             }
             collect_list_refs(&any.one_of, &key(loc, "oneOf"), out);
             collect_list_refs(&any.all_of, &key(loc, "allOf"), out);
             collect_list_refs(&any.any_of, &key(loc, "anyOf"), out);
             if let Some(items) = &any.items {
-                collect_boxed_schema_refs(items, key(loc, "items"), out);
+                collect_schema_refs(items, key(loc, "items"), out);
             }
             if let Some(AdditionalProperties::Schema(s)) = &any.additional_properties {
                 collect_schema_refs(s, key(loc, "additionalProperties"), out);
@@ -320,13 +328,13 @@ fn collect_schema_body_refs(schema: &Schema, loc: &str, out: &mut Refs) {
     }
 }
 
-fn collect_list_refs(schemas: &[ReferenceOr<Schema>], loc: &str, out: &mut Refs) {
+fn collect_list_refs(schemas: &[ReferenceOr<Schema>], loc: &str, out: &mut Vec<RefUse>) {
     for (i, s) in schemas.iter().enumerate() {
         collect_schema_refs(s, index(loc, i), out);
     }
 }
 
-fn collect_content_refs(content: &openapiv3::Content, loc: &str, out: &mut Refs) {
+fn collect_content_refs(content: &openapiv3::Content, loc: &str, out: &mut Vec<RefUse>) {
     let content_loc = key(loc, "content");
     for (media_type, media) in content {
         if let Some(schema) = &media.schema {
@@ -335,9 +343,12 @@ fn collect_content_refs(content: &openapiv3::Content, loc: &str, out: &mut Refs)
     }
 }
 
-fn collect_parameter_refs(param: &ReferenceOr<Parameter>, loc: String, out: &mut Refs) {
+fn collect_parameter_refs(param: &ReferenceOr<Parameter>, loc: String, out: &mut Vec<RefUse>) {
     match param {
-        ReferenceOr::Reference { reference } => out.push((reference.clone(), loc)),
+        ReferenceOr::Reference { reference } => out.push(RefUse {
+            reference: reference.clone(),
+            location: loc,
+        }),
         ReferenceOr::Item(p) => {
             let data = match p {
                 Parameter::Query { parameter_data, .. }
@@ -357,16 +368,22 @@ fn collect_parameter_refs(param: &ReferenceOr<Parameter>, loc: String, out: &mut
     }
 }
 
-fn collect_request_body_refs(body: &ReferenceOr<RequestBody>, loc: String, out: &mut Refs) {
+fn collect_request_body_refs(body: &ReferenceOr<RequestBody>, loc: String, out: &mut Vec<RefUse>) {
     match body {
-        ReferenceOr::Reference { reference } => out.push((reference.clone(), loc)),
+        ReferenceOr::Reference { reference } => out.push(RefUse {
+            reference: reference.clone(),
+            location: loc,
+        }),
         ReferenceOr::Item(body) => collect_content_refs(&body.content, &loc, out),
     }
 }
 
-fn collect_response_refs(resp: &ReferenceOr<Response>, loc: String, out: &mut Refs) {
+fn collect_response_refs(resp: &ReferenceOr<Response>, loc: String, out: &mut Vec<RefUse>) {
     match resp {
-        ReferenceOr::Reference { reference } => out.push((reference.clone(), loc)),
+        ReferenceOr::Reference { reference } => out.push(RefUse {
+            reference: reference.clone(),
+            location: loc,
+        }),
         ReferenceOr::Item(resp) => collect_content_refs(&resp.content, &loc, out),
     }
 }
@@ -402,9 +419,9 @@ paths:
         );
         assert_eq!(
             validate_openapi(&spec),
-            [Diagnostic::new(
+            [SpecProblem::new(
+                "duplicate operationId `same`",
                 r#"paths["/b"].get.operationId"#,
-                "duplicate operationId `same`"
             )]
         );
     }
@@ -424,9 +441,9 @@ paths:
         );
         assert_eq!(
             validate_openapi(&spec),
-            [Diagnostic::new(
+            [SpecProblem::new(
+                "path template `{petId}` has no matching path parameter",
                 r#"paths["/pets/{petId}"].get"#,
-                "path template `{petId}` has no matching path parameter"
             )]
         );
     }
@@ -460,13 +477,13 @@ components:
         assert_eq!(
             validate_openapi(&spec),
             [
-                Diagnostic::new(
+                SpecProblem::new(
+                    "unresolved $ref `#/components/schemas/Missing` (no components/schemas/Missing)",
                     "components.schemas.Owner.properties.pet",
-                    "unresolved $ref `#/components/schemas/Missing` (no components/schemas/Missing)"
                 ),
-                Diagnostic::new(
+                SpecProblem::new(
+                    "unresolved $ref `#/components/schemas/Missing` (no components/schemas/Missing)",
                     r#"paths["/pets"].get.responses["200"].content["application/json"].schema"#,
-                    "unresolved $ref `#/components/schemas/Missing` (no components/schemas/Missing)"
                 ),
             ]
         );

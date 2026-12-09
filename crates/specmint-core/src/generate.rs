@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use tracing::info;
 
-use crate::adapter::{Diagnostic, parse_and_validate};
+use crate::adapter::{SpecProblem, parse_and_validate};
 use crate::config::{Config, GenerateMode};
 use crate::error::{Error, Result};
 use crate::naming::Naming;
@@ -14,6 +14,27 @@ use crate::write::{outputs_exist, write_outputs};
 pub enum ConfigSource {
     Path(PathBuf),
     Json { json: String, path: PathBuf },
+}
+
+impl ConfigSource {
+    pub fn load(&self, input: Option<String>) -> Result<Config> {
+        let (mut config, config_path) = match self {
+            ConfigSource::Path(path) => (Config::load(path)?, path),
+            ConfigSource::Json { json, path } => (Config::from_json_str(json)?, path),
+        };
+        config.resolve_paths(config_path.parent().unwrap_or(Path::new("")));
+        if let Some(input) = checked_input(input)? {
+            config.input = input;
+        }
+        Ok(config)
+    }
+}
+
+pub(crate) fn checked_input(input: Option<String>) -> Result<Option<String>> {
+    if input.as_deref().is_some_and(|i| i.trim().is_empty()) {
+        return Err(Error::config("the input argument must not be empty"));
+    }
+    Ok(input)
 }
 
 pub struct GenerateOptions {
@@ -44,22 +65,12 @@ pub struct GenerateReport {
     pub from_cache: bool,
     pub source_is_url: bool,
     pub schema_bytes: usize,
-    pub warnings: Vec<Diagnostic>,
+    pub problems: Vec<SpecProblem>,
 }
 
 pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
     let started = Instant::now();
-    let (mut config, config_path) = match &opts.config {
-        ConfigSource::Path(path) => (Config::load(path)?, path),
-        ConfigSource::Json { json, path } => (Config::from_json_str(json)?, path),
-    };
-    config.resolve_paths(config_path.parent().unwrap_or(Path::new("")));
-    if let Some(input) = opts.input {
-        if input.trim().is_empty() {
-            return Err(Error::config("the input argument must not be empty"));
-        }
-        config.input = input;
-    }
+    let config = opts.config.load(opts.input)?;
     let spec_filter = config.spec_filter()?;
     let registry = PluginRegistry::new(opts.plugins)?;
     let selection = registry.select(&config, opts.mode, opts.plugin_filter.as_deref())?;
@@ -91,7 +102,7 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
     }
 
     let t1 = Instant::now();
-    let (spec, warnings) = parse_and_validate(&schema.bytes, config.adapter.validate)?;
+    let (spec, problems) = parse_and_validate(&schema.bytes, config.adapter.validate)?;
     let spec = spec_filter.apply(spec);
     timings.parse = t1.elapsed();
     let spec_hash = spec.content_hash();
@@ -123,7 +134,7 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
             from_cache: schema.from_cache,
             source_is_url,
             schema_bytes: schema.bytes.len(),
-            warnings,
+            problems,
         });
     }
 
@@ -156,7 +167,7 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
         from_cache: schema.from_cache,
         source_is_url,
         schema_bytes: schema.bytes.len(),
-        warnings,
+        problems,
     })
 }
 
@@ -215,7 +226,7 @@ impl LogLevel {
         }
     }
 
-    pub fn prints_files(self) -> bool {
+    pub fn prints_more_than_errors(self) -> bool {
         self != Self::Silent
     }
 }

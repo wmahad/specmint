@@ -182,6 +182,26 @@ test("validate exits 0 on a valid spec without a config", () => {
   const spec = path.join(fixtures, "tiny.openapi.yaml");
   const { code, stdout, stderr } = run(dir, "validate", spec);
   assert.deepEqual([code, stdout.trim(), stderr], [0, `specmint: ${spec} is valid`, ""]);
+  assert.ok(!existsSync(path.join(dir, ".cache")), "without a config, validate caches outside the current folder");
+});
+
+test("validate with -l silent prints only the spec problems", () => {
+  const valid = run(packageDir, "validate", path.join(fixtures, "tiny.openapi.yaml"), "-l", "silent");
+  assert.deepEqual([valid.code, valid.stdout, valid.stderr], [0, "", ""]);
+
+  const broken = run(packageDir, "validate", path.join(fixtures, "broken.openapi.yaml"), "-l", "silent");
+  assert.equal(broken.code, 1);
+  assert.equal(broken.stderr.trim().split("\n").length, 3);
+
+  const loud = run(packageDir, "validate", path.join(fixtures, "tiny.openapi.yaml"), "-l", "loud");
+  assert.equal(loud.code, 1);
+  assert.match(loud.stderr, /unknown log level `loud`/);
+});
+
+test("validate refuses the flags only generate takes", () => {
+  const { code, stderr } = run(packageDir, "validate", path.join(fixtures, "tiny.openapi.yaml"), "--force");
+  assert.equal(code, 2);
+  assert.match(stderr, /--force is not a validate option/);
 });
 
 test("validate without an input checks the config's input", () => {

@@ -1,20 +1,21 @@
-use std::path::Path;
+use std::path::PathBuf;
 
-use crate::adapter::{Diagnostic, parse_and_validate};
-use crate::config::{CacheConfig, Config, Validation};
+use crate::adapter::{SpecProblem, parse_and_validate};
+use crate::config::{CacheConfig, Validation};
 use crate::error::{Error, Result};
-use crate::generate::ConfigSource;
+use crate::generate::{ConfigSource, checked_input};
 use crate::source::SourceLoader;
 
 pub struct ValidateOptions {
     pub config: Option<ConfigSource>,
     pub input: Option<String>,
+    pub cache_dir_without_config: PathBuf,
 }
 
 #[derive(Debug)]
 pub struct ValidateReport {
     pub input: String,
-    pub problems: Vec<Diagnostic>,
+    pub problems: Vec<SpecProblem>,
 }
 
 impl ValidateReport {
@@ -24,23 +25,16 @@ impl ValidateReport {
 }
 
 pub fn validate(opts: ValidateOptions) -> Result<ValidateReport> {
-    if opts.input.as_deref().is_some_and(|i| i.trim().is_empty()) {
-        return Err(Error::config("the input argument must not be empty"));
-    }
     let (input, cache) = match &opts.config {
         Some(source) => {
-            let (mut config, config_path) = match source {
-                ConfigSource::Path(path) => (Config::load(path)?, path),
-                ConfigSource::Json { json, path } => (Config::from_json_str(json)?, path),
-            };
-            config.resolve_paths(config_path.parent().unwrap_or(Path::new("")));
-            (opts.input.unwrap_or(config.input), config.cache)
+            let config = source.load(opts.input)?;
+            (config.input, config.cache)
         }
-        None => match opts.input {
+        None => match checked_input(opts.input)? {
             Some(input) => (
                 input,
                 CacheConfig {
-                    dir: std::env::temp_dir().join("specmint-validate"),
+                    dir: opts.cache_dir_without_config,
                     ..CacheConfig::default()
                 },
             ),

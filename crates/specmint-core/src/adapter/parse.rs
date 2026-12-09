@@ -7,7 +7,7 @@ use openapiv3::{
 use serde_json::Value;
 
 use crate::adapter::model::*;
-use crate::adapter::validate::{Diagnostic, problems_message, validate_openapi};
+use crate::adapter::validate::{SpecProblem, problems_message, validate_openapi};
 use crate::config::Validation;
 use crate::error::{Error, Result};
 
@@ -18,7 +18,7 @@ pub fn parse_openapi(bytes: &[u8]) -> Result<ParsedSpec> {
 pub fn parse_and_validate(
     bytes: &[u8],
     validation: Validation,
-) -> Result<(ParsedSpec, Vec<Diagnostic>)> {
+) -> Result<(ParsedSpec, Vec<SpecProblem>)> {
     let spec = load_openapi(bytes)?;
     let problems = match validation {
         Validation::Off => Vec::new(),
