@@ -5,6 +5,7 @@ use tracing_subscriber::EnvFilter;
 
 use specmint::config::GenerateMode;
 use specmint::generate::{ConfigSource, GenerateOptions, LogLevel, generate};
+use specmint::validate::{ValidateOptions, validate};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -67,11 +68,23 @@ enum Commands {
         )]
         write_schema: Option<std::path::PathBuf>,
     },
+    #[command(about = "Check an OpenAPI spec for problems without generating anything")]
+    Validate {
+        #[arg(help = "Spec file or URL to check instead of the config's input")]
+        input: Option<String>,
+
+        #[arg(
+            long,
+            short = 'c',
+            help = "Config file (default: specmint.config.json when it exists)"
+        )]
+        config: Option<std::path::PathBuf>,
+    },
 }
 
 fn main() -> ExitCode {
     match run() {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(err) => {
             print_error(err.as_ref());
             ExitCode::FAILURE
@@ -79,7 +92,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn run() -> anyhow::Result<()> {
+fn run() -> anyhow::Result<ExitCode> {
     let cli = Cli::parse();
     match cli.command {
         Commands::Generate {
@@ -110,6 +123,12 @@ fn run() -> anyhow::Result<()> {
                 write_schema,
             })?;
 
+            if level != LogLevel::Silent {
+                for warning in &report.warnings {
+                    eprintln!("warning: {warning}");
+                }
+            }
+
             if timings || (report.skipped && level.prints_files()) {
                 eprintln!("{}", report.summary());
             }
@@ -119,7 +138,29 @@ fn run() -> anyhow::Result<()> {
                     println!("{}", path.display());
                 }
             }
-            Ok(())
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::Validate { input, config } => {
+            let default_config = std::path::PathBuf::from("specmint.config.json");
+            let config = config.or_else(|| default_config.exists().then_some(default_config));
+            let report = validate(ValidateOptions {
+                config: config.map(ConfigSource::Path),
+                input,
+            })?;
+            for problem in &report.problems {
+                eprintln!("error: {problem}");
+            }
+            if report.is_valid() {
+                println!("specmint: {} is valid", report.input);
+                Ok(ExitCode::SUCCESS)
+            } else {
+                eprintln!(
+                    "specmint: {} has {} problem(s)",
+                    report.input,
+                    report.problems.len()
+                );
+                Ok(ExitCode::FAILURE)
+            }
         }
     }
 }

@@ -3,8 +3,10 @@ use std::sync::Once;
 use napi_derive::napi;
 use tracing_subscriber::EnvFilter;
 
+use specmint::adapter::Diagnostic;
 use specmint::config::GenerateMode;
 use specmint::generate::{ConfigSource, GenerateOptions, GenerateReport, LogLevel};
+use specmint::validate::{ValidateOptions, ValidateReport};
 
 #[napi(object)]
 pub struct GenerateOptionsJs {
@@ -24,6 +26,36 @@ pub struct GenerateReportJs {
     pub spec_hash: String,
     pub from_cache: bool,
     pub summary: String,
+    pub warnings: Vec<DiagnosticJs>,
+}
+
+#[napi(object)]
+pub struct DiagnosticJs {
+    pub message: String,
+    pub location: String,
+    pub text: String,
+}
+
+#[napi(object)]
+pub struct ValidateOptionsJs {
+    pub config_path: Option<String>,
+    pub config_json: Option<String>,
+    pub input: Option<String>,
+}
+
+#[napi(object)]
+pub struct ValidateReportJs {
+    pub input: String,
+    pub valid: bool,
+    pub problems: Vec<DiagnosticJs>,
+}
+
+fn diagnostic_js(diagnostic: &Diagnostic) -> DiagnosticJs {
+    DiagnosticJs {
+        text: diagnostic.to_string(),
+        message: diagnostic.message.clone(),
+        location: diagnostic.location.clone(),
+    }
 }
 
 fn to_napi_err(err: specmint::Error) -> napi::Error {
@@ -41,6 +73,25 @@ fn report_js(report: GenerateReport) -> GenerateReportJs {
         skipped: report.skipped,
         spec_hash: report.spec_hash,
         from_cache: report.from_cache,
+        warnings: report.warnings.iter().map(diagnostic_js).collect(),
+    }
+}
+
+fn validate_report_js(report: ValidateReport) -> ValidateReportJs {
+    ValidateReportJs {
+        valid: report.is_valid(),
+        problems: report.problems.iter().map(diagnostic_js).collect(),
+        input: report.input,
+    }
+}
+
+fn config_source(path: String, json: Option<String>) -> ConfigSource {
+    match json {
+        Some(json) => ConfigSource::Json {
+            json,
+            path: path.into(),
+        },
+        None => ConfigSource::Path(path.into()),
     }
 }
 
@@ -69,15 +120,8 @@ pub fn generate(options: GenerateOptionsJs) -> napi::Result<GenerateReportJs> {
         None => LogLevel::default(),
     };
     init_logging(level);
-    let config = match options.config_json {
-        Some(json) => ConfigSource::Json {
-            json,
-            path: options.config_path.into(),
-        },
-        None => ConfigSource::Path(options.config_path.into()),
-    };
     specmint::generate(GenerateOptions {
-        config,
+        config: config_source(options.config_path, options.config_json),
         input: options.input,
         mode: parse_mode(options.mode.as_deref())?,
         plugins: specmint_plugins::builtin(),
@@ -86,5 +130,17 @@ pub fn generate(options: GenerateOptionsJs) -> napi::Result<GenerateReportJs> {
         write_schema: None,
     })
     .map(report_js)
+    .map_err(to_napi_err)
+}
+
+#[napi]
+pub fn validate(options: ValidateOptionsJs) -> napi::Result<ValidateReportJs> {
+    specmint::validate::validate(ValidateOptions {
+        config: options
+            .config_path
+            .map(|path| config_source(path, options.config_json)),
+        input: options.input,
+    })
+    .map(validate_report_js)
     .map_err(to_napi_err)
 }

@@ -34,7 +34,7 @@ function run(cwd: string, ...args: string[]) {
 test("--help lists every flag", () => {
   const { code, stdout } = run(packageDir, "--help");
   assert.equal(code, 0);
-  for (const flag of ["--config", "--log-level", "--mode", "--plugins", "--force", "--timings", "--version", "--help", "input"]) {
+  for (const flag of ["validate", "--config", "--log-level", "--mode", "--plugins", "--force", "--timings", "--version", "--help", "input"]) {
     assert.match(stdout, new RegExp(flag), `${flag} missing from --help`);
   }
 });
@@ -140,4 +140,58 @@ test("a plain JS config with a plugin dependency off fails with the same message
     assert.equal(code, 1, JSON.stringify(plugins));
     assert.equal(stderr.trim(), `specmint: ${error}`, JSON.stringify(plugins));
   }
+});
+
+test("a spec with problems still generates and warns about each one with its location", () => {
+  const dir = project();
+  copyFileSync(path.join(fixtures, "broken.openapi.yaml"), path.join(dir, "settings", "spec.yaml"));
+  const { code, stdout, stderr } = run(dir, "-c", "settings/specmint.config.json", "--plugins", "ts");
+  assert.equal(code, 0);
+  assert.equal(stdout.trim(), path.join(dir, "settings", "gen", "types.ts"));
+  assert.match(stderr, /^warning: duplicate operationId `listPets` \(at paths\["\/pets"\]\.get\.operationId\)$/m);
+  assert.match(stderr, /^warning: unresolved \$ref `#\/components\/schemas\/Owner` .* \(at paths\["\/owners"\]\.get\.responses/m);
+
+  const silent = run(dir, "-c", "settings/specmint.config.json", "--plugins", "ts", "--force", "-l", "silent");
+  assert.deepEqual([silent.code, silent.stderr], [0, ""]);
+});
+
+test("strict validation fails the run on a spec with problems", () => {
+  const dir = project({ adapter: { validate: "strict" } });
+  copyFileSync(path.join(fixtures, "broken.openapi.yaml"), path.join(dir, "settings", "spec.yaml"));
+  const { code, stdout, stderr } = run(dir, "-c", "settings/specmint.config.json");
+  assert.equal(code, 1);
+  assert.equal(stdout, "");
+  assert.match(stderr, /OpenAPI validation failed with 2 problem\(s\)/);
+  assert.ok(!existsSync(path.join(dir, "settings", "gen")));
+});
+
+test("validate exits 1 and names each problem with its location", () => {
+  const spec = path.join(fixtures, "broken.openapi.yaml");
+  const { code, stdout, stderr } = run(packageDir, "validate", spec);
+  assert.equal(code, 1);
+  assert.equal(stdout, "");
+  assert.deepEqual(stderr.trim().split("\n"), [
+    'error: duplicate operationId `listPets` (at paths["/pets"].get.operationId)',
+    'error: unresolved $ref `#/components/schemas/Owner` (no components/schemas/Owner) (at paths["/owners"].get.responses["200"].content["application/json"].schema)',
+    `specmint: ${spec} has 2 problem(s)`,
+  ]);
+});
+
+test("validate exits 0 on a valid spec without a config", () => {
+  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "specmint-validate-")));
+  const spec = path.join(fixtures, "tiny.openapi.yaml");
+  const { code, stdout, stderr } = run(dir, "validate", spec);
+  assert.deepEqual([code, stdout.trim(), stderr], [0, `specmint: ${spec} is valid`, ""]);
+});
+
+test("validate without an input checks the config's input", () => {
+  const dir = project();
+  const elsewhere = path.join(dir, "elsewhere");
+  const { code, stdout } = run(elsewhere, "validate", "-c", "../settings/specmint.config.json");
+  assert.equal(code, 0);
+  assert.equal(stdout.trim(), `specmint: ${path.join(dir, "settings", "spec.yaml")} is valid`);
+
+  const nothing = run(elsewhere, "validate");
+  assert.equal(nothing.code, 1);
+  assert.match(nothing.stderr, /pass a spec to validate/);
 });

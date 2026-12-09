@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use tracing::info;
 
-use crate::adapter::{ParseOptions, parse_openapi_with_options};
+use crate::adapter::{Diagnostic, parse_and_validate};
 use crate::config::{Config, GenerateMode};
 use crate::error::{Error, Result};
 use crate::naming::Naming;
@@ -44,6 +44,7 @@ pub struct GenerateReport {
     pub from_cache: bool,
     pub source_is_url: bool,
     pub schema_bytes: usize,
+    pub warnings: Vec<Diagnostic>,
 }
 
 pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
@@ -90,12 +91,7 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
     }
 
     let t1 = Instant::now();
-    let spec = parse_openapi_with_options(
-        &schema.bytes,
-        ParseOptions {
-            validate: config.adapter.validate,
-        },
-    )?;
+    let (spec, warnings) = parse_and_validate(&schema.bytes, config.adapter.validate)?;
     let spec = spec_filter.apply(spec);
     timings.parse = t1.elapsed();
     let spec_hash = spec.content_hash();
@@ -127,6 +123,7 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
             from_cache: schema.from_cache,
             source_is_url,
             schema_bytes: schema.bytes.len(),
+            warnings,
         });
     }
 
@@ -159,6 +156,7 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
         from_cache: schema.from_cache,
         source_is_url,
         schema_bytes: schema.bytes.len(),
+        warnings,
     })
 }
 

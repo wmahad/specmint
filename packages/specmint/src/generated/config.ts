@@ -1,3 +1,4 @@
+export type Validation = boolean | "strict";
 export type FilterType = "tag" | "operationId" | "path" | "method" | "contentType" | "schemaName";
 export type CaseStyle = "PascalCase" | "CamelCase" | "SnakeCase";
 export type EnumMemberStrategy = "kubbCompat" | "case" | "preserve";
@@ -101,7 +102,7 @@ export interface Config {
   root?: string;
 }
 export interface AdapterConfig {
-  validate?: boolean;
+  validate?: Validation;
 }
 export interface CacheConfig {
   dir?: string;

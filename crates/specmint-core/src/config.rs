@@ -171,13 +171,50 @@ impl JsonSchema for DefaultBanner {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct AdapterConfig {
-    #[serde(default = "default_true")]
-    pub validate: bool,
+    #[serde(default)]
+    pub validate: Validation,
 }
 
 impl Default for AdapterConfig {
     fn default() -> Self {
-        Self { validate: true }
+        Self {
+            validate: Validation::Warn,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Validation {
+    Off,
+    #[default]
+    Warn,
+    Strict,
+}
+
+impl<'de> Deserialize<'de> for Validation {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        match serde_json::Value::deserialize(deserializer)? {
+            serde_json::Value::Bool(true) => Ok(Self::Warn),
+            serde_json::Value::Bool(false) => Ok(Self::Off),
+            serde_json::Value::String(s) if s == "strict" => Ok(Self::Strict),
+            other => Err(serde::de::Error::custom(format!(
+                "expected true, false or \"strict\", got {other}"
+            ))),
+        }
+    }
+}
+
+impl JsonSchema for Validation {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "Validation".into()
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "anyOf": [{ "type": "boolean" }, { "const": "strict" }]
+        })
     }
 }
 

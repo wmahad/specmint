@@ -4,8 +4,7 @@
       "additionalProperties": false,
       "properties": {
         "validate": {
-          "default": true,
-          "type": "boolean"
+          "$ref": "#/$defs/Validation"
         }
       },
       "type": "object"
@@ -533,6 +532,16 @@
         "match"
       ],
       "type": "object"
+    },
+    "Validation": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "const": "strict"
+        }
+      ]
     },
     "ZodOptions": {
       "additionalProperties": false,

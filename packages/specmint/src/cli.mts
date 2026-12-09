@@ -20,8 +20,13 @@ const CONFIG_NAMES = [
 ];
 
 const HELP = `Usage: specmint [options] [input]
+       specmint validate [options] [input]
 
 Generates TypeScript files from an OpenAPI spec.
+
+Commands:
+  validate                 Check the spec for problems without generating anything.
+                           Exits 0 when it has none, 1 when it has some
 
 Arguments:
   input                    Spec file or URL to read instead of the config's input
@@ -69,7 +74,7 @@ function loadBinding(): typeof Binding {
   return require(nodePath) as typeof Binding;
 }
 
-function findConfig(cwd: string, flag: string | undefined): string {
+function findConfig(cwd: string, flag: string | undefined): string | undefined {
   if (flag) {
     const configPath = path.resolve(cwd, flag);
     if (!existsSync(configPath)) fail(`config file ${configPath} does not exist`);
@@ -79,7 +84,7 @@ function findConfig(cwd: string, flag: string | undefined): string {
     const candidate = path.join(cwd, name);
     if (existsSync(candidate)) return candidate;
   }
-  fail(`no ${CONFIG_NAMES.join(", ")} found in ${cwd}`);
+  return undefined;
 }
 
 function explainImportError(err: NodeJS.ErrnoException, configPath: string): string {
@@ -115,6 +120,26 @@ function regexPattern(regex: RegExp): string {
   return flags ? `(?${flags})${regex.source}` : regex.source;
 }
 
+async function configJson(configPath: string): Promise<string | undefined> {
+  return configPath.endsWith(".json") ? undefined : await loadJsConfig(configPath);
+}
+
+function validate(options: Binding.ValidateOptionsJs): void {
+  let report: Binding.ValidateReportJs;
+  try {
+    report = loadBinding().validate(options);
+  } catch (err) {
+    fail((err as Error).message);
+  }
+  for (const problem of report.problems) console.error(`error: ${problem.text}`);
+  if (report.valid) {
+    console.log(`specmint: ${report.input} is valid`);
+    return;
+  }
+  console.error(`specmint: ${report.input} has ${report.problems.length} problem(s)`);
+  process.exitCode = 1;
+}
+
 async function main(): Promise<void> {
   const { values, positionals } = parseFlags();
   if (values.help) {
@@ -125,14 +150,25 @@ async function main(): Promise<void> {
     console.log((require("../package.json") as { version: string }).version);
     return;
   }
-  if (positionals.length > 1) fail(`expected at most one input, got ${positionals.length}`, 2);
+  const isValidate = positionals[0] === "validate";
+  const inputs = isValidate ? positionals.slice(1) : positionals;
+  if (inputs.length > 1) fail(`expected at most one input, got ${inputs.length}`, 2);
 
   const configPath = findConfig(process.cwd(), values.config);
-  const isJson = configPath.endsWith(".json");
+  if (isValidate) {
+    if (!configPath && !inputs[0]) fail(`pass a spec to validate, or run it next to a ${CONFIG_NAMES.join(", ")}`);
+    validate({
+      configPath,
+      configJson: configPath ? await configJson(configPath) : undefined,
+      input: inputs[0],
+    });
+    return;
+  }
+  if (!configPath) fail(`no ${CONFIG_NAMES.join(", ")} found in ${process.cwd()}`);
   const options: Binding.GenerateOptionsJs = {
     configPath,
-    configJson: isJson ? undefined : await loadJsConfig(configPath),
-    input: positionals[0],
+    configJson: await configJson(configPath),
+    input: inputs[0],
     mode: values.mode,
     plugins: values.plugins?.split(",").map((name) => name.trim()),
     force: values.force,
@@ -146,6 +182,7 @@ async function main(): Promise<void> {
     fail((err as Error).message);
   }
   const silent = values["log-level"] === "silent";
+  if (!silent) for (const warning of report.warnings) console.error(`warning: ${warning.text}`);
   if (values.timings || (report.skipped && !silent)) console.error(report.summary);
   if (!silent && !report.skipped) for (const file of report.written) console.log(file);
 }

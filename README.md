@@ -95,6 +95,14 @@ When an operation type's name is already taken by a schema or an earlier operati
 
 kubb v5's `<Op>Responses` (every response keyed by status) and `<Op>Options` types are not written yet; they come with #46.
 
+### Validation
+
+specmint checks the spec for duplicate operation ids, unresolved local `$ref`s and path parameters missing from an operation. `adapter.validate` (as in kubb v5's OAS adapter) picks what a problem does:
+
+- `true` (default): the run still generates and prints each problem to stderr as a warning that says where it is. `-l silent` hides them.
+- `"strict"`: the run fails and lists every problem.
+- `false`: no checks.
+
 ### MSW handlers
 
 The msw plugin's `parser` picks where a handler's response body comes from:
@@ -133,6 +141,13 @@ pnpm specmint ./openapi.yaml --force   # read this spec instead of the config's 
 | `--force` | Regenerate even when the spec is unchanged |
 | `--timings` | Print how long each stage took |
 
+`specmint validate [input]` checks a spec without generating anything, like `kubb validate`. It reads the input argument (a file or URL), or else the config's `input` (`-c` picks the config). It prints each problem to stderr and exits 1 when there is any, or prints `specmint: <input> is valid` and exits 0:
+
+```bash
+pnpm specmint validate ./openapi.yaml
+pnpm specmint validate https://petstore3.swagger.io/api/v3/openapi.json
+```
+
 Or add a script in the consuming app (`"generate-api": "specmint"`) and run
 `pnpm generate-api` / `yarn generate-api`.
 
@@ -141,6 +156,7 @@ The Rust CLI, for development and benchmarks, takes the same flags after `genera
 ```bash
 cargo run -p specmint-cli -- generate --force --timings
 cargo run -p specmint-cli -- generate -c specmint.config.json --plugins ts,faker,msw
+cargo run -p specmint-cli -- validate ./openapi.yaml
 ```
 
 `--mode types` skips the plugins that write test data (faker and msw), even
