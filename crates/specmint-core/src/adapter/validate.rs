@@ -5,7 +5,7 @@ use openapiv3::{OpenAPI, Operation, Parameter, PathItem, ReferenceOr};
 use regex::Regex;
 use serde_json::Value;
 
-use crate::naming::is_identifier_name;
+use crate::naming::{Naming, is_identifier_name};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpecProblem {
@@ -14,7 +14,7 @@ pub struct SpecProblem {
 }
 
 impl SpecProblem {
-    fn new(message: impl Into<String>, location: impl Into<String>) -> Self {
+    pub(crate) fn new(message: impl Into<String>, location: impl Into<String>) -> Self {
         Self {
             message: message.into(),
             location: location.into(),
@@ -45,6 +45,14 @@ pub fn validate_openapi(spec: &OpenAPI, doc: &Value) -> Vec<SpecProblem> {
     check_path_parameters(spec, &mut problems);
     check_local_refs(doc, &mut problems);
     problems
+}
+
+pub fn naming_problems(naming: &Naming) -> Vec<SpecProblem> {
+    naming
+        .collisions()
+        .iter()
+        .map(|collision| SpecProblem::new(collision.message(), collision.location()))
+        .collect()
 }
 
 pub fn problems_message(problems: &[SpecProblem]) -> String {

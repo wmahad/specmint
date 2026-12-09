@@ -14,7 +14,7 @@ use specmint::config::{
     CaseStyle, Config, OutputConfig, OverrideKind, OverrideMatch, PluginOutput,
 };
 use specmint::error::Result;
-use specmint::naming::{Naming, Override, OverrideSet, property_key, to_case};
+use specmint::naming::{Naming, Override, OverrideSet, property_key, quote, to_case};
 use specmint::plugin::{OutputFile, Plugin, PluginContext};
 
 pub struct TsPlugin;
@@ -842,7 +842,7 @@ fn write_options_type(out: &mut String, op_names: &OperationTypeNames<'_>) {
     } else {
         let _ = writeln!(out, "export type {name} =");
         for (index, variant) in op_names.body_variants.iter().enumerate() {
-            let content_type = ts_string_literal(variant.content_type);
+            let content_type = quote(variant.content_type);
             let optional = if index == 0 { "?" } else { "" };
             let content_type_field =
                 format!("contentType{optional}: {content_type} | {{ request: {content_type} }};");
@@ -879,7 +879,7 @@ fn write_responses_type(out: &mut String, op_names: &OperationTypeNames<'_>) {
         }
         let _ = writeln!(out, "  {key}:");
         for variant in &status.variants {
-            let content_type = ts_string_literal(variant.media_type.essence());
+            let content_type = quote(variant.media_type.essence());
             let _ = writeln!(
                 out,
                 "    | {{ contentType: {content_type}; data: {} }}",
@@ -966,7 +966,7 @@ fn write_inline_enum(
             Ok(key_type_name)
         }
         EnumShape::TsEnum | EnumShape::LiteralType => {
-            write_string_enum(out, type_name, values, schema_types)?;
+            write_ts_enum(out, type_name, type_name, values, schema_types.naming);
             Ok(type_name.to_string())
         }
     }
@@ -983,7 +983,7 @@ fn write_as_const_object(
     let _ = writeln!(out, "export const {object_name} = {{");
     for value in values {
         let (key, literal) = match value {
-            EnumValue::String(s) => (s.clone(), ts_string_literal(s)),
+            EnumValue::String(s) => (s.clone(), quote(s)),
             EnumValue::Number(n) => (n.to_string(), n.to_string()),
             EnumValue::Bool(b) => (b.to_string(), b.to_string()),
             EnumValue::Null => ("null".to_string(), "null".to_string()),
@@ -998,16 +998,6 @@ fn write_as_const_object(
     );
 }
 
-fn write_string_enum(
-    out: &mut String,
-    type_name: &str,
-    values: &[EnumValue],
-    schema_types: &SchemaTypeNames<'_>,
-) -> Result<()> {
-    write_ts_enum(out, type_name, type_name, values, schema_types.naming);
-    Ok(())
-}
-
 fn write_ts_enum(
     out: &mut String,
     schema_name: &str,
@@ -1019,7 +1009,7 @@ fn write_ts_enum(
     let members = naming.enum_members(schema_name, type_name, values);
     for (member, value) in members.iter().zip(values) {
         let literal = match value {
-            EnumValue::String(s) => ts_string_literal(s),
+            EnumValue::String(s) => quote(s),
             EnumValue::Number(n) => n.to_string(),
             EnumValue::Bool(b) => b.to_string(),
             EnumValue::Null => "null".to_string(),
@@ -1516,7 +1506,7 @@ fn discriminated_union_parts(
         };
         used_values.insert(value.as_str());
         let base = schema_to_ts(item, schema_types, strip_readonly)?;
-        let lit = ts_string_literal(value);
+        let lit = quote(value);
         parts.push(format!("({base} & {{ {}: {} }})", disc.property_name, lit));
     }
 
@@ -1529,16 +1519,12 @@ fn discriminated_union_parts(
             continue;
         }
         let base = schema_to_ts(item, schema_types, strip_readonly)?;
-        let lit = ts_string_literal(name);
+        let lit = quote(name);
         parts.push(format!("({base} & {{ {}: {} }})", disc.property_name, lit));
     }
 
     let _ = used_values;
     Ok(parts)
-}
-
-fn ts_string_literal(value: &str) -> String {
-    format!("'{}'", value.replace('\\', "\\\\").replace('\'', "\\'"))
 }
 
 fn merge_adjacent_allof_objects(items: &[SchemaNode]) -> Vec<SchemaNode> {

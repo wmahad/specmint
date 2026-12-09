@@ -9,11 +9,25 @@ use crate::config::{
 };
 
 pub fn to_case(input: &str, style: CaseStyle) -> String {
+    let split = split_digit_before_upper(input);
     match style {
-        CaseStyle::PascalCase => input.to_pascal_case(),
-        CaseStyle::CamelCase => input.to_lower_camel_case(),
-        CaseStyle::SnakeCase => input.to_snake_case(),
+        CaseStyle::PascalCase => split.to_pascal_case(),
+        CaseStyle::CamelCase => split.to_lower_camel_case(),
+        CaseStyle::SnakeCase => split.to_snake_case(),
     }
+}
+
+fn split_digit_before_upper(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() + 2);
+    let mut prev: Option<char> = None;
+    for c in input.chars() {
+        if prev.is_some_and(|p| p.is_ascii_digit()) && c.is_uppercase() {
+            out.push(' ');
+        }
+        out.push(c);
+        prev = Some(c);
+    }
+    out
 }
 
 pub fn status_code_name(status: &str) -> String {
@@ -42,8 +56,25 @@ pub fn content_type_name(media_type: &MediaType) -> String {
     }
 }
 
+fn is_js_whitespace(c: char) -> bool {
+    matches!(
+        c,
+        '\u{9}'..='\u{D}'
+            | '\u{20}'
+            | '\u{A0}'
+            | '\u{1680}'
+            | '\u{2000}'..='\u{200A}'
+            | '\u{2028}'
+            | '\u{2029}'
+            | '\u{202F}'
+            | '\u{205F}'
+            | '\u{3000}'
+            | '\u{FEFF}'
+    )
+}
+
 fn parses_as_integer(raw: &str) -> bool {
-    let trimmed = raw.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{FEFF}');
+    let trimmed = raw.trim_start_matches(is_js_whitespace);
     let unsigned = trimmed.strip_prefix(['-', '+']).unwrap_or(trimmed);
     unsigned.starts_with(|c: char| c.is_ascii_digit())
 }
@@ -58,9 +89,15 @@ pub fn is_identifier_name(name: &str) -> bool {
 }
 
 fn is_valid_var_name(name: &str) -> bool {
-    is_identifier_name(name)
-        && !RESERVED_VAR_NAMES.contains(&name)
-        && !PREDEFINED_TYPE_NAMES.contains(&name)
+    is_identifier_name(name) && !RESERVED_VAR_NAMES.contains(&name)
+}
+
+pub fn as_type_name(name: &str) -> String {
+    if PREDEFINED_TYPE_NAMES.contains(&name) {
+        format!("_{name}")
+    } else {
+        name.to_string()
+    }
 }
 
 fn ensure_valid_var_name(name: String) -> String {
@@ -71,7 +108,7 @@ fn ensure_valid_var_name(name: String) -> String {
     }
 }
 
-fn quote(value: &str) -> String {
+pub fn quote(value: &str) -> String {
     let mut out = String::with_capacity(value.len() + 2);
     out.push('\'');
     for c in value.chars() {
@@ -118,8 +155,12 @@ pub fn apply_ident_rule(raw: &str, rule: &IdentNamingRule) -> String {
 }
 
 pub fn apply_affix_rule(base: &str, rule: &AffixNamingRule) -> String {
+    apply_affix_rule_with_suffix(base, "", rule)
+}
+
+pub fn apply_affix_rule_with_suffix(base: &str, dedupe: &str, rule: &AffixNamingRule) -> String {
     ensure_valid_var_name(format!(
-        "{}{}{}",
+        "{}{}{dedupe}{}",
         rule.prefix,
         to_case(base, rule.case),
         rule.suffix
@@ -489,7 +530,7 @@ mod tests {
         assert_eq!(apply_ident_rule("class", &camel), "_class");
         assert_eq!(apply_ident_rule("default", &camel), "_default");
         assert_eq!(apply_ident_rule("enum", &camel), "_enum");
-        assert_eq!(apply_ident_rule("string", &camel), "_string");
+        assert_eq!(apply_ident_rule("string", &camel), "string");
         assert_eq!(apply_ident_rule("status", &camel), "status");
         assert_eq!(schema_type_name("Date", CaseStyle::PascalCase), "_Date");
         assert_eq!(schema_type_name("class", CaseStyle::PascalCase), "Class");
@@ -500,8 +541,26 @@ mod tests {
         assert_eq!(schema_type_name("409", CaseStyle::PascalCase), "_409");
         assert_eq!(
             schema_type_name("504AccountCancel", CaseStyle::PascalCase),
-            "_504accountCancel"
+            "_504AccountCancel"
         );
+    }
+
+    #[test]
+    fn lowercase_predefined_names_are_prefixed_only_as_type_names() {
+        for name in PREDEFINED_TYPE_NAMES {
+            assert_eq!(as_type_name(name), format!("_{name}"));
+        }
+        assert_eq!(as_type_name("strings"), "strings");
+        assert_eq!(as_type_name("String"), "String");
+    }
+
+    #[test]
+    fn parse_int_whitespace_is_ecmascripts() {
+        assert!(parses_as_integer(
+            "\u{A0}\u{FEFF}\u{2028}\t\u{B}\u{C}\u{3000}12"
+        ));
+        assert!(!parses_as_integer("\u{85}12"));
+        assert!(!parses_as_integer("\u{180E}12"));
     }
 
     #[test]

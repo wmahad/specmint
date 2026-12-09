@@ -1,5 +1,7 @@
 mod case;
 
+use std::collections::HashMap;
+
 use regex::Regex;
 
 use schemars::JsonSchema;
@@ -13,9 +15,10 @@ use crate::config::{
 use crate::error::{Error, Result};
 
 pub use case::{
-    apply_affix_rule, apply_ident_rule, content_type_name,
-    enum_member_name as enum_member_name_with_rule, enum_members as enum_members_with_rule,
-    is_identifier_name, property_key, schema_type_name, to_case,
+    apply_affix_rule, apply_affix_rule_with_suffix, apply_ident_rule, as_type_name,
+    content_type_name, enum_member_name as enum_member_name_with_rule,
+    enum_members as enum_members_with_rule, is_identifier_name, property_key, quote,
+    schema_type_name, to_case,
 };
 
 pub trait Override {
@@ -125,12 +128,128 @@ impl AffixNames {
 pub struct Naming {
     config: NamingConfig,
     overrides: OverrideSet<NamingOverride>,
+    resolved: HashMap<String, ResolvedSchemaName>,
+    collisions: Vec<NameCollision>,
+}
+
+fn identifier_keys(base: &str) -> [String; 3] {
+    let type_name = as_type_name(base);
+    let camel = to_case(&type_name, CaseStyle::CamelCase);
+    let object = case::enum_object_name(&type_name);
+    [type_name, camel, object]
+}
+
+#[derive(Debug, Clone)]
+struct ResolvedSchemaName {
+    base: String,
+    dedupe: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NameCollision {
+    pub kept: String,
+    pub renamed: String,
+    pub identifier: String,
+    pub assigned: String,
+}
+
+impl NameCollision {
+    pub fn message(&self) -> String {
+        format!(
+            "schemas `{}` and `{}` both name the identifier `{}`; `{}` is emitted as `{}`",
+            self.kept, self.renamed, self.identifier, self.renamed, self.assigned
+        )
+    }
+
+    pub fn location(&self) -> String {
+        format!("components.schemas[{:?}]", self.renamed)
+    }
 }
 
 impl Naming {
     pub fn new(config: NamingConfig) -> Result<Self> {
         let overrides = OverrideSet::new(config.overrides.clone(), "naming.overrides")?;
-        Ok(Self { config, overrides })
+        Ok(Self {
+            config,
+            overrides,
+            resolved: HashMap::new(),
+            collisions: Vec::new(),
+        })
+    }
+
+    pub fn with_schemas<'a>(mut self, names: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut owners: HashMap<String, &str> = HashMap::new();
+        let mut losers = Vec::new();
+        for name in names {
+            let base = self.natural_schema_base(name);
+            let keys = identifier_keys(&base);
+            let clash = keys
+                .iter()
+                .find_map(|key| owners.get(key).map(|owner| (key.clone(), *owner)));
+            match clash {
+                None => {
+                    for key in keys {
+                        owners.insert(key, name);
+                    }
+                    self.resolved.insert(
+                        name.to_string(),
+                        ResolvedSchemaName {
+                            base,
+                            dedupe: String::new(),
+                        },
+                    );
+                }
+                Some((identifier, owner)) => losers.push((name, base, identifier, owner)),
+            }
+        }
+        for (name, base, identifier, owner) in losers {
+            let mut counter = 2;
+            let dedupe = loop {
+                let dedupe = format!("_{counter}");
+                let keys = identifier_keys(&format!("{base}{dedupe}"));
+                if keys.iter().all(|key| !owners.contains_key(key)) {
+                    for key in keys {
+                        owners.insert(key, name);
+                    }
+                    break dedupe;
+                }
+                counter += 1;
+            };
+            self.collisions.push(NameCollision {
+                kept: owner.to_string(),
+                renamed: name.to_string(),
+                identifier,
+                assigned: as_type_name(&format!("{base}{dedupe}")),
+            });
+            self.resolved
+                .insert(name.to_string(), ResolvedSchemaName { base, dedupe });
+        }
+        self
+    }
+
+    pub fn collisions(&self) -> &[NameCollision] {
+        &self.collisions
+    }
+
+    fn natural_schema_base(&self, name: &str) -> String {
+        if let Some(rename) = self
+            .overrides
+            .matching(OverrideKind::SchemaName, name)
+            .find_map(|ovr| ovr.rename.as_ref())
+        {
+            return rename.clone();
+        }
+        apply_ident_rule(name, &self.schema_rule(name))
+    }
+
+    fn resolved_schema(&self, name: &str) -> ResolvedSchemaName {
+        self.resolved
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| ResolvedSchemaName {
+                base: self.natural_schema_base(name),
+                dedupe: String::new(),
+            })
     }
 
     fn schema_rule(&self, schema_name: &str) -> IdentNamingRule {
@@ -173,14 +292,20 @@ impl Naming {
     }
 
     pub fn schema_type_name(&self, name: &str) -> String {
-        if let Some(rename) = self
-            .overrides
-            .matching(OverrideKind::SchemaName, name)
-            .find_map(|ovr| ovr.rename.as_ref())
-        {
-            return rename.clone();
-        }
-        apply_ident_rule(name, &self.schema_rule(name))
+        as_type_name(&self.schema_value_name(name))
+    }
+
+    pub fn schema_value_name(&self, name: &str) -> String {
+        let resolved = self.resolved_schema(name);
+        format!("{}{}", resolved.base, resolved.dedupe)
+    }
+
+    pub fn schema_value_base(&self, name: &str) -> String {
+        self.resolved_schema(name).base
+    }
+
+    pub fn schema_dedupe_suffix(&self, name: &str) -> String {
+        self.resolved_schema(name).dedupe
     }
 
     pub fn enum_members(

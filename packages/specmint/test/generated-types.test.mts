@@ -112,3 +112,91 @@ for (const style of ["asConst", "enum", "literal"]) {
     assert.equal(checked.status, 0);
   });
 }
+
+const collidingSpec = `openapi: 3.0.3
+info: { title: collisions, version: "1" }
+paths:
+  /things:
+    get:
+      operationId: listThings
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Pet-x" }
+components:
+  schemas:
+    Date:
+      type: object
+      properties:
+        day: { type: string }
+    _Date:
+      type: object
+      properties:
+        inner: { $ref: "#/components/schemas/Date" }
+    PetX:
+      type: object
+      properties:
+        when: { $ref: "#/components/schemas/Date" }
+    Pet-x:
+      type: object
+      properties:
+        other: { $ref: "#/components/schemas/PetX" }
+        stamp: { $ref: "#/components/schemas/_Date" }
+    Kind:
+      type: string
+      enum: [a, b]
+    _Kind:
+      type: string
+      enum: [c, d]
+`;
+
+test("schemas that sanitise to one identifier are suffixed, reported, and pass tsc --strict in every plugin", () => {
+  const project = path.join(dir, "collisions");
+  mkdirSync(project);
+  writeFileSync(path.join(project, "spec.yaml"), collidingSpec);
+  writeFileSync(path.join(project, "stubs.d.ts"), [
+      "declare module 'zod';",
+      "declare module 'msw' {",
+      "  export type HttpHandler = object;",
+      "  export type Info = { request: Request; params: Record<string, string> };",
+      "  export const http: { get(path: string, resolver: (info: Info) => Response | Promise<Response>): HttpHandler };",
+      "  export const HttpResponse: { json(body: unknown, init?: { status?: number }): Response };",
+      "  export function delay(ms?: number): Promise<void>;",
+      "}",
+      "",
+    ].join("\n"));
+  writeFileSync(
+    path.join(project, "specmint.config.json"),
+    JSON.stringify({
+      input: "spec.yaml",
+      output: { path: "gen", defaultBanner: false },
+      plugins: { ts: true, zod: true, faker: true, msw: true },
+    }),
+  );
+  const generated = spawnSync(process.execPath, [cli, "--force"], { cwd: project, encoding: "utf8" });
+  assert.equal(generated.status, 0, generated.stderr);
+  assert.match(generated.stderr, /schemas `Date` and `_Date` both name the identifier `_Date`/);
+  assert.match(generated.stderr, /schemas `PetX` and `Pet-x`/);
+  assert.match(generated.stderr, /schemas `Kind` and `_Kind`/);
+
+  const checked = spawnSync(
+    tsc,
+    [
+      "--noEmit",
+      "--strict",
+      "--module", "esnext",
+      "--moduleResolution", "bundler",
+      "--target", "es2023",
+      "--skipLibCheck",
+      "--types", "",
+      "--pretty", "false",
+      path.join(project, "stubs.d.ts"),
+      ...["types", "zod", "factories", "handlers"].map((name) => path.join(project, "gen", `${name}.ts`)),
+    ],
+    { cwd: project, encoding: "utf8" },
+  );
+  assert.equal(checked.stdout + checked.stderr, "");
+  assert.equal(checked.status, 0);
+});

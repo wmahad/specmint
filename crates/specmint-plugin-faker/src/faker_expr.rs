@@ -1,7 +1,7 @@
 use crate::FactoryNames;
 use specmint::adapter::{EnumValue, PrimitiveKind, SchemaMap, SchemaNode};
 use specmint::cycles::{CycleKind, Cycles, resolve_ref_name, schema_is_array};
-use specmint::naming::{Naming, property_key};
+use specmint::naming::{Naming, property_key, quote};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TypePath {
@@ -29,7 +29,7 @@ impl TypePath {
     }
 
     pub fn property(&self, name: &str) -> Self {
-        let key = quoted_key(name);
+        let key = quote(name);
         let text = if self.in_union {
             format!(
                 "(NonNullable<{}> extends infer M ? M extends unknown ? {key} extends keyof M ? M[{key}] : never : never : never)",
@@ -58,29 +58,6 @@ impl TypePath {
             in_union: self.in_union,
         }
     }
-}
-
-fn quoted_key(name: &str) -> String {
-    let mut out = String::with_capacity(name.len() + 2);
-    out.push('\'');
-    for c in name.chars() {
-        match c {
-            '\\' => out.push_str("\\\\"),
-            '\'' => out.push_str("\\'"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if c.is_control() || c == '\u{2028}' || c == '\u{2029}' => {
-                let mut units = [0u16; 2];
-                for unit in c.encode_utf16(&mut units) {
-                    out.push_str(&format!("\\u{unit:04x}"));
-                }
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('\'');
-    out
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -317,9 +294,9 @@ fn faker_union_expr(
                 seen.insert(schema_name.as_str());
                 let call = ref_factory_call(schema_name, naming, schemas, ctx.factory_names);
                 let ty = naming.schema_type_name(schema_name);
-                let lit = value.replace('\\', "\\\\").replace('\'', "\\'");
+                let lit = quote(value);
                 out.push(format!(
-                    "() => ({call} as {ty} & {{ {}: '{lit}' }})",
+                    "() => ({call} as {ty} & {{ {}: {lit} }})",
                     disc.property_name
                 ));
             }
@@ -368,8 +345,7 @@ fn ref_factory_call(
     schemas: &SchemaMap,
     factory_names: &FactoryNames,
 ) -> String {
-    let ty = naming.schema_type_name(schema_name);
-    let factory = factory_names.name(&ty);
+    let factory = factory_names.name(&naming.schema_value_name(schema_name));
     match schemas.get(schema_name) {
         Some(SchemaNode::Enum { .. }) => format!("{factory}()"),
         Some(SchemaNode::Ref { name }) => ref_factory_call(name, naming, schemas, factory_names),
@@ -472,7 +448,7 @@ pub fn enum_literal_list(values: &[EnumValue]) -> String {
     values
         .iter()
         .map(|value| match value {
-            EnumValue::String(text) => format!("'{text}'"),
+            EnumValue::String(text) => quote(text),
             EnumValue::Number(number) => number.to_string(),
             EnumValue::Bool(flag) => flag.to_string(),
             EnumValue::Null => "null".into(),

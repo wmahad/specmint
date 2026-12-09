@@ -627,7 +627,7 @@ fn awkward_names_give_valid_type_names_and_enum_members() {
         "export type _409 = string;",
         "export type _Date = string;",
         "export type Ñandú = string;",
-        "export type _404lookupResponse = _404lookupStatus200;",
+        "export type _404LookupResponse = _404LookupStatus200;",
         "  'x-total'?: number;",
         "  AB = 'a-b',",
         "  AB_2 = 'a_b',",

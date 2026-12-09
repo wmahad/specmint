@@ -181,7 +181,7 @@ fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<Strin
     out.push('\n');
 
     for (schema_name, schema) in schemas {
-        let factory = factory_names.name(&naming.schema_type_name(schema_name));
+        let factory = factory_names.name(&naming.schema_value_name(schema_name));
         let type_name = schema_types.reference_type_name(schema_name);
         write_schema_factory(
             &mut out,
@@ -276,8 +276,7 @@ fn write_schema_factory(
             let _ = writeln!(out, "}}");
         }
         SchemaNode::Ref { name } => {
-            let target_type_name = naming.schema_type_name(name);
-            let target_factory = ctx.factory_names.name(&target_type_name);
+            let target_factory = ctx.factory_names.name(&naming.schema_value_name(name));
             let is_enum = matches!(schemas.get(name), Some(SchemaNode::Enum { .. }));
             if is_enum {
                 let _ = writeln!(
@@ -312,8 +311,7 @@ fn write_schema_factory(
                 .with_type(Some(&item_path));
             let item_expr = match items.as_ref() {
                 SchemaNode::Ref { name } => {
-                    let item_type_name = naming.schema_type_name(name);
-                    let item_factory = ctx.factory_names.name(&item_type_name);
+                    let item_factory = ctx.factory_names.name(&naming.schema_value_name(name));
                     format!("{item_factory}()")
                 }
                 other => faker_expr(other, naming, schemas, faker_ctx),

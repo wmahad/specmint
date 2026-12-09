@@ -199,3 +199,107 @@ fn an_override_with_a_kind_the_plugin_never_matches_is_an_error() {
         "{err}"
     );
 }
+
+const COLLIDING: &str = r##"openapi: 3.0.3
+info: { title: collisions, version: "1" }
+paths:
+  /things:
+    get:
+      operationId: listThings
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Pet-x" }
+components:
+  schemas:
+    Date:
+      type: object
+      properties:
+        day: { type: string }
+    _Date:
+      type: object
+      properties:
+        inner: { $ref: "#/components/schemas/Date" }
+    PetX:
+      type: object
+      properties:
+        when: { $ref: "#/components/schemas/Date" }
+    Pet-x:
+      type: object
+      properties:
+        other: { $ref: "#/components/schemas/PetX" }
+        stamp: { $ref: "#/components/schemas/_Date" }
+"##;
+
+#[test]
+fn colliding_schema_names_are_suffixed_consistently_in_every_plugin() {
+    use specmint::testing::{assert_imports_resolve, files, spec};
+    use specmint_plugins::{FakerPlugin, MswPlugin, TsPlugin, ZodPlugin};
+
+    let spec = spec(COLLIDING);
+    let cfg = specmint::testing::config(serde_json::json!({
+        "plugins": { "ts": true, "faker": true, "msw": { "parser": "faker" }, "zod": true }
+    }));
+    let files = files(
+        &[&TsPlugin, &FakerPlugin, &MswPlugin, &ZodPlugin],
+        &spec,
+        &cfg,
+    );
+
+    let types = &files["types.ts"];
+    assert!(types.contains("export type _Date = {"));
+    assert!(types.contains("export type _Date_2 = {"));
+    assert!(types.contains("export type PetX_2 = {"));
+    assert!(types.contains("export type ListThingsStatus200 = PetX_2;"));
+
+    let zod = &files["zod.ts"];
+    assert!(zod.contains("export const dateSchema ="));
+    assert!(zod.contains("export const date_2Schema ="));
+    assert!(zod.contains("export const petX_2Schema ="));
+    assert!(zod.contains("z.lazy(() => date_2Schema)"));
+
+    let factories = &files["factories.ts"];
+    assert!(factories.contains("export function create_Date_2("));
+    assert!(factories.contains("export function createPetX_2("));
+    assert!(factories.contains("return createPetX_2(overrides);"));
+
+    assert_imports_resolve(&files, &["factories.ts", "handlers.ts"]);
+}
+
+#[test]
+fn a_predefined_type_name_is_prefixed_in_types_but_not_in_value_names() {
+    use specmint::testing::{files, spec};
+    use specmint_plugins::{FakerPlugin, TsPlugin, ZodPlugin};
+
+    let spec = spec(
+        r##"openapi: 3.0.3
+info: { title: predefined, version: "1" }
+paths: {}
+components:
+  schemas:
+    string:
+      type: object
+      properties:
+        id: { type: string }
+    unknown:
+      type: string
+      enum: [a, b]
+"##,
+    );
+    let cfg = specmint::testing::config(serde_json::json!({
+        "naming": { "schema": { "case": "CamelCase" } },
+        "plugins": { "ts": true, "faker": true, "zod": true }
+    }));
+    let files = files(&[&TsPlugin, &FakerPlugin, &ZodPlugin], &spec, &cfg);
+
+    let types = &files["types.ts"];
+    assert!(types.contains("export type _string = {"));
+    assert!(types.contains("export const unknown = {"));
+    assert!(types.contains("export type _unknownKey ="));
+    assert!(files["zod.ts"].contains("export const stringSchema ="));
+    assert!(files["zod.ts"].contains("export const unknownSchema ="));
+    assert!(files["factories.ts"].contains("export function createstring("));
+    assert!(files["factories.ts"].contains("): _string {"));
+}
