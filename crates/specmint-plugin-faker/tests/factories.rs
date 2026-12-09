@@ -366,3 +366,47 @@ components:
         "{factories}"
     );
 }
+
+#[test]
+fn an_inline_enum_casts_its_values_to_the_property_type_under_every_enum_style() {
+    let source = r##"
+openapi: 3.0.3
+info: { title: inline enum, version: "1" }
+paths:
+  /pets:
+    get:
+      operationId: listPets
+      responses:
+        "400":
+          description: bad request
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error_code]
+                properties:
+                  error_code: { type: string, enum: [invalid_input, not_found] }
+                  tags:
+                    type: array
+                    items: { type: string, enum: [small, large] }
+"##;
+    for style in ["asConst", "enum", "literal"] {
+        let factories = one_file(
+            &FakerPlugin,
+            &spec(source),
+            &config(json!({ "plugins": { "ts": { "enum": { "type": style } } } })),
+        );
+        assert!(
+            factories.contains(
+                "error_code: faker.helpers.arrayElement(['invalid_input', 'not_found'] as Array<NonNullable<ListPetsStatus400>['error_code']>)"
+            ),
+            "{style}:\n{factories}"
+        );
+        assert!(
+            factories.contains(
+                "arrayOf(() => (faker.helpers.arrayElement(['small', 'large'] as Array<NonNullable<NonNullable<ListPetsStatus400>['tags']>[number]>)))"
+            ),
+            "{style}:\n{factories}"
+        );
+    }
+}

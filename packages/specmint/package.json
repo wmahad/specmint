@@ -42,10 +42,11 @@
     "clean": "rm -rf *.node index.js index.d.ts dist node_modules .turbo",
     "postinstall": "node -e \"if (require('node:fs').existsSync('dist/postinstall.mjs')) import('./dist/postinstall.mjs')\"",
     "typecheck": "tsc -p .",
-    "test:cli": "node --test test/cli.test.mts test/plugin-dependencies.test.mts test/platform.test.mts",
+    "test:cli": "node --test test/cli.test.mts test/plugin-dependencies.test.mts test/platform.test.mts test/generated-types.test.mts",
     "generate:types": "node scripts/generate-config-types.mts"
   },
   "devDependencies": {
+    "@faker-js/faker": "^10.6.0",
     "@napi-rs/cli": "^3.11.1",
     "@types/node": "26.6.11",
     "crate-specmint-napi": "workspace:*",

@@ -3,11 +3,92 @@ use specmint::adapter::{EnumValue, PrimitiveKind, SchemaMap, SchemaNode};
 use specmint::cycles::{CycleKind, Cycles, resolve_ref_name, schema_is_array};
 use specmint::naming::Naming;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypePath {
+    text: String,
+    in_union: bool,
+}
+
+impl TypePath {
+    pub fn new(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            in_union: false,
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.text
+    }
+
+    pub fn in_union(&self) -> Self {
+        Self {
+            text: self.text.clone(),
+            in_union: true,
+        }
+    }
+
+    pub fn property(&self, name: &str) -> Self {
+        let key = quoted_key(name);
+        let text = if self.in_union {
+            format!(
+                "(NonNullable<{}> extends infer M ? M extends unknown ? {key} extends keyof M ? M[{key}] : never : never : never)",
+                self.text
+            )
+        } else {
+            format!("NonNullable<{}>[{key}]", self.text)
+        };
+        Self {
+            text,
+            in_union: self.in_union,
+        }
+    }
+
+    pub fn item(&self) -> Self {
+        let text = if self.in_union {
+            format!(
+                "Extract<NonNullable<{}>, ReadonlyArray<unknown>>[number]",
+                self.text
+            )
+        } else {
+            format!("NonNullable<{}>[number]", self.text)
+        };
+        Self {
+            text,
+            in_union: self.in_union,
+        }
+    }
+}
+
+fn quoted_key(name: &str) -> String {
+    let mut out = String::with_capacity(name.len() + 2);
+    out.push('\'');
+    for c in name.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\'' => out.push_str("\\'"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() || c == '\u{2028}' || c == '\u{2029}' => {
+                let mut units = [0u16; 2];
+                for unit in c.encode_utf16(&mut units) {
+                    out.push_str(&format!("\\u{unit:04x}"));
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('\'');
+    out
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct FakerCtx<'a> {
     pub root_schema: Option<&'a str>,
     pub cycles: &'a Cycles<'a>,
     pub factory_names: &'a FactoryNames,
+    pub type_path: Option<&'a TypePath>,
 }
 
 impl<'a> FakerCtx<'a> {
@@ -20,7 +101,12 @@ impl<'a> FakerCtx<'a> {
             root_schema,
             cycles,
             factory_names,
+            type_path: None,
         }
+    }
+
+    pub fn with_type(self, type_path: Option<&'a TypePath>) -> Self {
+        Self { type_path, ..self }
     }
 }
 
@@ -51,13 +137,18 @@ pub fn faker_expr(
         ),
         SchemaNode::Enum { values, .. } => {
             let literals = enum_literal_list(values);
-            if literals.is_empty() {
-                "undefined as never".into()
-            } else {
-                format!("faker.helpers.arrayElement([{literals}])")
+            match ctx.type_path {
+                _ if literals.is_empty() => "undefined as never".into(),
+                Some(path) => {
+                    let type_name = path.as_str();
+                    format!("faker.helpers.arrayElement([{literals}] as Array<{type_name}>)")
+                }
+                None => format!("faker.helpers.arrayElement([{literals}])"),
             }
         }
         SchemaNode::Array { items, .. } => {
+            let item_path = ctx.type_path.map(TypePath::item);
+            let ctx = ctx.with_type(item_path.as_ref());
             let inner = match items.as_ref() {
                 SchemaNode::Ref { name } => {
                     let resolved = resolve_ref_name(name, schemas);
@@ -125,6 +216,8 @@ fn object_property_entry(
     ctx: FakerCtx<'_>,
 ) -> String {
     let key = faker_property_key(prop);
+    let prop_path = ctx.type_path.map(|p| p.property(prop));
+    let ctx = ctx.with_type(prop_path.as_ref());
     let kind = match ctx.root_schema {
         Some(root) => ctx.cycles.property_kind(root, prop_schema),
         None => CycleKind::None,
@@ -275,6 +368,8 @@ fn faker_union_expr(
         }
         return format!("faker.helpers.arrayElement([{}])()", factories.join(", "));
     }
+    let union_path = ctx.type_path.map(TypePath::in_union);
+    let ctx = ctx.with_type(union_path.as_ref());
     let branches: Vec<String> = items
         .iter()
         .map(|i| format!("() => ({})", faker_expr(i, naming, schemas, ctx)))
