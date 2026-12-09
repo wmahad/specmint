@@ -1290,9 +1290,8 @@ fn schema_to_ts(
         SchemaNode::Array {
             items, nullable, ..
         } => {
-            let item = items_without_root_nullable(items);
-            let inner = schema_to_ts(&item, schema_types, strip_readonly)?;
-            let shape = array_item_shape(&item, strip_readonly, schemas);
+            let inner = schema_to_ts(items, schema_types, strip_readonly)?;
+            let shape = array_item_shape(items, strip_readonly, schemas);
             let array_ty = match shape {
                 ArrayItemShape::UnionOrIntersection => format!("({inner})[]"),
                 ArrayItemShape::Plain => format!("{inner}[]"),
@@ -1502,6 +1501,10 @@ fn array_item_shape(
         SchemaNode::OneOf { .. } | SchemaNode::AnyOf { .. } | SchemaNode::AllOf { .. } => {
             ArrayItemShape::UnionOrIntersection
         }
+        SchemaNode::Object { nullable: true, .. }
+        | SchemaNode::Array { nullable: true, .. }
+        | SchemaNode::Enum { nullable: true, .. }
+        | SchemaNode::Primitive { nullable: true, .. } => ArrayItemShape::UnionOrIntersection,
         SchemaNode::Enum { values, .. } if values.len() > 1 => ArrayItemShape::UnionOrIntersection,
         SchemaNode::Enum { values, .. } if values.iter().any(|v| matches!(v, EnumValue::Null)) => {
             ArrayItemShape::UnionOrIntersection
@@ -1634,21 +1637,6 @@ fn nullable_type(base: &str, nullable: bool) -> String {
     } else {
         format!("{base} | null")
     }
-}
-
-fn items_without_root_nullable(items: &SchemaNode) -> SchemaNode {
-    let mut item = items.clone();
-    match &mut item {
-        SchemaNode::Ref { .. } | SchemaNode::Unknown { .. } => {}
-        SchemaNode::Object { nullable, .. }
-        | SchemaNode::Array { nullable, .. }
-        | SchemaNode::Enum { nullable, .. }
-        | SchemaNode::Primitive { nullable, .. }
-        | SchemaNode::AllOf { nullable, .. }
-        | SchemaNode::OneOf { nullable, .. }
-        | SchemaNode::AnyOf { nullable, .. } => *nullable = false,
-    }
-    item
 }
 
 fn compact_blank_lines(input: &str) -> String {

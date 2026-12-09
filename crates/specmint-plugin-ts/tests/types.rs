@@ -91,12 +91,8 @@ fn parity_fixture_covers_kubb_critical_behaviors() {
     );
 
     assert!(
-        types.contains("type_ids?: string[]"),
-        "array item nullable should not become (string | null)[]:\n{types}"
-    );
-    assert!(
-        !types.contains("(string | null)[]"),
-        "must not emit array-of-nullables:\n{types}"
+        types.contains("type_ids?: (string | null)[]"),
+        "nullable array items keep their null:\n{types}"
     );
 
     assert!(
@@ -445,4 +441,99 @@ components:
             && types.contains("  status?: FindPetsQueryStatus2Key;"),
         "{types}"
     );
+}
+
+const NULLABLE_ITEMS_30: &str = r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:
+    Tag:
+      type: object
+      properties:
+        name: { type: string }
+    Names:
+      type: array
+      items: { type: integer, nullable: true }
+    Pet:
+      type: object
+      properties:
+        names:
+          type: array
+          items: { type: string, nullable: true }
+        maybeNames:
+          type: array
+          nullable: true
+          items: { type: string, nullable: true }
+        tags:
+          type: array
+          items:
+            allOf: [{ $ref: "#/components/schemas/Tag" }]
+            nullable: true
+        inlineObjs:
+          type: array
+          items: { type: object, nullable: true, properties: { a: { type: integer } } }
+        grid:
+          type: array
+          items: { type: array, nullable: true, items: { type: number } }
+        anys:
+          type: array
+          items: { oneOf: [{ type: string }, { type: integer }], nullable: true }
+"##;
+
+const NULLABLE_ITEMS_31: &str = r##"
+openapi: 3.1.0
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:
+    Tag:
+      type: object
+      properties:
+        name: { type: string }
+    Names:
+      type: array
+      items: { type: [integer, "null"] }
+    Pet:
+      type: object
+      properties:
+        names:
+          type: array
+          items: { type: [string, "null"] }
+        maybeNames:
+          type: [array, "null"]
+          items: { type: [string, "null"] }
+        tags:
+          type: array
+          items:
+            anyOf: [{ $ref: "#/components/schemas/Tag" }, { type: "null" }]
+        inlineObjs:
+          type: array
+          items: { type: [object, "null"], properties: { a: { type: integer } } }
+        grid:
+          type: array
+          items: { type: [array, "null"], items: { type: number } }
+        anys:
+          type: array
+          items: { oneOf: [{ type: string }, { type: integer }, { type: "null" }] }
+"##;
+
+#[test]
+fn nullable_array_items_keep_their_null_as_kubb_v5_writes_them() {
+    for yaml in [NULLABLE_ITEMS_30, NULLABLE_ITEMS_31] {
+        let types = one_file(&TsPlugin, &spec(yaml), &config(json!({})));
+
+        for expected in [
+            "export type Names = (number | null)[];",
+            "  names?: (string | null)[];",
+            "  maybeNames?: (string | null)[] | null;",
+            "  tags?: (Tag | null)[];",
+            "  inlineObjs?: ({\n  a?: number;\n} | null)[];",
+            "  grid?: (number[] | null)[];",
+            "  anys?: (string | number | null)[];",
+        ] {
+            assert!(types.contains(expected), "missing {expected:?}:\n{types}");
+        }
+    }
 }
