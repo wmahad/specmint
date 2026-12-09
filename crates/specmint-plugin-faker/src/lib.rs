@@ -8,7 +8,7 @@ use indexmap::IndexSet;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use crate::faker_expr::{FakerCtx, enum_literal_list, faker_expr};
+use crate::faker_expr::{FakerCtx, enum_literal_list, faker_expr, item_type_name};
 pub use crate::locale::FakerLocale;
 use specmint::adapter::{SchemaMap, SchemaNode};
 use specmint::config::{
@@ -307,7 +307,9 @@ fn write_schema_factory(
                 out,
                 "export function {factory}(\n  overrides?: DeepPartial<{type_name}>,\n): {type_name} {{"
             );
-            let faker_ctx = FakerCtx::for_schema(root_schema_name, ctx.cycles, ctx.factory_names);
+            let item_type = item_type_name(type_name, false);
+            let faker_ctx = FakerCtx::for_schema(root_schema_name, ctx.cycles, ctx.factory_names)
+                .typed(&item_type);
             let item_expr = match items.as_ref() {
                 SchemaNode::Ref { name } => {
                     let item_type_name = naming.schema_type_name(name);
@@ -327,7 +329,8 @@ fn write_schema_factory(
             let _ = writeln!(out, "}}");
         }
         _ => {
-            let faker_ctx = FakerCtx::for_schema(root_schema_name, ctx.cycles, ctx.factory_names);
+            let faker_ctx = FakerCtx::for_schema(root_schema_name, ctx.cycles, ctx.factory_names)
+                .typed(type_name);
             let defaults = faker_expr(schema, naming, schemas, faker_ctx);
             let paginated = is_paginated_list_schema(schema);
             let _ = writeln!(

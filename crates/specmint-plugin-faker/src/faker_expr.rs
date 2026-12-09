@@ -8,6 +8,8 @@ pub struct FakerCtx<'a> {
     pub root_schema: Option<&'a str>,
     pub cycles: &'a Cycles<'a>,
     pub factory_names: &'a FactoryNames,
+    pub type_name: Option<&'a str>,
+    pub in_union: bool,
 }
 
 impl<'a> FakerCtx<'a> {
@@ -20,7 +22,33 @@ impl<'a> FakerCtx<'a> {
             root_schema,
             cycles,
             factory_names,
+            type_name: None,
+            in_union: false,
         }
+    }
+
+    pub fn typed(self, type_name: &'a str) -> Self {
+        Self {
+            type_name: Some(type_name),
+            ..self
+        }
+    }
+}
+
+fn property_type_name(type_name: &str, prop: &str, in_union: bool) -> String {
+    let key = format!("'{}'", prop.replace('\\', "\\\\").replace('\'', "\\'"));
+    if in_union {
+        format!("(NonNullable<{type_name}> & Record<{key}, unknown>)[{key}]")
+    } else {
+        format!("NonNullable<{type_name}>[{key}]")
+    }
+}
+
+pub fn item_type_name(type_name: &str, in_union: bool) -> String {
+    if in_union {
+        format!("Extract<NonNullable<{type_name}>, ReadonlyArray<unknown>>[number]")
+    } else {
+        format!("NonNullable<{type_name}>[number]")
     }
 }
 
@@ -51,13 +79,20 @@ pub fn faker_expr(
         ),
         SchemaNode::Enum { values, .. } => {
             let literals = enum_literal_list(values);
-            if literals.is_empty() {
-                "undefined as never".into()
-            } else {
-                format!("faker.helpers.arrayElement([{literals}])")
+            match ctx.type_name {
+                _ if literals.is_empty() => "undefined as never".into(),
+                Some(type_name) => {
+                    format!("faker.helpers.arrayElement([{literals}] as Array<{type_name}>)")
+                }
+                None => format!("faker.helpers.arrayElement([{literals}])"),
             }
         }
         SchemaNode::Array { items, .. } => {
+            let item_type = ctx.type_name.map(|t| item_type_name(t, ctx.in_union));
+            let ctx = FakerCtx {
+                type_name: item_type.as_deref(),
+                ..ctx
+            };
             let inner = match items.as_ref() {
                 SchemaNode::Ref { name } => {
                     let resolved = resolve_ref_name(name, schemas);
@@ -125,6 +160,13 @@ fn object_property_entry(
     ctx: FakerCtx<'_>,
 ) -> String {
     let key = faker_property_key(prop);
+    let prop_type = ctx
+        .type_name
+        .map(|t| property_type_name(t, prop, ctx.in_union));
+    let ctx = FakerCtx {
+        type_name: prop_type.as_deref(),
+        ..ctx
+    };
     let kind = match ctx.root_schema {
         Some(root) => ctx.cycles.property_kind(root, prop_schema),
         None => CycleKind::None,
@@ -275,6 +317,10 @@ fn faker_union_expr(
         }
         return format!("faker.helpers.arrayElement([{}])()", factories.join(", "));
     }
+    let ctx = FakerCtx {
+        in_union: true,
+        ..ctx
+    };
     let branches: Vec<String> = items
         .iter()
         .map(|i| format!("() => ({})", faker_expr(i, naming, schemas, ctx)))
