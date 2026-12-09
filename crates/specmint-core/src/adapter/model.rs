@@ -230,9 +230,18 @@ pub struct NumberBounds {
     pub maximum: Option<f64>,
     pub exclusive_minimum: Option<f64>,
     pub exclusive_maximum: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub multiple_of: Option<f64>,
 }
 
 impl NumberBounds {
+    pub fn with_multiple_of(self, multiple_of: Option<f64>) -> Self {
+        Self {
+            multiple_of: multiple_of.filter(|step| step.is_finite() && *step > 0.0),
+            ..self
+        }
+    }
+
     pub fn from_flags(
         minimum: Option<f64>,
         maximum: Option<f64>,
@@ -253,6 +262,7 @@ impl NumberBounds {
             maximum,
             exclusive_minimum,
             exclusive_maximum,
+            multiple_of: None,
         }
     }
 }
