@@ -108,6 +108,12 @@ impl<'a> ComponentLookup<'a> {
         resolve_ref_or(entry, |r| self.request_body(r))
     }
 
+    fn header(&self, reference: &str) -> Option<&openapiv3::Header> {
+        let name = component_ref_name(reference, "headers")?;
+        let entry = self.components?.headers.get(name)?;
+        resolve_ref_or(entry, |r| self.header(r))
+    }
+
     fn response(&self, reference: &str) -> Option<&openapiv3::Response> {
         let name = component_ref_name(reference, "responses")?;
         let entry = self.components?.responses.get(name)?;
@@ -273,19 +279,47 @@ fn convert_operation(
         .and_then(|body| first_media_schema(&body.content))
         .map(|schema| convert_ref_or_schema(schema, &format!("{operation_id}Request")))
         .transpose()?;
-    let request_content_types = body
-        .map(|body| body.content.keys().cloned().collect())
-        .unwrap_or_default();
+    let request_body_required = body.is_some_and(|body| body.required);
+    let request_content = match body {
+        Some(body) => media_contents(&body.content, &format!("{operation_id}Request"))?,
+        None => Vec::new(),
+    };
 
     let mut responses = IndexMap::new();
-    for (code, response) in &op.responses.responses {
-        let code_key = status_code_key(code);
-        let schema = response_schema(response, components, &format!("{operation_id}{code_key}"))?;
-        responses.insert(code_key, schema);
-    }
-    if let Some(default) = &op.responses.default {
-        let schema = response_schema(default, components, &format!("{operation_id}Default"))?;
-        responses.insert("default".into(), schema);
+    let mut response_content = IndexMap::new();
+    let mut response_headers = IndexMap::new();
+    let statuses = op
+        .responses
+        .responses
+        .iter()
+        .map(|(code, response)| (status_code_key(code), response))
+        .chain(
+            op.responses
+                .default
+                .iter()
+                .map(|response| ("default".to_string(), response)),
+        );
+    for (code_key, response) in statuses {
+        let hint_name = if code_key == "default" {
+            format!("{operation_id}Default")
+        } else {
+            format!("{operation_id}{code_key}")
+        };
+        let resolved = match response {
+            ReferenceOr::Item(resp) => Some(resp),
+            ReferenceOr::Reference { reference } => components.response(reference),
+        };
+        responses.insert(code_key.clone(), response_schema(resolved, &hint_name)?);
+        if let Some(resp) = resolved {
+            let content = media_contents(&resp.content, &hint_name)?;
+            if !content.is_empty() {
+                response_content.insert(code_key.clone(), content);
+            }
+            let headers = convert_response_headers(&resp.headers, components)?;
+            if !headers.is_empty() {
+                response_headers.insert(code_key, headers);
+            }
+        }
     }
 
     Ok(OperationNode {
@@ -295,20 +329,15 @@ fn convert_operation(
         tags: op.tags.clone(),
         parameters,
         request_body,
-        request_content_types,
+        request_body_required,
+        request_content,
         responses,
+        response_content,
+        response_headers,
     })
 }
 
-fn response_schema(
-    response: &ReferenceOr<openapiv3::Response>,
-    components: &ComponentLookup<'_>,
-    hint_name: &str,
-) -> Result<SchemaNode> {
-    let resolved = match response {
-        ReferenceOr::Item(resp) => Some(resp),
-        ReferenceOr::Reference { reference } => components.response(reference),
-    };
+fn response_schema(resolved: Option<&openapiv3::Response>, hint_name: &str) -> Result<SchemaNode> {
     match resolved {
         Some(resp) => {
             if let Some(schema) = first_media_schema(&resp.content) {
@@ -321,6 +350,58 @@ fn response_schema(
         }
         None => Ok(SchemaNode::Unknown { description: None }),
     }
+}
+
+fn media_contents(
+    content: &IndexMap<String, openapiv3::MediaType>,
+    hint_name: &str,
+) -> Result<Vec<MediaContent>> {
+    content
+        .iter()
+        .map(|(content_type, media)| {
+            Ok(MediaContent {
+                content_type: content_type.clone(),
+                schema: media
+                    .schema
+                    .as_ref()
+                    .map(|schema| convert_ref_or_schema(schema, hint_name))
+                    .transpose()?,
+            })
+        })
+        .collect()
+}
+
+fn convert_response_headers(
+    headers: &IndexMap<String, ReferenceOr<openapiv3::Header>>,
+    components: &ComponentLookup<'_>,
+) -> Result<Vec<ParameterNode>> {
+    let mut out = Vec::new();
+    for (name, header) in headers {
+        if name.eq_ignore_ascii_case("content-type") {
+            continue;
+        }
+        let resolved = match header {
+            ReferenceOr::Item(header) => Some(header),
+            ReferenceOr::Reference { reference } => components.header(reference),
+        };
+        let Some(header) = resolved else {
+            continue;
+        };
+        let schema = match &header.format {
+            ParameterSchemaOrContent::Schema(schema) => convert_ref_or_schema(schema, name)?,
+            ParameterSchemaOrContent::Content(content) => first_media_schema(content)
+                .map(|s| convert_ref_or_schema(s, name))
+                .transpose()?
+                .unwrap_or_else(default_string_primitive),
+        };
+        out.push(ParameterNode {
+            name: name.clone(),
+            location: ParameterLocation::Header,
+            required: header.required,
+            schema,
+        });
+    }
+    Ok(out)
 }
 
 fn status_code_key(code: &StatusCode) -> String {

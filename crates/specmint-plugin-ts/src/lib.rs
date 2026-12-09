@@ -6,8 +6,8 @@ use indexmap::IndexMap;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use specmint::adapter::{
-    Discriminator, EnumValue, OperationNode, ParameterLocation, ParameterNode, ParsedSpec,
-    PrimitiveKind, SchemaNode,
+    Discriminator, EnumValue, MediaContent, OperationNode, ParameterLocation, ParameterNode,
+    ParsedSpec, PrimitiveKind, SchemaNode,
 };
 
 use specmint::config::{
@@ -296,18 +296,28 @@ impl TakenNames {
     }
 }
 
-const PARAM_GROUPS: [ParameterLocation; 3] = [
+const PARAM_GROUPS: [ParameterLocation; 4] = [
     ParameterLocation::Path,
     ParameterLocation::Query,
     ParameterLocation::Header,
+    ParameterLocation::Cookie,
 ];
 
-fn param_group_suffix(location: ParameterLocation) -> Option<&'static str> {
+fn param_group_suffix(location: ParameterLocation) -> &'static str {
     match location {
-        ParameterLocation::Path => Some("Path"),
-        ParameterLocation::Query => Some("Query"),
-        ParameterLocation::Header => Some("Headers"),
-        ParameterLocation::Cookie => None,
+        ParameterLocation::Path => "Path",
+        ParameterLocation::Query => "Query",
+        ParameterLocation::Header => "Headers",
+        ParameterLocation::Cookie => "Cookies",
+    }
+}
+
+fn options_key(location: ParameterLocation) -> &'static str {
+    match location {
+        ParameterLocation::Path => "path",
+        ParameterLocation::Query => "query",
+        ParameterLocation::Header => "headers",
+        ParameterLocation::Cookie => "cookies",
     }
 }
 
@@ -322,6 +332,27 @@ struct StatusType<'a> {
     name: String,
     error_code: Option<String>,
     schema: &'a SchemaNode,
+    variants: Vec<ContentVariant<'a>>,
+    headers: Option<ResponseHeaders<'a>>,
+}
+
+enum BodyShape<'a> {
+    Schema(&'a SchemaNode),
+    Unknown,
+    Text,
+    Blob,
+}
+
+struct ContentVariant<'a> {
+    content_type: &'a str,
+    name: String,
+    shape: BodyShape<'a>,
+}
+
+struct ResponseHeaders<'a> {
+    headers: &'a [ParameterNode],
+    group: ParamGroup,
+    alias_of: Option<String>,
 }
 
 pub struct OperationTypeNames<'a> {
@@ -329,7 +360,10 @@ pub struct OperationTypeNames<'a> {
     param_groups: Vec<ParamGroup>,
     statuses: Vec<StatusType<'a>>,
     body: Option<String>,
+    body_variants: Vec<ContentVariant<'a>>,
     success_alias: Option<String>,
+    options: String,
+    responses: String,
 }
 
 impl<'a> OperationTypeNames<'a> {
@@ -342,18 +376,11 @@ impl<'a> OperationTypeNames<'a> {
                 .iter()
                 .filter(|p| p.location == location)
                 .collect();
-            let Some(suffix) = param_group_suffix(location).filter(|_| !params.is_empty()) else {
+            if params.is_empty() {
                 continue;
-            };
-            let name = taken.assign(format!("{base}{suffix}"));
-            let enums = params
-                .iter()
-                .filter(|p| enum_values_of(&p.schema).is_some())
-                .map(|p| {
-                    let enum_name = format!("{name}{}", to_case(&p.name, CaseStyle::PascalCase));
-                    (p.name.clone(), taken.assign_enum(enum_name))
-                })
-                .collect();
+            }
+            let name = taken.assign(format!("{base}{}", param_group_suffix(location)));
+            let enums = param_enum_names(&name, params.iter().copied(), taken);
             param_groups.push(ParamGroup {
                 location,
                 name,
@@ -372,9 +399,11 @@ impl<'a> OperationTypeNames<'a> {
                     name,
                     error_code,
                     schema,
+                    variants: Vec::new(),
+                    headers: None,
                 }
             })
-            .collect();
+            .collect::<Vec<_>>();
         let body = operation
             .request_body
             .as_ref()
@@ -388,12 +417,80 @@ impl<'a> OperationTypeNames<'a> {
         } else {
             Some(taken.assign(alias))
         };
+        let mut statuses = statuses;
+        for status in &mut statuses {
+            let content = operation
+                .response_content
+                .get(status.code)
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            if content.len() > 1 {
+                status.variants =
+                    content_variants(content.iter(), &status.name, taken, |content| {
+                        response_body_shape(&content.content_type, content.schema.as_ref())
+                    });
+            }
+        }
+        let mut header_sets: Vec<(&'a [ParameterNode], String)> = Vec::new();
+        for status in &mut statuses {
+            let Some(headers) = operation
+                .response_headers
+                .get(status.code)
+                .filter(|headers| !headers.is_empty())
+            else {
+                continue;
+            };
+            let name = taken.assign(format!(
+                "{base}Status{}Headers",
+                naming.status_code_name(status.code)
+            ));
+            let alias_of = header_sets
+                .iter()
+                .find(|(seen, _)| same_headers(seen, headers))
+                .map(|(_, first)| first.clone());
+            let enums = if alias_of.is_some() {
+                IndexMap::new()
+            } else {
+                header_sets.push((headers, name.clone()));
+                param_enum_names(&name, headers.iter(), taken)
+            };
+            status.headers = Some(ResponseHeaders {
+                headers,
+                group: ParamGroup {
+                    location: ParameterLocation::Header,
+                    name,
+                    enums,
+                },
+                alias_of,
+            });
+        }
+        let body_content: Vec<&'a MediaContent> = operation
+            .request_content
+            .iter()
+            .filter(|content| content.schema.is_some())
+            .collect();
+        let body_variants = match &body {
+            Some(body_name) if body_content.len() > 1 => {
+                content_variants(body_content, body_name, taken, |content| {
+                    content
+                        .schema
+                        .as_ref()
+                        .map_or(BodyShape::Unknown, BodyShape::Schema)
+                })
+            }
+            _ => Vec::new(),
+        };
+        let options = taken.assign(format!("{base}Options"));
+        let responses = taken.assign(format!("{base}Responses"));
         Self {
             operation,
             param_groups,
             statuses,
             body,
+            body_variants,
             success_alias,
+            options,
+            responses,
         }
     }
 
@@ -440,6 +537,143 @@ impl<'a> OperationTypeNames<'a> {
             .iter()
             .find(|group| group.location == location)
             .map(|group| group.name.as_str())
+    }
+
+    pub fn options(&self) -> &str {
+        &self.options
+    }
+
+    pub fn responses(&self) -> &str {
+        &self.responses
+    }
+
+    pub fn response_headers(&self, code: &str) -> Option<&str> {
+        self.statuses
+            .iter()
+            .find(|status| status.code == code)
+            .and_then(|status| status.headers.as_ref())
+            .map(|headers| headers.group.name.as_str())
+    }
+}
+
+fn param_enum_names<'p>(
+    group_name: &str,
+    params: impl Iterator<Item = &'p ParameterNode>,
+    taken: &mut TakenNames,
+) -> IndexMap<String, String> {
+    params
+        .filter(|p| enum_values_of(&p.schema).is_some())
+        .map(|p| {
+            let enum_name = format!("{group_name}{}", to_case(&p.name, CaseStyle::PascalCase));
+            (p.name.clone(), taken.assign_enum(enum_name))
+        })
+        .collect()
+}
+
+fn same_headers(left: &[ParameterNode], right: &[ParameterNode]) -> bool {
+    format!("{left:?}") == format!("{right:?}")
+}
+
+fn content_variants<'a>(
+    content: impl IntoIterator<Item = &'a MediaContent>,
+    base_name: &str,
+    taken: &mut TakenNames,
+    shape: impl Fn(&'a MediaContent) -> BodyShape<'a>,
+) -> Vec<ContentVariant<'a>> {
+    let mut used: Vec<String> = Vec::new();
+    content
+        .into_iter()
+        .map(|content| {
+            let suffix = content_type_suffix(&content.content_type);
+            let mut candidate = format!("{base_name}{suffix}");
+            let mut counter = 2;
+            while used.contains(&candidate) {
+                candidate = format!("{base_name}{suffix}{counter}");
+                counter += 1;
+            }
+            used.push(candidate.clone());
+            ContentVariant {
+                content_type: &content.content_type,
+                name: taken.assign(candidate),
+                shape: shape(content),
+            }
+        })
+        .collect()
+}
+
+fn media_base(content_type: &str) -> &str {
+    content_type.split(';').next().unwrap_or_default().trim()
+}
+
+fn content_type_suffix(content_type: &str) -> String {
+    let base = media_base(content_type);
+    match base {
+        "application/json" => return "Json".into(),
+        "multipart/form-data" => return "FormData".into(),
+        "application/x-www-form-urlencoded" => return "FormUrlEncoded".into(),
+        _ => {}
+    }
+    let subtype = base.rsplit('/').next().unwrap_or(base);
+    let parts: String = subtype
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let mut chars = part.chars();
+            chars
+                .next()
+                .map(|first| first.to_ascii_uppercase().to_string() + chars.as_str())
+                .unwrap_or_default()
+        })
+        .collect();
+    if parts.is_empty() {
+        "Unknown".into()
+    } else {
+        parts
+    }
+}
+
+fn response_body_shape<'a>(content_type: &str, schema: Option<&'a SchemaNode>) -> BodyShape<'a> {
+    let base = media_base(content_type).to_ascii_lowercase();
+    let is_json = base.ends_with("/json") || base.ends_with("+json");
+    let is_binary = base == "application/octet-stream"
+        || base == "application/pdf"
+        || ["image/", "audio/", "video/"]
+            .iter()
+            .any(|prefix| base.starts_with(prefix));
+    if !is_json && is_binary {
+        return BodyShape::Blob;
+    }
+    let schema = match schema {
+        Some(SchemaNode::Unknown { .. }) | None => {
+            return if base.starts_with("text/") {
+                BodyShape::Text
+            } else {
+                BodyShape::Unknown
+            };
+        }
+        Some(schema) => schema,
+    };
+    if matches!(
+        schema,
+        SchemaNode::Primitive {
+            primitive: PrimitiveKind::String,
+            ..
+        }
+    ) {
+        return BodyShape::Schema(schema);
+    }
+    let is_vendor_json = base
+        .split_once('/')
+        .is_some_and(|(_, subtype)| subtype.starts_with("vnd."))
+        && !["xml", "yaml", "yml", "csv"]
+            .iter()
+            .any(|suffix| base.ends_with(suffix));
+    let reads_as_text = base.starts_with("text/")
+        || (!base.is_empty() && !is_json && !base.contains('*') && !is_vendor_json);
+    if reads_as_text {
+        BodyShape::Text
+    } else {
+        BodyShape::Schema(schema)
     }
 }
 
@@ -510,6 +744,17 @@ fn render_types(
 
         for status in &op_names.statuses {
             write_response_type(&mut out, status, schema_types)?;
+            write_content_variants(&mut out, &status.variants, schema_types, false)?;
+        }
+
+        for headers in op_names.statuses.iter().filter_map(|s| s.headers.as_ref()) {
+            match &headers.alias_of {
+                Some(first) => {
+                    let _ = writeln!(out, "export type {} = {first};", headers.group.name);
+                    out.push('\n');
+                }
+                None => write_param_group(&mut out, &headers.group, headers.headers, schema_types)?,
+            }
         }
 
         if let (Some(alias), Some(target)) = (
@@ -527,9 +772,121 @@ fn render_types(
             let _ = writeln!(out, "export type {body_name} = {ts};");
             out.push('\n');
         }
+        write_content_variants(
+            &mut out,
+            &op_names.body_variants,
+            schema_types,
+            types_cfg.strip_readonly,
+        )?;
+
+        write_options_type(&mut out, op_names);
+        write_responses_type(&mut out, op_names);
     }
 
     Ok(out)
+}
+
+fn write_content_variants(
+    out: &mut String,
+    variants: &[ContentVariant<'_>],
+    schema_types: &SchemaTypeNames<'_>,
+    strip_readonly: bool,
+) -> Result<()> {
+    for variant in variants {
+        let ts = match variant.shape {
+            BodyShape::Schema(schema) if strip_readonly => slot_type(schema, schema_types, true)?,
+            BodyShape::Schema(schema) => {
+                slot_type(&schema.without_write_only(), schema_types, false)?
+            }
+            BodyShape::Unknown => "any".to_string(),
+            BodyShape::Text => "string".to_string(),
+            BodyShape::Blob => "Blob".to_string(),
+        };
+        let _ = writeln!(out, "export type {} = {ts};", variant.name);
+        out.push('\n');
+    }
+    Ok(())
+}
+
+fn write_options_type(out: &mut String, op_names: &OperationTypeNames<'_>) {
+    let op = op_names.operation();
+    let mut groups = Vec::new();
+    for location in PARAM_GROUPS {
+        let key = options_key(location);
+        match op_names.params(location) {
+            Some(name) => {
+                let required = location != ParameterLocation::Cookie
+                    && op
+                        .parameters
+                        .iter()
+                        .any(|p| p.location == location && p.required);
+                groups.push(format!("{key}{}: {name};", if required { "" } else { "?" }));
+            }
+            None if location == ParameterLocation::Cookie => {}
+            None => groups.push(format!("{key}?: never;")),
+        }
+    }
+    let body_field = |body: &str| {
+        if op.request_body_required {
+            format!("body: {body};")
+        } else {
+            format!("body?: {body};")
+        }
+    };
+    let name = op_names.options();
+    if op_names.body_variants.is_empty() {
+        let body = op_names
+            .body()
+            .map_or("body?: never;".to_string(), body_field);
+        let _ = writeln!(out, "export type {name} = {{");
+        for field in std::iter::once(&body).chain(&groups) {
+            let _ = writeln!(out, "  {field}");
+        }
+        let _ = writeln!(out, "}};");
+    } else {
+        let _ = writeln!(out, "export type {name} =");
+        for (index, variant) in op_names.body_variants.iter().enumerate() {
+            let content_type = ts_string_literal(variant.content_type);
+            let optional = if index == 0 { "?" } else { "" };
+            let _ = writeln!(out, "  | {{");
+            for field in std::iter::once(&body_field(&variant.name)).chain(&groups) {
+                let _ = writeln!(out, "      {field}");
+            }
+            let _ = writeln!(
+                out,
+                "      contentType{optional}: {content_type} | {{ request: {content_type} }};"
+            );
+            let _ = writeln!(out, "    }}");
+        }
+        out.pop();
+        out.push_str(";\n");
+    }
+    out.push('\n');
+}
+
+fn write_responses_type(out: &mut String, op_names: &OperationTypeNames<'_>) {
+    let name = op_names.responses();
+    let _ = writeln!(out, "export type {name} = {{");
+    for status in &op_names.statuses {
+        let key = ts_property_key(&status.code.to_ascii_lowercase());
+        if status.variants.is_empty() {
+            let _ = writeln!(out, "  {key}: {};", status.name);
+            continue;
+        }
+        let _ = writeln!(out, "  {key}:");
+        for variant in &status.variants {
+            let content_type = ts_string_literal(media_base(variant.content_type));
+            let _ = writeln!(
+                out,
+                "    | {{ contentType: {content_type}; data: {} }}",
+                variant.name
+            );
+        }
+        out.pop();
+        out.push_str(";\n");
+    }
+    let _ = writeln!(out, "}};");
+    out.push('\n');
 }
 
 fn write_param_group(

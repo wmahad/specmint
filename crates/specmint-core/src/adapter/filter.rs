@@ -46,7 +46,10 @@ impl OperationField {
             Self::OperationId => test(&op.operation_id),
             Self::Path => test(&op.path),
             Self::Method => test(&op.method),
-            Self::ContentType => op.request_content_types.iter().any(|ct| test(ct)),
+            Self::ContentType => op
+                .request_content
+                .iter()
+                .any(|content| test(&content.content_type)),
         }
     }
 }
@@ -158,6 +161,18 @@ fn operation_schemas(op: &OperationNode) -> impl Iterator<Item = &SchemaNode> {
         .map(|p| &p.schema)
         .chain(op.request_body.iter())
         .chain(op.responses.values())
+        .chain(
+            op.request_content
+                .iter()
+                .chain(op.response_content.values().flatten())
+                .filter_map(|content| content.schema.as_ref()),
+        )
+        .chain(
+            op.response_headers
+                .values()
+                .flatten()
+                .map(|header| &header.schema),
+        )
 }
 
 fn reachable<'a>(schemas: &'a SchemaMap, roots: Vec<&'a str>) -> HashSet<&'a str> {

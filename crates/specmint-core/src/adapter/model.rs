@@ -26,8 +26,20 @@ pub struct OperationNode {
     pub parameters: Vec<ParameterNode>,
     pub request_body: Option<SchemaNode>,
     #[serde(default)]
-    pub request_content_types: Vec<String>,
+    pub request_body_required: bool,
+    #[serde(default)]
+    pub request_content: Vec<MediaContent>,
     pub responses: IndexMap<String, SchemaNode>,
+    #[serde(default)]
+    pub response_content: IndexMap<String, Vec<MediaContent>>,
+    #[serde(default)]
+    pub response_headers: IndexMap<String, Vec<ParameterNode>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MediaContent {
+    pub content_type: String,
+    pub schema: Option<SchemaNode>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
