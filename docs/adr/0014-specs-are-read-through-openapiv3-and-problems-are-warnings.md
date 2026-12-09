@@ -10,4 +10,5 @@ This follows kubb v5, where the OAS adapter's `validate` reports spec problems a
 
 - Specs are not validated against the official OpenAPI meta-schema, which would reject 3.0.3-tagged specs that use `const`.
 - A `$ref` cannot carry `nullable` itself, so a nullable ref is wrapped to keep `| null`.
+- A numeric `exclusiveMinimum`/`exclusiveMaximum` (the 3.1 form) is rewritten to the 3.0 form, `minimum`/`maximum` plus `exclusiveMinimum: true`, when it is the tighter bound, and dropped when the inclusive bound is tighter. Only specs labelled 3.0.x reach the rewrite, because validation rejects a document labelled `openapi: 3.1.x`.
 - A spec with an unresolved `$ref` generates TypeScript that names a type nobody declares; the warning says where that came from. A spec that can't be parsed at all is still an error.

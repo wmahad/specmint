@@ -3,7 +3,9 @@ use std::path::PathBuf;
 
 use schemars::JsonSchema;
 use serde::Deserialize;
-use specmint::adapter::{Discriminator, EnumValue, ParsedSpec, PrimitiveKind, SchemaNode};
+use specmint::adapter::{
+    EnumValue, LengthBounds, NumberBounds, ParsedSpec, PrimitiveKind, SchemaNode,
+};
 
 use specmint::config::{AffixNamingPatch, AffixNamingRule, CaseStyle, Config, PluginOutput};
 use specmint::cycles::{CycleKind, Cycles};
@@ -261,23 +263,12 @@ fn schema_to_zod(schema: &SchemaNode, ctx: ZodCtx<'_>) -> Result<String> {
                     },
                 );
             }
-            let zod_name = ctx.zod.schema_name(&ctx.naming.schema_type_name(name));
-            if ctx.in_getter {
-                zod_name
-            } else {
-                format!("z.lazy(() => {zod_name})")
-            }
+            ref_expr(name, "", ctx)
         }
         SchemaNode::Primitive {
             primitive,
             format,
-            min_length,
-            max_length,
-            pattern,
-            minimum,
-            maximum,
-            exclusive_minimum,
-            exclusive_maximum,
+            constraints,
             nullable,
             ..
         } => {
@@ -297,9 +288,15 @@ fn schema_to_zod(schema: &SchemaNode, ctx: ZodCtx<'_>) -> Result<String> {
                             _ if coerce.strings => "z.coerce.string()",
                             _ => "z.string()",
                         };
-                        let checks =
-                            length_checks(*min_length, *max_length, pattern.as_deref(), ctx.zod);
-                        format!("{base}{checks}")
+                        let lengths = length_checks(constraints.length);
+                        let pattern = constraints
+                            .pattern
+                            .as_deref()
+                            .map(|pattern| {
+                                format!(".regex({})", regex_source(pattern, ctx.zod.regex_type))
+                            })
+                            .unwrap_or_default();
+                        format!("{base}{lengths}{pattern}")
                     }
                 },
                 PrimitiveKind::Integer | PrimitiveKind::Number => {
@@ -309,9 +306,7 @@ fn schema_to_zod(schema: &SchemaNode, ctx: ZodCtx<'_>) -> Result<String> {
                         (_, true) => "z.coerce.number()",
                         (_, false) => "z.number()",
                     };
-                    let checks =
-                        number_checks(*minimum, *maximum, *exclusive_minimum, *exclusive_maximum);
-                    format!("{base}{checks}")
+                    format!("{base}{}", number_checks(constraints.number))
                 }
                 PrimitiveKind::Boolean => "z.boolean()".into(),
                 PrimitiveKind::Null => "z.null()".into(),
@@ -367,54 +362,18 @@ fn schema_to_zod(schema: &SchemaNode, ctx: ZodCtx<'_>) -> Result<String> {
         }
         SchemaNode::Array {
             items,
-            min_items,
-            max_items,
+            length,
             nullable,
             ..
         } => {
             let inner = schema_to_zod(items, ctx)?;
-            let checks = length_checks(*min_items, *max_items, None, ctx.zod);
-            let mut expr = format!("z.array({inner}){checks}");
+            let mut expr = format!("z.array({inner}){}", length_checks(*length));
             if *nullable {
                 expr = format!("{expr}.nullable()");
             }
             expr
         }
-        SchemaNode::Object {
-            properties,
-            required,
-            additional_properties,
-            nullable,
-            ..
-        } => {
-            let mut fields = Vec::new();
-            for (prop, prop_schema) in properties {
-                let in_cycle =
-                    ctx.cycles.property_kind(ctx.component, prop_schema) != CycleKind::None;
-                let field_ctx = ZodCtx {
-                    in_getter: ctx.in_getter || in_cycle,
-                    ..ctx
-                };
-                let mut field = schema_to_zod(prop_schema, field_ctx)?;
-                if !required.iter().any(|r| r == prop) {
-                    field = format!("{field}.optional()");
-                }
-                if in_cycle {
-                    fields.push(format!("  get {prop}() {{ return {field}; }}"));
-                } else {
-                    fields.push(format!("  {prop}: {field}"));
-                }
-            }
-            let mut expr = format!("z.object({{\n{}\n}})", fields.join(",\n"));
-            if let Some(ap) = additional_properties {
-                let ap_expr = schema_to_zod(ap, ctx)?;
-                expr = format!("{expr}.catchall({ap_expr})");
-            }
-            if *nullable {
-                expr = format!("{expr}.nullable()");
-            }
-            expr
-        }
+        SchemaNode::Object { .. } => object_to_zod(schema, ObjectStyle::Open, ctx)?,
         SchemaNode::AllOf { items, nullable } => {
             if items.is_empty() {
                 return Ok("z.unknown()".into());
@@ -430,56 +389,28 @@ fn schema_to_zod(schema: &SchemaNode, ctx: ZodCtx<'_>) -> Result<String> {
             expr
         }
         SchemaNode::OneOf {
-            items,
-            nullable,
-            discriminator,
-        } => {
+            items, nullable, ..
+        }
+        | SchemaNode::AnyOf { items, nullable } => {
             if items.is_empty() {
                 return Ok("z.never()".into());
             }
-            let discriminated = discriminator
-                .as_ref()
-                .filter(|d| items.iter().all(|item| is_discriminable(item, d, &ctx)));
-            let xor = discriminated.is_none() && ctx.zod.one_of_type == OneOfType::Xor;
-            let strict = discriminated.is_none() && !xor;
+            let kind = union_kind(schema, &ctx);
             let parts = items
                 .iter()
-                .map(|item| {
-                    if strict {
-                        strict_member(item, ctx)
-                    } else {
-                        schema_to_zod(item, ctx)
-                    }
+                .map(|item| match kind {
+                    UnionKind::StrictUnion => strict_member(item, ctx),
+                    _ => schema_to_zod(item, ctx),
                 })
                 .collect::<Result<Vec<_>>>()?;
-            let mut expr = if parts.len() == 1 {
-                parts[0].clone()
-            } else if let Some(d) = discriminated {
-                format!(
-                    "z.discriminatedUnion('{}', [{}])",
-                    d.property_name,
-                    parts.join(", ")
-                )
-            } else if xor {
-                format!("z.xor([{}])", parts.join(", "))
-            } else {
-                format!("z.union([{}])", parts.join(", "))
-            };
-            if *nullable {
-                expr = format!("{expr}.nullable()");
-            }
-            expr
-        }
-        SchemaNode::AnyOf { items, nullable } => {
-            if items.is_empty() {
-                return Ok("z.never()".into());
-            }
-            let parts: Result<Vec<_>> = items.iter().map(|i| schema_to_zod(i, ctx)).collect();
-            let parts = parts?;
-            let mut expr = if parts.len() == 1 {
-                parts[0].clone()
-            } else {
-                format!("z.union([{}])", parts.join(", "))
+            let members = parts.join(", ");
+            let mut expr = match kind {
+                _ if parts.len() == 1 => members,
+                UnionKind::Discriminated(property) => {
+                    format!("z.discriminatedUnion('{property}', [{members}])")
+                }
+                UnionKind::Xor => format!("z.xor([{members}])"),
+                UnionKind::StrictUnion | UnionKind::Union => format!("z.union([{members}])"),
             };
             if *nullable {
                 expr = format!("{expr}.nullable()");
@@ -491,74 +422,202 @@ fn schema_to_zod(schema: &SchemaNode, ctx: ZodCtx<'_>) -> Result<String> {
     Ok(base)
 }
 
-fn length_checks(
-    min: Option<u32>,
-    max: Option<u32>,
-    pattern: Option<&str>,
-    zod: &ZodOptions,
-) -> String {
-    let mut out = String::new();
-    if let Some(min) = min {
-        let _ = write!(out, ".min({min})");
-    }
-    if let Some(max) = max {
-        let _ = write!(out, ".max({max})");
-    }
-    if let Some(pattern) = pattern {
-        let _ = write!(out, ".regex({})", regex_source(pattern, zod.regex_type));
-    }
-    out
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ObjectStyle {
+    Open,
+    Strict,
 }
 
-fn number_checks(
-    minimum: Option<f64>,
-    maximum: Option<f64>,
-    exclusive_minimum: Option<f64>,
-    exclusive_maximum: Option<f64>,
-) -> String {
+fn object_to_zod(schema: &SchemaNode, style: ObjectStyle, ctx: ZodCtx<'_>) -> Result<String> {
+    let SchemaNode::Object {
+        properties,
+        required,
+        additional_properties,
+        nullable,
+        ..
+    } = schema
+    else {
+        return schema_to_zod(schema, ctx);
+    };
+    let mut fields = Vec::new();
+    for (prop, prop_schema) in properties {
+        let in_cycle = ctx.cycles.property_kind(ctx.component, prop_schema) != CycleKind::None;
+        let field_ctx = ZodCtx {
+            in_getter: ctx.in_getter || in_cycle,
+            ..ctx
+        };
+        let mut field = schema_to_zod(prop_schema, field_ctx)?;
+        if !required.iter().any(|r| r == prop) {
+            field = format!("{field}.optional()");
+        }
+        if in_cycle {
+            fields.push(format!("  get {prop}() {{ return {field}; }}"));
+        } else {
+            fields.push(format!("  {prop}: {field}"));
+        }
+    }
+    let constructor = match style {
+        ObjectStyle::Open => "z.object",
+        ObjectStyle::Strict => "z.strictObject",
+    };
+    let mut expr = format!("{constructor}({{\n{}\n}})", fields.join(",\n"));
+    if let Some(ap) = additional_properties {
+        let ap_expr = schema_to_zod(ap, ctx)?;
+        expr = format!("{expr}.catchall({ap_expr})");
+    }
+    if *nullable {
+        expr = format!("{expr}.nullable()");
+    }
+    Ok(expr)
+}
+
+fn ref_expr(name: &str, method: &str, ctx: ZodCtx<'_>) -> String {
+    let zod_name = ctx.zod.schema_name(&ctx.naming.schema_type_name(name));
+    if ctx.in_getter {
+        format!("{zod_name}{method}")
+    } else {
+        format!("z.lazy(() => {zod_name}{method})")
+    }
+}
+
+fn length_checks(length: LengthBounds) -> String {
+    [("min", length.min), ("max", length.max)]
+        .into_iter()
+        .filter_map(|(check, bound)| bound.map(|bound| format!(".{check}({bound})")))
+        .collect()
+}
+
+fn number_checks(bounds: NumberBounds) -> String {
     [
-        ("min", minimum),
-        ("max", maximum),
-        ("gt", exclusive_minimum),
-        ("lt", exclusive_maximum),
+        ("min", bounds.minimum),
+        ("max", bounds.maximum),
+        ("gt", bounds.exclusive_minimum),
+        ("lt", bounds.exclusive_maximum),
     ]
     .into_iter()
     .filter_map(|(check, bound)| bound.map(|bound| format!(".{check}({bound})")))
     .collect()
 }
 
+fn line_terminator_escape(ch: char) -> Option<&'static str> {
+    match ch {
+        '\n' => Some("n"),
+        '\r' => Some("r"),
+        '\u{2028}' => Some("u2028"),
+        '\u{2029}' => Some("u2029"),
+        _ => None,
+    }
+}
+
 fn regex_source(pattern: &str, regex_type: RegexType) -> String {
+    let mut out = String::new();
     match regex_type {
         RegexType::Literal => {
-            let mut out = String::from("/");
             let mut escaped = false;
             for ch in pattern.chars() {
-                match ch {
-                    '/' if !escaped => out.push_str("\\/"),
-                    '\n' => out.push_str("\\n"),
-                    '\r' => out.push_str("\\r"),
+                match (ch, line_terminator_escape(ch)) {
+                    (_, Some(escape)) if escaped => out.push_str(escape),
+                    (_, Some(escape)) => {
+                        out.push('\\');
+                        out.push_str(escape);
+                    }
+                    ('/', None) if !escaped => out.push_str("\\/"),
                     _ => out.push(ch),
                 }
                 escaped = ch == '\\' && !escaped;
             }
-            out.push('/');
-            out
+            format!("/{out}/")
         }
         RegexType::Constructor => {
-            let mut out = String::from("new RegExp('");
             for ch in pattern.chars() {
-                match ch {
-                    '\\' => out.push_str("\\\\"),
-                    '\'' => out.push_str("\\'"),
-                    '\n' => out.push_str("\\n"),
-                    '\r' => out.push_str("\\r"),
+                match (ch, line_terminator_escape(ch)) {
+                    (_, Some(escape)) => {
+                        out.push('\\');
+                        out.push_str(escape);
+                    }
+                    ('\\', None) => out.push_str("\\\\"),
+                    ('\'', None) => out.push_str("\\'"),
                     _ => out.push(ch),
                 }
             }
-            out.push_str("')");
-            out
+            format!("new RegExp('{out}')")
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum UnionKind<'s> {
+    Discriminated(&'s str),
+    Xor,
+    StrictUnion,
+    Union,
+}
+
+fn union_kind<'s>(schema: &'s SchemaNode, ctx: &ZodCtx<'s>) -> UnionKind<'s> {
+    let SchemaNode::OneOf {
+        items,
+        discriminator,
+        ..
+    } = schema
+    else {
+        return UnionKind::Union;
+    };
+    if let Some(discriminator) = discriminator {
+        let property = discriminator.property_name.as_str();
+        let discriminable = |item: &'s SchemaNode| {
+            object_arm(item, ctx).is_some_and(|arm| arm.discriminates(property, ctx))
+        };
+        if items.iter().all(discriminable) {
+            return UnionKind::Discriminated(property);
+        }
+    }
+    match ctx.zod.one_of_type {
+        OneOfType::Xor => UnionKind::Xor,
+        OneOfType::Union => UnionKind::StrictUnion,
+    }
+}
+
+struct ObjectArm<'s> {
+    object: &'s SchemaNode,
+    via_ref: Option<&'s str>,
+}
+
+impl<'s> ObjectArm<'s> {
+    fn nullable(&self) -> bool {
+        matches!(self.object, SchemaNode::Object { nullable: true, .. })
+    }
+
+    fn discriminates(&self, property: &str, ctx: &ZodCtx<'s>) -> bool {
+        let SchemaNode::Object { properties, .. } = self.object else {
+            return false;
+        };
+        !self.nullable()
+            && properties
+                .get(property)
+                .and_then(|property| resolve(property, ctx))
+                .is_some_and(|property| matches!(property, SchemaNode::Enum { .. }))
+    }
+
+    fn closed(&self) -> bool {
+        matches!(
+            self.object,
+            SchemaNode::Object {
+                additional_properties: None,
+                ..
+            }
+        )
+    }
+}
+
+fn object_arm<'s>(item: &'s SchemaNode, ctx: &ZodCtx<'s>) -> Option<ObjectArm<'s>> {
+    let via_ref = match item {
+        SchemaNode::Ref { name } if ctx.cycles.is_circular(name) => return None,
+        SchemaNode::Ref { name } => Some(name.as_str()),
+        _ => None,
+    };
+    resolve(item, ctx)
+        .filter(|object| matches!(object, SchemaNode::Object { .. }))
+        .map(|object| ObjectArm { object, via_ref })
 }
 
 fn resolve<'s>(schema: &'s SchemaNode, ctx: &ZodCtx<'s>) -> Option<&'s SchemaNode> {
@@ -568,62 +627,15 @@ fn resolve<'s>(schema: &'s SchemaNode, ctx: &ZodCtx<'s>) -> Option<&'s SchemaNod
     }
 }
 
-fn is_discriminable(item: &SchemaNode, discriminator: &Discriminator, ctx: &ZodCtx<'_>) -> bool {
-    if let SchemaNode::Ref { name } = item
-        && ctx.cycles.is_circular(name)
-    {
-        return false;
-    }
-    let Some(SchemaNode::Object {
-        properties,
-        nullable: false,
-        ..
-    }) = resolve(item, ctx)
-    else {
-        return false;
-    };
-    properties
-        .get(&discriminator.property_name)
-        .and_then(|property| resolve(property, ctx))
-        .is_some_and(|property| matches!(property, SchemaNode::Enum { .. }))
-}
-
-fn is_strictable(schema: &SchemaNode) -> bool {
-    matches!(
-        schema,
-        SchemaNode::Object {
-            additional_properties: None,
-            ..
-        }
-    )
-}
-
 fn strict_member(item: &SchemaNode, ctx: ZodCtx<'_>) -> Result<String> {
-    match item {
-        SchemaNode::Object { .. } if is_strictable(item) => {
-            let expr = schema_to_zod(item, ctx)?;
-            Ok(expr.replacen("z.object(", "z.strictObject(", 1))
-        }
-        SchemaNode::Ref { name }
-            if !ctx.cycles.is_circular(name)
-                && resolve(item, &ctx).is_some_and(|target| {
-                    is_strictable(target)
-                        && matches!(
-                            target,
-                            SchemaNode::Object {
-                                nullable: false,
-                                ..
-                            }
-                        )
-                }) =>
-        {
-            let zod_name = ctx.zod.schema_name(&ctx.naming.schema_type_name(name));
-            if ctx.in_getter {
-                Ok(format!("{zod_name}.strict()"))
-            } else {
-                Ok(format!("z.lazy(() => {zod_name}.strict())"))
-            }
-        }
+    match object_arm(item, &ctx).filter(ObjectArm::closed) {
+        Some(ObjectArm { via_ref: None, .. }) => object_to_zod(item, ObjectStyle::Strict, ctx),
+        Some(
+            arm @ ObjectArm {
+                via_ref: Some(name),
+                ..
+            },
+        ) if !arm.nullable() => Ok(ref_expr(name, ".strict()", ctx)),
         _ => schema_to_zod(item, ctx),
     }
 }

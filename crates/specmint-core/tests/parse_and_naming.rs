@@ -89,23 +89,29 @@ components:
     Tags: { type: array, minItems: 1, maxItems: 3, items: { type: string } }
 "#,
     );
-    assert_eq!(schemas["Slug"]["min_length"], 2);
-    assert_eq!(schemas["Slug"]["max_length"], 4);
-    assert_eq!(schemas["Slug"]["pattern"], "^[a-z]+$");
-    assert_eq!(schemas["Score"]["minimum"], 1.5);
-    assert_eq!(schemas["Score"]["maximum"], 9.0);
-    assert!(schemas["Count"]["minimum"].is_null());
-    assert_eq!(schemas["Count"]["exclusive_minimum"], 0.0);
-    assert_eq!(schemas["Count"]["exclusive_maximum"], 10.0);
-    assert_eq!(schemas["Tags"]["min_items"], 1);
-    assert_eq!(schemas["Tags"]["max_items"], 3);
+    assert_eq!(schemas["Slug"]["constraints"]["length"]["min"], 2);
+    assert_eq!(schemas["Slug"]["constraints"]["length"]["max"], 4);
+    assert_eq!(schemas["Slug"]["constraints"]["pattern"], "^[a-z]+$");
+    assert_eq!(schemas["Score"]["constraints"]["number"]["minimum"], 1.5);
+    assert_eq!(schemas["Score"]["constraints"]["number"]["maximum"], 9.0);
+    assert!(schemas["Count"]["constraints"]["number"]["minimum"].is_null());
+    assert_eq!(
+        schemas["Count"]["constraints"]["number"]["exclusive_minimum"],
+        0.0
+    );
+    assert_eq!(
+        schemas["Count"]["constraints"]["number"]["exclusive_maximum"],
+        10.0
+    );
+    assert_eq!(schemas["Tags"]["length"]["min"], 1);
+    assert_eq!(schemas["Tags"]["length"]["max"], 3);
 }
 
 #[test]
-fn numeric_exclusive_bounds_from_openapi_3_1_parse_as_exclusive_bounds() {
+fn numeric_exclusive_bounds_in_the_openapi_3_1_form_parse_as_exclusive_bounds() {
     let schemas = schema_facts(
         r#"
-openapi: 3.1.0
+openapi: 3.0.3
 info: { title: t, version: "1" }
 paths: {}
 components:
@@ -114,10 +120,16 @@ components:
     Looser: { type: integer, minimum: 5, exclusiveMinimum: 2 }
 "#,
     );
-    assert_eq!(schemas["Open"]["exclusive_minimum"], 0.0);
-    assert_eq!(schemas["Open"]["exclusive_maximum"], 1.0);
-    assert_eq!(schemas["Looser"]["minimum"], 5.0);
-    assert!(schemas["Looser"]["exclusive_minimum"].is_null());
+    assert_eq!(
+        schemas["Open"]["constraints"]["number"]["exclusive_minimum"],
+        0.0
+    );
+    assert_eq!(
+        schemas["Open"]["constraints"]["number"]["exclusive_maximum"],
+        1.0
+    );
+    assert_eq!(schemas["Looser"]["constraints"]["number"]["minimum"], 5.0);
+    assert!(schemas["Looser"]["constraints"]["number"]["exclusive_minimum"].is_null());
 }
 
 #[test]

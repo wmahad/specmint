@@ -508,3 +508,110 @@ fn any_of_stays_a_plain_union_whatever_the_one_of_type() {
         "{zod}"
     );
 }
+
+const LINE_BREAKS: &str = r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:
+    Lines: { type: string, pattern: "^a\nb\rc d e$" }
+    Escaped: { type: string, pattern: "^a\\\nb$" }
+"##;
+
+#[test]
+fn line_breaks_in_a_pattern_are_escaped_in_the_regex_literal() {
+    let zod = zod_with(LINE_BREAKS, json!({}));
+    assert!(
+        zod.contains("export const linesSchema = z.string().regex(/^a\\nb\\rc\\u2028d\\u2029e$/);"),
+        "{zod}"
+    );
+    assert!(
+        zod.contains("export const escapedSchema = z.string().regex(/^a\\nb$/);"),
+        "{zod}"
+    );
+}
+
+#[test]
+fn line_breaks_in_a_pattern_are_escaped_in_the_regexp_string() {
+    let zod = zod_with(LINE_BREAKS, json!({ "regexType": "constructor" }));
+    assert!(
+        zod.contains(
+            "export const linesSchema = z.string().regex(new RegExp('^a\\nb\\rc\\u2028d\\u2029e$'));"
+        ),
+        "{zod}"
+    );
+    assert!(
+        zod.contains("export const escapedSchema = z.string().regex(new RegExp('^a\\\\\\nb$'));"),
+        "{zod}"
+    );
+}
+
+#[test]
+fn exclusive_bounds_on_an_integer_are_written_as_gt_and_lt() {
+    let zod = zod_with(
+        r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:
+    Count: { type: integer, minimum: 0, exclusiveMinimum: true, maximum: 10, exclusiveMaximum: true }
+"##,
+        json!({}),
+    );
+    assert!(
+        zod.contains("export const countSchema = z.int().gt(0).lt(10);"),
+        "{zod}"
+    );
+}
+
+#[test]
+fn a_discriminated_one_of_with_a_nullable_object_arm_falls_back_to_a_union() {
+    let zod = zod_with(
+        r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:
+    Card:
+      type: object
+      required: [kind]
+      properties:
+        kind: { type: string, enum: [card] }
+    Cash:
+      type: object
+      nullable: true
+      required: [kind]
+      properties:
+        kind: { type: string, enum: [cash] }
+    Payment:
+      oneOf:
+        - $ref: "#/components/schemas/Card"
+        - $ref: "#/components/schemas/Cash"
+      discriminator: { propertyName: kind }
+"##,
+        json!({}),
+    );
+    assert!(
+        zod.contains("export const paymentSchema = z.union([z.lazy(() => cardSchema.strict()), z.lazy(() => cashSchema)]);"),
+        "{zod}"
+    );
+}
+
+#[test]
+fn coercion_strings_keeps_the_uuid_email_and_url_validators_as_kubb_does() {
+    let zod = zod_with(EVERY_FORMAT, json!({ "coercion": { "strings": true } }));
+    for field in [
+        "id: z.uuid(),",
+        "contact: z.email(),",
+        "site: z.url(),",
+        "at: z.coerce.string(),",
+    ] {
+        assert!(
+            zod.contains(&format!("  {field}")),
+            "missing {field}:\n{zod}"
+        );
+    }
+}

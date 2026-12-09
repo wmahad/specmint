@@ -41,10 +41,14 @@ pub fn faker_expr(
         SchemaNode::Primitive {
             primitive,
             format,
-            min_length,
-            max_length,
+            constraints,
             ..
-        } => primitive_faker(*primitive, format.as_deref(), *min_length, *max_length),
+        } => primitive_faker(
+            *primitive,
+            format.as_deref(),
+            constraints.length.min,
+            constraints.length.max,
+        ),
         SchemaNode::Enum { values, .. } => {
             let literals = enum_literal_list(values);
             if literals.is_empty() {
@@ -408,21 +412,28 @@ fn faker_expr_for_property(
         SchemaNode::Primitive {
             primitive: PrimitiveKind::String,
             format,
-            min_length,
-            max_length,
+            constraints,
             ..
         } => infer_string_faker_from_prop(prop).unwrap_or_else(|| {
-            string_faker_from_format(format.as_deref(), *min_length, *max_length)
+            string_faker_from_format(
+                format.as_deref(),
+                constraints.length.min,
+                constraints.length.max,
+            )
         }),
         SchemaNode::Primitive {
             primitive,
             format,
-            min_length,
-            max_length,
+            constraints,
             ..
         } if matches!(*primitive, PrimitiveKind::Number | PrimitiveKind::Integer) => {
             infer_number_faker_from_prop(prop).unwrap_or_else(|| {
-                primitive_faker(*primitive, format.as_deref(), *min_length, *max_length)
+                primitive_faker(
+                    *primitive,
+                    format.as_deref(),
+                    constraints.length.min,
+                    constraints.length.max,
+                )
             })
         }
         SchemaNode::Primitive {
