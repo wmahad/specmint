@@ -81,10 +81,11 @@ impl SourceLoader {
             && self.use_content_hash
             && let Some(cached) = cache.read_if_fresh()?
         {
+            let cached_commit = cached.meta.etag.as_deref();
             let unchanged = input.pins_a_commit()
                 || !self.use_etag
-                || cached.meta.etag.is_some()
-                    && git::remote_commit(input)?.as_deref() == cached.meta.etag.as_deref();
+                || (cached_commit.is_some()
+                    && git::remote_commit(input)?.as_deref() == cached_commit);
             if unchanged {
                 info!(input = %input, "git spec unchanged; using cache");
                 return Ok(LoadedSchema {
@@ -99,11 +100,12 @@ impl SourceLoader {
         let work_dir = self.cache.dir().join("git").join(format!("{key}.fetch"));
         let fetched = git::fetch(input, &work_dir)?;
         let content_hash = LoadedSchema::hash_bytes(&fetched.bytes);
-        cache.write(&fetched.bytes, &content_hash, Some(&fetched.commit))?;
+        let commit_etag = fetched.commit;
+        cache.write(&fetched.bytes, &content_hash, Some(&commit_etag))?;
         Ok(LoadedSchema {
             bytes: fetched.bytes,
             content_hash,
-            etag: Some(fetched.commit),
+            etag: Some(commit_etag),
             from_cache: false,
         })
     }

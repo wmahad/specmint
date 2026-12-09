@@ -1,11 +1,13 @@
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use crate::error::{Error, Result};
+
+const INLINE_SOURCE_NAME: &str = "text content";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Input {
@@ -46,11 +48,15 @@ impl Input {
         matches!(self, Self::Url(_) | Self::Git(_))
     }
 
-    pub fn as_path(&self) -> Option<&Path> {
-        match self {
-            Self::Path(path) => Some(path),
-            _ => None,
-        }
+    pub fn source_name(&self) -> String {
+        let name = match self {
+            Self::Path(path) => path.to_string_lossy().into_owned(),
+            Self::Url(url) => url.split(['?', '#']).next().unwrap_or(url).to_owned(),
+            Self::Git(git) => git.path.clone(),
+            Self::Inline(_) | Self::Object(_) => return INLINE_SOURCE_NAME.to_owned(),
+        };
+        let name = name.trim_end_matches(['/', '\\']);
+        name.rsplit(['/', '\\']).next().unwrap_or(name).to_string()
     }
 }
 
@@ -117,6 +123,10 @@ impl GitInput {
             git_ref: git_ref.map(str::to_owned),
             path: path.to_owned(),
         })
+    }
+
+    pub fn wanted_ref(&self) -> &str {
+        self.git_ref.as_deref().unwrap_or("HEAD")
     }
 
     pub fn pins_a_commit(&self) -> bool {

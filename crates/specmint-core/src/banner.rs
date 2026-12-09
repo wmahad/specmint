@@ -1,7 +1,6 @@
 use crate::adapter::SpecMeta;
 use crate::config::{BannerAndFooter, Config, DefaultBanner};
 use crate::error::Result;
-use crate::input::Input;
 
 pub fn for_plugin(config: &Config, meta: &SpecMeta, plugin: &str) -> Result<BannerAndFooter> {
     let set = config
@@ -46,7 +45,7 @@ impl Values {
         Self {
             title: meta.title.clone().unwrap_or_default(),
             version: meta.version.clone().unwrap_or_default(),
-            source: source_name(&config.input),
+            source: config.input.source_name(),
         }
     }
 
@@ -82,17 +81,6 @@ impl Values {
         filled.push_str(rest);
         filled
     }
-}
-
-fn source_name(input: &Input) -> String {
-    let name = match input {
-        Input::Path(path) => path.to_string_lossy().into_owned(),
-        Input::Url(url) => url.split(['?', '#']).next().unwrap_or(url).to_owned(),
-        Input::Git(git) => git.path.clone(),
-        Input::Inline(_) | Input::Object(_) => return "text content".to_owned(),
-    };
-    let name = name.trim_end_matches(['/', '\\']);
-    name.rsplit(['/', '\\']).next().unwrap_or(name).to_string()
 }
 
 fn default_banner(kind: DefaultBanner, values: &Values) -> String {

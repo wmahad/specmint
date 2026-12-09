@@ -16,14 +16,14 @@ pub fn cache_key(git: &GitInput) -> String {
     let mut hasher = Sha256::new();
     hasher.update(git.repo.as_bytes());
     hasher.update(b"\0");
-    hasher.update(git.git_ref.as_deref().unwrap_or("HEAD").as_bytes());
+    hasher.update(git.wanted_ref().as_bytes());
     hasher.update(b"\0");
     hasher.update(git.path.as_bytes());
     super::hex_encode(hasher.finalize())
 }
 
 pub fn remote_commit(git: &GitInput) -> Result<Option<String>> {
-    let wanted = git.git_ref.as_deref().unwrap_or("HEAD");
+    let wanted = git.wanted_ref();
     let output = run_git(git, None, &["ls-remote", &git.repo, wanted])?;
     let listed = String::from_utf8_lossy(&output.stdout);
     let refs: Vec<(&str, &str)> = listed
@@ -53,7 +53,7 @@ pub fn fetch(git: &GitInput, work_dir: &Path) -> Result<Fetched> {
 }
 
 fn fetch_into(git: &GitInput, dir: &Path) -> Result<Fetched> {
-    let wanted = git.git_ref.as_deref().unwrap_or("HEAD");
+    let wanted = git.wanted_ref();
     let blob = format!("FETCH_HEAD:{}", git.path);
     run_git(git, Some(dir), &["init", "--quiet"])?;
     run_git(git, Some(dir), &["remote", "add", "origin", &git.repo])?;
