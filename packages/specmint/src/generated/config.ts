@@ -1,15 +1,17 @@
-export type Validation = boolean | "strict";
-export type FilterType = "tag" | "operationId" | "path" | "method" | "contentType" | "schemaName";
 export type Input =
   | string
   | {
       [k: string]: unknown | undefined;
     };
+export type DefaultBanner = "simple" | "full" | false;
+export type ImportExtension = "" | ".js" | ".ts";
+export type Validation = boolean | "strict";
 export type CaseStyle = "PascalCase" | "CamelCase" | "SnakeCase";
 export type EnumMemberStrategy = "kubbCompat" | "case" | "preserve";
 export type OverrideKind = "schemaName" | "operationId";
-export type DefaultBanner = "simple" | "full" | false;
-export type ImportExtension = "" | ".js" | ".ts";
+export type FilterType = "tag" | "operationId" | "path" | "method" | "contentType" | "schemaName";
+export type EnumStyle = "enum" | "literal" | "asConst";
+export type ObjectSyntax = "type" | "interface";
 export type FakerLocale =
   | "af_ZA"
   | "ar"
@@ -88,73 +90,71 @@ export type FakerLocale =
   | "zh_TW"
   | "zu_ZA";
 export type MswParser = "faker" | "data";
-export type EnumStyle = "enum" | "literal" | "asConst";
-export type ObjectSyntax = "type" | "interface";
 export type Coercion = boolean | CoercionPick;
 export type GuidType = "uuid" | "guid";
-export type OneOfType = "union" | "xor";
 export type RegexType = "literal" | "constructor";
+export type OneOfType = "union" | "xor";
 
 export interface Config {
-  adapter?: AdapterConfig;
-  cache?: CacheConfig;
-  exclude?: Filter[];
-  include?: Filter[];
+  root?: string;
   input: Input;
-  naming?: NamingConfig;
+  cache?: CacheConfig;
   output: OutputConfig;
+  adapter?: AdapterConfig;
+  naming?: NamingConfig;
+  include?: Filter[];
+  exclude?: Filter[];
   plugins?: {
+    ts?: boolean | TsOptions;
     faker?: boolean | FakerOptions;
     msw?: boolean | MswOptions;
-    ts?: boolean | TsOptions;
     zod?: boolean | ZodOptions;
   };
-  root?: string;
+}
+export interface CacheConfig {
+  dir?: string;
+  useEtag?: boolean;
+  useContentHash?: boolean;
+}
+export interface OutputConfig {
+  path: string;
+  clean?: boolean;
+  banner?: string;
+  footer?: string;
+  defaultBanner?: DefaultBanner;
+  extension?: ExtensionMap;
+}
+export interface ExtensionMap {
+  ".ts"?: ImportExtension;
 }
 export interface AdapterConfig {
   validate?: Validation;
 }
-export interface CacheConfig {
-  dir?: string;
-  useContentHash?: boolean;
-  useEtag?: boolean;
-}
-export interface Filter {
-  pattern: string;
-  type: FilterType;
-}
 export interface NamingConfig {
+  schema?: IdentNamingRule;
   enumMember?: EnumMemberNamingRule;
   operation?: IdentNamingRule;
   overrides?: NamingOverride[];
-  schema?: IdentNamingRule;
-}
-export interface EnumMemberNamingRule {
-  case?: CaseStyle;
-  digitPrefix?: boolean;
-  preserveAllCaps?: boolean;
-  preserveScreamingSnake?: boolean;
-  strategy?: EnumMemberStrategy;
 }
 export interface IdentNamingRule {
   case?: CaseStyle;
   prefix?: string;
-  preserveValidIdentifier?: boolean;
   suffix?: string;
+  preserveValidIdentifier?: boolean;
 }
-export interface NamingOverride {
-  enumMember?: EnumMemberNamingPatch;
-  match: OverrideMatch;
-  operation?: IdentNamingPatch;
-  rename?: string;
-  schema?: IdentNamingPatch;
-}
-export interface EnumMemberNamingPatch {
+export interface EnumMemberNamingRule {
+  strategy?: EnumMemberStrategy;
   case?: CaseStyle;
   digitPrefix?: boolean;
-  preserveAllCaps?: boolean;
   preserveScreamingSnake?: boolean;
-  strategy?: EnumMemberStrategy;
+  preserveAllCaps?: boolean;
+}
+export interface NamingOverride {
+  match: OverrideMatch;
+  rename?: string;
+  schema?: IdentNamingPatch;
+  enumMember?: EnumMemberNamingPatch;
+  operation?: IdentNamingPatch;
 }
 export interface OverrideMatch {
   kind: OverrideKind;
@@ -163,80 +163,80 @@ export interface OverrideMatch {
 export interface IdentNamingPatch {
   case?: CaseStyle;
   prefix?: string;
-  preserveValidIdentifier?: boolean;
   suffix?: string;
+  preserveValidIdentifier?: boolean;
 }
-export interface OutputConfig {
-  banner?: string;
-  clean?: boolean;
-  defaultBanner?: DefaultBanner;
-  extension?: ExtensionMap;
-  footer?: string;
+export interface EnumMemberNamingPatch {
+  strategy?: EnumMemberStrategy;
+  case?: CaseStyle;
+  digitPrefix?: boolean;
+  preserveScreamingSnake?: boolean;
+  preserveAllCaps?: boolean;
+}
+export interface Filter {
+  type: FilterType;
+  pattern: string;
+}
+export interface TsOptions {
+  output?: PluginOutput;
+  enum?: EnumOptions;
+  syntaxType?: ObjectSyntax;
+  stripReadonly?: boolean;
+  compact?: boolean;
+  overrides?: TsOverride[];
+}
+export interface PluginOutput {
   path: string;
+  banner?: string;
+  footer?: string;
 }
-export interface ExtensionMap {
-  ".ts"?: ImportExtension;
+export interface EnumOptions {
+  type?: EnumStyle;
+}
+export interface TsOverride {
+  match: OverrideMatch;
+  enum?: EnumOverride;
+  syntaxType?: ObjectSyntax;
+}
+export interface EnumOverride {
+  type?: EnumStyle;
 }
 export interface FakerOptions {
+  output?: PluginOutput;
+  seed?: number;
   locale?: FakerLocale;
   naming?: AffixNamingPatch;
-  output?: PluginOutput;
   overrides?: AffixOverride[];
-  seed?: number;
 }
 export interface AffixNamingPatch {
   case?: CaseStyle;
   prefix?: string;
   suffix?: string;
 }
-export interface PluginOutput {
-  banner?: string;
-  footer?: string;
-  path: string;
-}
 export interface AffixOverride {
   match: OverrideMatch;
   naming: AffixNamingPatch;
 }
 export interface MswOptions {
+  output?: PluginOutput;
+  parser?: MswParser;
   baseURL?: string;
   handlers?: boolean;
   naming?: AffixNamingPatch;
-  output?: PluginOutput;
   overrides?: AffixOverride[];
-  parser?: MswParser;
-}
-export interface TsOptions {
-  compact?: boolean;
-  enum?: EnumOptions;
-  output?: PluginOutput;
-  overrides?: TsOverride[];
-  stripReadonly?: boolean;
-  syntaxType?: ObjectSyntax;
-}
-export interface EnumOptions {
-  type?: EnumStyle;
-}
-export interface TsOverride {
-  enum?: EnumOverride;
-  match: OverrideMatch;
-  syntaxType?: ObjectSyntax;
-}
-export interface EnumOverride {
-  type?: EnumStyle;
 }
 export interface ZodOptions {
-  coercion?: Coercion;
-  guidType?: GuidType;
+  output?: PluginOutput;
   importPath?: string;
   inferred?: boolean;
   naming?: AffixNamingPatch;
-  oneOfType?: OneOfType;
-  output?: PluginOutput;
+  coercion?: Coercion;
+  guidType?: GuidType;
   regexType?: RegexType;
+  oneOfType?: OneOfType;
 }
 export interface CoercionPick {
   dates?: boolean;
-  numbers?: boolean;
   strings?: boolean;
+  numbers?: boolean;
 }

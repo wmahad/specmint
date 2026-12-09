@@ -42,7 +42,7 @@ fn broken_spec_problems() -> Vec<SpecProblem> {
     vec![
         SpecProblem {
             message: "duplicate operationId `listPets`".into(),
-            location: r#"paths["/pets"].get.operationId"#.into(),
+            location: r#"paths["/owners"].get.operationId"#.into(),
         },
         SpecProblem {
             message: "unresolved $ref `#/components/schemas/Owner` (no components/schemas/Owner)"
@@ -75,7 +75,7 @@ fn strict_validation_fails_the_run_and_names_every_problem() {
     assert_eq!(
         err,
         "adapter: OpenAPI validation failed with 2 problem(s):\n  \
-         1. duplicate operationId `listPets` (at paths[\"/pets\"].get.operationId)\n  \
+         1. duplicate operationId `listPets` (at paths[\"/owners\"].get.operationId)\n  \
          2. unresolved $ref `#/components/schemas/Owner` (no components/schemas/Owner) \
          (at paths[\"/owners\"].get.responses[\"200\"].content[\"application/json\"].schema)"
     );

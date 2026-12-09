@@ -161,7 +161,7 @@ fn a_status_that_defines_headers_gets_a_headers_type_and_repeats_alias_the_first
 
     assert!(
         types.contains(
-            "export type LoginUserStatus200Headers = {\n  'X-Expires-After': string;\n  'X-Rate-Limit'?: number;\n};"
+            "export type LoginUserStatus200Headers = {\n  'X-Rate-Limit'?: number;\n  'X-Expires-After': string;\n};"
         ),
         "{types}"
     );

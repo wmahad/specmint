@@ -94,7 +94,7 @@ fn string_formats_use_zod_v4_top_level_validators() {
         "link: z.url(),",
         "startsAt: z.iso.datetime({ offset: true })",
         "day: z.iso.date(),",
-        "cancelledAt: z.iso.datetime({ offset: true }).nullable(),",
+        "cancelledAt: z.iso.datetime({ offset: true }).nullable()\n",
     ] {
         assert!(
             zod.contains(&format!("  {field}")),
@@ -379,7 +379,7 @@ fn coercion_strings_coerces_only_strings() {
 fn coercion_dates_leaves_iso_date_strings_as_kubb_does_for_string_dates() {
     let zod = zod_with(CONSTRAINTS, json!({ "coercion": { "dates": true } }));
     assert!(
-        zod.contains("  at: z.iso.datetime({ offset: true }),"),
+        zod.contains("  at: z.iso.datetime({ offset: true })\n"),
         "{zod}"
     );
     assert!(!zod.contains("z.coerce"), "{zod}");
@@ -474,7 +474,7 @@ fn a_discriminated_one_of_with_a_recursive_arm_falls_back_to_a_union() {
         "{zod}"
     );
     assert!(
-        zod.contains("  get children() { return z.array(z.union([treeSchema, leafSchema.strict()])).optional(); },"),
+        zod.contains("  get children() { return z.array(z.union([treeSchema, leafSchema.strict()])).optional(); }\n"),
         "{zod}"
     );
 }

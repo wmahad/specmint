@@ -77,7 +77,7 @@ fn no_filters_keep_the_whole_spec() {
 fn an_include_by_tag_keeps_that_tags_operations_and_only_the_schemas_they_use() {
     let spec = filtered(json!([{ "type": "tag", "pattern": "pets" }]), json!([]));
     assert_eq!(operations(&spec), ["listPets", "createPet"]);
-    assert_eq!(schemas(&spec), ["Category", "Pet", "Tag"]);
+    assert_eq!(schemas(&spec), ["Pet", "Category", "Tag"]);
 }
 
 #[test]
@@ -102,8 +102,8 @@ fn a_path_filter_matches_the_full_url_path() {
         json!([{ "type": "path", "pattern": "^/store/" }]),
         json!([]),
     );
-    assert_eq!(operations(&spec), ["getInventory", "placeOrder"]);
-    assert_eq!(schemas(&spec), ["Inventory", "Order"]);
+    assert_eq!(operations(&spec), ["placeOrder", "getInventory"]);
+    assert_eq!(schemas(&spec), ["Order", "Inventory"]);
 }
 
 #[test]
@@ -119,7 +119,7 @@ fn a_content_type_filter_matches_each_request_body_content_type() {
         json!([]),
     );
     assert_eq!(operations(&spec), ["createPet"]);
-    assert_eq!(schemas(&spec), ["Category", "Pet", "Tag"]);
+    assert_eq!(schemas(&spec), ["Pet", "Category", "Tag"]);
 }
 
 #[test]
@@ -141,7 +141,7 @@ fn an_exclude_by_schema_name_drops_the_schemas_only_it_references() {
     assert_eq!(operations(&spec).len(), 4);
     assert_eq!(
         schemas(&spec),
-        ["Category", "Inventory", "Order", "Pet", "Tag"]
+        ["Pet", "Category", "Tag", "Order", "Inventory"]
     );
 }
 
@@ -151,7 +151,7 @@ fn an_excluded_schema_that_a_kept_schema_references_is_kept() {
         json!([{ "type": "tag", "pattern": "pets" }]),
         json!([{ "type": "schemaName", "pattern": "^Category$" }]),
     );
-    assert_eq!(schemas(&spec), ["Category", "Pet", "Tag"]);
+    assert_eq!(schemas(&spec), ["Pet", "Category", "Tag"]);
 }
 
 #[test]

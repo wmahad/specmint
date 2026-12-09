@@ -3,7 +3,7 @@ use std::process::Command;
 
 use tempfile::{TempDir, tempdir};
 
-const DUPLICATE: &str = r#"duplicate operationId `listPets` (at paths["/pets"].get.operationId)"#;
+const DUPLICATE: &str = r#"duplicate operationId `listPets` (at paths["/owners"].get.operationId)"#;
 const DANGLING: &str = r#"unresolved $ref `#/components/schemas/Owner` (no components/schemas/Owner) (at paths["/owners"].get.responses["200"].content["application/json"].schema)"#;
 
 fn fixture(name: &str) -> PathBuf {

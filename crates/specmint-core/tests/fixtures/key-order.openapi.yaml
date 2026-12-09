@@ -1,0 +1,69 @@
+openapi: 3.0.3
+info:
+  title: Key Order Fixture API
+  version: 0.0.1
+paths:
+  /zoos:
+    post:
+      operationId: createZoo
+      requestBody:
+        required: true
+        content:
+          application/xml:
+            schema:
+              $ref: "#/components/schemas/Zoo"
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Zoo"
+      responses:
+        "400":
+          description: bad request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Animal"
+        "201":
+          description: created
+          content:
+            text/plain:
+              schema:
+                type: string
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Zoo"
+  /animals:
+    get:
+      operationId: listAnimals
+      responses:
+        default:
+          description: error
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Animal"
+components:
+  schemas:
+    Zoo:
+      type: object
+      required:
+        - zone
+      properties:
+        zone:
+          type: string
+        keeper:
+          type: string
+        acres:
+          type: integer
+    Animal:
+      type: object
+      properties:
+        yak:
+          type: string
+        bear:
+          type: string
+        moose:
+          type: string

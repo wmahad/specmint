@@ -148,7 +148,7 @@ test("a spec with problems still generates and warns about each one with its loc
   const { code, stdout, stderr } = run(dir, "-c", "settings/specmint.config.json", "--plugins", "ts");
   assert.equal(code, 0);
   assert.equal(stdout.trim(), path.join(dir, "settings", "gen", "types.ts"));
-  assert.match(stderr, /^warning: duplicate operationId `listPets` \(at paths\["\/pets"\]\.get\.operationId\)$/m);
+  assert.match(stderr, /^warning: duplicate operationId `listPets` \(at paths\["\/owners"\]\.get\.operationId\)$/m);
   assert.match(stderr, /^warning: unresolved \$ref `#\/components\/schemas\/Owner` .* \(at paths\["\/owners"\]\.get\.responses/m);
 
   const silent = run(dir, "-c", "settings/specmint.config.json", "--plugins", "ts", "--force", "-l", "silent");
@@ -171,7 +171,7 @@ test("validate exits 1 and names each problem with its location", () => {
   assert.equal(code, 1);
   assert.equal(stdout, "");
   assert.deepEqual(stderr.trim().split("\n"), [
-    'error: duplicate operationId `listPets` (at paths["/pets"].get.operationId)',
+    'error: duplicate operationId `listPets` (at paths["/owners"].get.operationId)',
     'error: unresolved $ref `#/components/schemas/Owner` (no components/schemas/Owner) (at paths["/owners"].get.responses["200"].content["application/json"].schema)',
     `specmint: ${spec} has 2 problem(s)`,
   ]);
