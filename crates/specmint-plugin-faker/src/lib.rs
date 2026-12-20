@@ -19,7 +19,7 @@ use specmint::config::{
 };
 use specmint::cycles::Cycles;
 use specmint::error::Result;
-use specmint::naming::{AffixNames, AffixOverride, Naming};
+use specmint::naming::{AffixNames, AffixOverride, Naming, quote};
 use specmint::plugin::{OutputFile, Plugin, PluginContext};
 use specmint_plugin_ts::{EnumShape, OperationTypes, SchemaTypeNames, TsOptions};
 
@@ -177,7 +177,7 @@ fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<Strin
     for name in &type_names {
         let _ = writeln!(out, "  {name},");
     }
-    let _ = writeln!(out, "}} from '{types_file}';");
+    let _ = writeln!(out, "}} from {};", quote(&types_file));
     let _ = writeln!(out, "faker.seed({});", cfg.seed);
     out.push('\n');
     out.push_str(&prelude());

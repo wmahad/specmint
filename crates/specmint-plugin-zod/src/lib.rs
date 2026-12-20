@@ -12,7 +12,9 @@ use specmint::config::{
 };
 use specmint::cycles::{CycleKind, Cycles};
 use specmint::error::Result;
-use specmint::naming::{Naming, apply_affix_rule, apply_affix_rule_with_suffix, property_key};
+use specmint::naming::{
+    Naming, apply_affix_rule, apply_affix_rule_with_suffix, property_key, quote,
+};
 use specmint::plugin::{OutputFile, Plugin, PluginContext};
 
 pub struct ZodPlugin;
@@ -156,9 +158,9 @@ impl ZodOptions {
     fn import_line(&self, output: &OutputConfig) -> String {
         let path = specmint::write::import_specifier(output, &self.import_path);
         if ZOD_PACKAGE_PATHS.contains(&path.as_str()) {
-            format!("import * as z from '{path}';")
+            format!("import * as z from {};", quote(&path))
         } else {
-            format!("import {{ z }} from '{path}';")
+            format!("import {{ z }} from {};", quote(&path))
         }
     }
 }
@@ -343,11 +345,11 @@ fn schema_to_zod(schema: &SchemaNode, ctx: ZodCtx<'_>) -> Result<String> {
                 .collect();
             let mut expr = if strings.len() == values.len() && !strings.is_empty() {
                 if strings.len() == 1 {
-                    format!("z.literal('{}')", strings[0])
+                    format!("z.literal({})", quote(strings[0]))
                 } else {
                     let lit = strings
                         .iter()
-                        .map(|s| format!("'{s}'"))
+                        .map(|s| quote(s))
                         .collect::<Vec<_>>()
                         .join(", ");
                     format!("z.enum([{lit}])")
@@ -356,7 +358,7 @@ fn schema_to_zod(schema: &SchemaNode, ctx: ZodCtx<'_>) -> Result<String> {
                 let parts: Vec<String> = values
                     .iter()
                     .map(|v| match v {
-                        EnumValue::String(s) => format!("z.literal('{s}')"),
+                        EnumValue::String(s) => format!("z.literal({})", quote(s)),
                         EnumValue::Number(n) => format!("z.literal({n})"),
                         EnumValue::Bool(b) => format!("z.literal({b})"),
                         EnumValue::Null => "z.null()".into(),
@@ -422,7 +424,7 @@ fn schema_to_zod(schema: &SchemaNode, ctx: ZodCtx<'_>) -> Result<String> {
             let mut expr = match kind {
                 _ if parts.len() == 1 => members,
                 UnionKind::Discriminated(property) => {
-                    format!("z.discriminatedUnion('{property}', [{members}])")
+                    format!("z.discriminatedUnion({}, [{members}])", quote(property))
                 }
                 UnionKind::Xor => format!("z.xor([{members}])"),
                 UnionKind::StrictUnion | UnionKind::Union => format!("z.union([{members}])"),
@@ -544,20 +546,7 @@ fn regex_source(pattern: &str, regex_type: RegexType) -> String {
             }
             format!("/{out}/")
         }
-        RegexType::Constructor => {
-            for ch in pattern.chars() {
-                match (ch, line_terminator_escape(ch)) {
-                    (_, Some(escape)) => {
-                        out.push('\\');
-                        out.push_str(escape);
-                    }
-                    ('\\', None) => out.push_str("\\\\"),
-                    ('\'', None) => out.push_str("\\'"),
-                    _ => out.push(ch),
-                }
-            }
-            format!("new RegExp('{out}')")
-        }
+        RegexType::Constructor => format!("new RegExp({})", quote(pattern)),
     }
 }
 

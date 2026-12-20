@@ -336,3 +336,113 @@ test("generated values satisfy the pattern, multipleOf, bounds, lengths and form
     assert.match(v.ip_address, /^\d+\.\d+\.\d+\.\d+$/);
   }
 });
+
+const awkward = "it's a \\ back\nslash\u2028line";
+const awkwardSpec = {
+  openapi: "3.0.3",
+  info: { title: "awkward strings", version: "1" },
+  paths: {
+    [`/it's/back\\slash\u2028/{id}`]: {
+      get: {
+        operationId: "getAwkward",
+        parameters: [
+          { name: "id", in: "path", required: true, schema: { type: "string" } },
+          { name: "X-It's", in: "header", schema: { type: "string", enum: [awkward, "plain"] } },
+        ],
+        responses: {
+          "200": {
+            description: "ok",
+            content: {
+              "application/json": { schema: { $ref: "#/components/schemas/Awkward" } },
+            },
+          },
+        },
+      },
+    },
+  },
+  components: {
+    schemas: {
+      Mood: { type: "string", enum: [awkward, "ok"], default: awkward, example: awkward },
+      Single: { type: "string", enum: [awkward] },
+      Mixed: { enum: [awkward, 1] },
+      Cat: {
+        type: "object",
+        required: ["it's"],
+        properties: { "it's": { type: "string", enum: ["c'at"] } },
+      },
+      Dog: {
+        type: "object",
+        required: ["it's"],
+        properties: { "it's": { type: "string", enum: ["d\\og"] } },
+      },
+      Pet: {
+        oneOf: [{ $ref: "#/components/schemas/Cat" }, { $ref: "#/components/schemas/Dog" }],
+        discriminator: {
+          propertyName: "it's",
+          mapping: { "c'at": "#/components/schemas/Cat", "d\\og": "#/components/schemas/Dog" },
+        },
+      },
+      Awkward: {
+        type: "object",
+        required: ["mood", "inline"],
+        properties: {
+          mood: { $ref: "#/components/schemas/Mood" },
+          single: { $ref: "#/components/schemas/Single" },
+          mixed: { $ref: "#/components/schemas/Mixed" },
+          pet: { $ref: "#/components/schemas/Pet" },
+          inline: { type: "string", enum: [awkward, "b"], default: awkward },
+          text: { type: "string", default: awkward, example: awkward, pattern: "^it's\\\\d\n$" },
+          [awkward]: { type: "string", example: awkward },
+        },
+      },
+    },
+  },
+};
+
+for (const style of ["asConst", "enum", "literal"]) {
+  test(`strings with quotes, backslashes and line terminators pass tsc --strict in every plugin under the ${style} enum style`, () => {
+    const project = path.join(dir, `awkward-${style}`);
+    mkdirSync(project);
+    writeFileSync(path.join(project, "spec.json"), JSON.stringify(awkwardSpec));
+    writeFileSync(path.join(project, "stubs.d.ts"), [
+        "declare module 'zod';",
+        "declare module 'msw' {",
+        "  export type HttpHandler = object;",
+        "  export type Info = { request: Request; params: Record<string, string> };",
+        "  export const http: { get(path: string, resolver: (info: Info) => Response | Promise<Response>): HttpHandler };",
+        "  export const HttpResponse: { json(body: unknown, init?: { status?: number }): Response };",
+        "  export function delay(ms?: number): Promise<void>;",
+        "}",
+        "",
+      ].join("\n"));
+    writeFileSync(
+      path.join(project, "specmint.config.json"),
+      JSON.stringify({
+        input: "spec.json",
+        output: { path: "gen", defaultBanner: false },
+        plugins: { ts: { enum: { type: style } }, zod: { regexType: style === "enum" ? "constructor" : "literal" }, faker: true, msw: true },
+      }),
+    );
+    const generated = spawnSync(process.execPath, [cli, "--force"], { cwd: project, encoding: "utf8" });
+    assert.equal(generated.status, 0, generated.stderr);
+
+    const checked = spawnSync(
+      tsc,
+      [
+        "--noEmit",
+        "--strict",
+        "--module", "esnext",
+        "--moduleResolution", "bundler",
+        "--target", "es2023",
+        "--skipLibCheck",
+        "--types", "",
+        "--pretty", "false",
+        path.join(project, "stubs.d.ts"),
+        ...["types", "zod", "factories", "handlers"].map((name) => path.join(project, "gen", `${name}.ts`)),
+      ],
+      { cwd: project, encoding: "utf8" },
+    );
+    assert.equal(checked.stdout + checked.stderr, "");
+    assert.equal(checked.status, 0);
+  });
+}
