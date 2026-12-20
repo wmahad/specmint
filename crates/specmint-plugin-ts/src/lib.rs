@@ -6,8 +6,8 @@ use indexmap::IndexMap;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use specmint::adapter::{
-    Discriminator, EnumValue, MediaContent, MediaType, OperationNode, ParameterLocation,
-    ParameterNode, ParsedSpec, PrimitiveKind, SchemaNode,
+    Discriminator, EnumValue, MediaContent, MediaType, MemberTag, OperationNode, ParameterLocation,
+    ParameterNode, ParsedSpec, PrimitiveKind, SchemaNode, declared_property,
 };
 
 use specmint::config::{
@@ -299,6 +299,41 @@ impl<'a> SchemaTypeNames<'a> {
         }
     }
 
+    pub fn tag_type(&self, member: &SchemaNode, property: &str, values: &[EnumValue]) -> String {
+        let enum_ref = match declared_property(member, property, self.schemas) {
+            Some(SchemaNode::Ref { name }) if self.enum_shape(name) == Some(EnumShape::TsEnum) => {
+                Some(name.as_str())
+            }
+            _ => None,
+        };
+        values
+            .iter()
+            .map(|value| {
+                enum_ref
+                    .and_then(|name| self.enum_member_type(name, value))
+                    .unwrap_or_else(|| literal_type(value))
+            })
+            .collect::<Vec<_>>()
+            .join(" | ")
+    }
+
+    fn enum_member_type(&self, schema_name: &str, value: &EnumValue) -> Option<String> {
+        let SchemaNode::Enum { values, .. } = self.schemas.get(schema_name)? else {
+            return None;
+        };
+        let position = values.iter().position(|candidate| candidate == value)?;
+        let type_name = self.naming.schema_type_name(schema_name);
+        let member = self
+            .naming
+            .enum_members(schema_name, &type_name, values)
+            .swap_remove(position);
+        Some(if member.starts_with('\'') {
+            format!("{type_name}[{member}]")
+        } else {
+            format!("{type_name}.{member}")
+        })
+    }
+
     pub fn reference_adds_null(&self, schema_name: &str) -> bool {
         self.ref_renderer.is_none()
             && self.enum_shape(schema_name) == Some(EnumShape::AsConstObject)
@@ -306,6 +341,15 @@ impl<'a> SchemaTypeNames<'a> {
                 self.schemas.get(schema_name),
                 Some(SchemaNode::Enum { nullable: true, .. })
             )
+    }
+}
+
+pub fn literal_type(value: &EnumValue) -> String {
+    match value {
+        EnumValue::String(s) => quote(s),
+        EnumValue::Number(n) => n.to_string(),
+        EnumValue::Bool(b) => b.to_string(),
+        EnumValue::Null => "null".into(),
     }
 }
 
@@ -1294,12 +1338,17 @@ fn rewrite_error_code_refs(schema: &SchemaNode, error_code_name: &str) -> Schema
             nullable: *nullable,
             discriminator: discriminator.clone(),
         },
-        SchemaNode::AnyOf { items, nullable } => SchemaNode::AnyOf {
+        SchemaNode::AnyOf {
+            items,
+            nullable,
+            discriminator,
+        } => SchemaNode::AnyOf {
             items: items
                 .iter()
                 .map(|i| rewrite_error_code_refs(i, error_code_name))
                 .collect(),
             nullable: *nullable,
+            discriminator: discriminator.clone(),
         },
         SchemaNode::AllOf { items, nullable } => SchemaNode::AllOf {
             items: items
@@ -1518,11 +1567,22 @@ fn schema_to_ts(
             let merged = merge_adjacent_allof_objects(items);
             let parts = merged
                 .iter()
-                .map(|i| schema_to_ts(i, schema_types, strip_readonly))
+                .map(|i| {
+                    let ts = schema_to_ts(i, schema_types, strip_readonly)?;
+                    Ok(match array_item_shape(i, strip_readonly, schemas) {
+                        ArrayItemShape::UnionOrIntersection => format!("({ts})"),
+                        ArrayItemShape::Plain => ts,
+                    })
+                })
                 .collect::<Result<Vec<_>>>()?;
             Ok(nullable_type(&parts.join(" & "), *nullable))
         }
         SchemaNode::OneOf {
+            items,
+            nullable,
+            discriminator,
+        }
+        | SchemaNode::AnyOf {
             items,
             nullable,
             discriminator,
@@ -1552,32 +1612,6 @@ fn schema_to_ts(
                 schema_types,
                 strip_readonly,
             )?;
-            Ok(nullable_type(&parts.join(" | "), saw_null))
-        }
-        SchemaNode::AnyOf { items, nullable } => {
-            let mut saw_null = *nullable;
-            let non_null: Vec<&SchemaNode> = items
-                .iter()
-                .filter(|i| {
-                    if is_null_schema(i) {
-                        saw_null = true;
-                        false
-                    } else {
-                        true
-                    }
-                })
-                .collect();
-            if non_null.is_empty() {
-                return Ok(if saw_null {
-                    "null".into()
-                } else {
-                    "never".into()
-                });
-            }
-            let parts = non_null
-                .iter()
-                .map(|i| schema_to_ts(i, schema_types, strip_readonly))
-                .collect::<Result<Vec<_>>>()?;
             Ok(nullable_type(&parts.join(" | "), saw_null))
         }
         SchemaNode::Unknown { .. } => Ok("any".into()),
@@ -1664,52 +1698,24 @@ fn discriminated_union_parts(
     schema_types: &SchemaTypeNames<'_>,
     strip_readonly: bool,
 ) -> Result<Vec<String>> {
-    let Some(disc) = discriminator else {
-        return items
-            .iter()
-            .map(|i| schema_to_ts(i, schema_types, strip_readonly))
-            .collect();
-    };
-
-    let mut parts = Vec::with_capacity(items.len());
-    let mut used_values = std::collections::HashSet::new();
-
-    for (value, schema_name) in &disc.mapping {
-        let Some(item) = items.iter().find(|i| match i {
-            SchemaNode::Ref { name } => name == schema_name,
-            _ => false,
-        }) else {
-            continue;
-        };
-        used_values.insert(value.as_str());
-        let base = schema_to_ts(item, schema_types, strip_readonly)?;
-        let lit = quote(value);
-        parts.push(format!(
-            "({base} & {{ {}: {} }})",
-            property_key(&disc.property_name),
-            lit
-        ));
-    }
-
-    for item in items {
-        let SchemaNode::Ref { name } = item else {
-            parts.push(schema_to_ts(item, schema_types, strip_readonly)?);
-            continue;
-        };
-        if disc.mapping.values().any(|n| n == name) {
-            continue;
-        }
-        let base = schema_to_ts(item, schema_types, strip_readonly)?;
-        let lit = quote(name);
-        parts.push(format!(
-            "({base} & {{ {}: {} }})",
-            property_key(&disc.property_name),
-            lit
-        ));
-    }
-
-    let _ = used_values;
-    Ok(parts)
+    items
+        .iter()
+        .map(|item| {
+            let base = schema_to_ts(item, schema_types, strip_readonly)?;
+            let Some(disc) = discriminator else {
+                return Ok(base);
+            };
+            let values = match disc.member_tag(item, schema_types.schemas) {
+                MemberTag::Free => return Ok(base),
+                MemberTag::Narrow(values) | MemberTag::Conflict(values) => values,
+            };
+            let tag = schema_types.tag_type(item, &disc.property_name, &values);
+            Ok(format!(
+                "({base} & {{ {}: {tag} }})",
+                property_key(&disc.property_name)
+            ))
+        })
+        .collect()
 }
 
 fn merge_adjacent_allof_objects(items: &[SchemaNode]) -> Vec<SchemaNode> {

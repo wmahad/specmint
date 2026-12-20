@@ -1,0 +1,171 @@
+openapi: 3.0.3
+info: { title: discriminators, version: "1" }
+paths:
+  /payments:
+    post:
+      operationId: createPayment
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Payment" }
+      responses:
+        "201":
+          description: created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Payment" }
+  /pets:
+    get:
+      operationId: listPets
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Pet" }
+components:
+  schemas:
+    Payment:
+      oneOf:
+        - $ref: "#/components/schemas/CardPayment"
+        - $ref: "#/components/schemas/WalletPayment"
+      discriminator:
+        propertyName: method
+        mapping:
+          card: CardPayment
+          wallet: "#/components/schemas/WalletPayment"
+    CardPayment:
+      type: object
+      required: [method, last4]
+      properties:
+        method: { type: string }
+        last4: { type: string }
+    WalletPayment:
+      type: object
+      required: [method]
+      properties:
+        method: { type: string }
+        provider: { type: string }
+    Pet:
+      anyOf:
+        - $ref: "#/components/schemas/Dog"
+        - $ref: "#/components/schemas/Cat"
+      discriminator:
+        propertyName: pet-type
+    Dog:
+      type: object
+      required: [pet-type, bark]
+      properties:
+        pet-type: { type: string }
+        bark: { type: boolean }
+    Cat:
+      type: object
+      required: [pet-type]
+      properties:
+        pet-type: { type: string }
+        meow: { type: boolean }
+    Shape:
+      oneOf:
+        - $ref: "#/components/schemas/Circle"
+        - $ref: "#/components/schemas/Square"
+        - $ref: "#/components/schemas/Triangle"
+      discriminator:
+        propertyName: shape
+        mapping:
+          circle: "#/components/schemas/Circle"
+          tri: "#/components/schemas/Triangle"
+    Circle:
+      type: object
+      required: [shape, radius]
+      properties:
+        shape: { type: string, enum: [circle] }
+        radius: { type: number }
+    Square:
+      type: object
+      required: [shape, side]
+      properties:
+        shape: { type: string, enum: [square] }
+        side: { type: number }
+    Triangle:
+      type: object
+      required: [shape]
+      properties:
+        shape: { $ref: "#/components/schemas/ShapeKind" }
+        corners: { type: integer }
+    ShapeKind:
+      type: string
+      enum: [tri, triangle]
+    Vehicle:
+      type: object
+      required: [kind]
+      discriminator:
+        propertyName: kind
+        mapping:
+          car: "#/components/schemas/Car"
+      properties:
+        kind: { type: string }
+        wheels: { type: integer }
+    Car:
+      allOf:
+        - $ref: "#/components/schemas/Vehicle"
+        - type: object
+          required: [seats]
+          properties:
+            seats: { type: integer }
+    Bike:
+      allOf:
+        - $ref: "#/components/schemas/Vehicle"
+        - type: object
+          properties:
+            gears: { type: integer }
+    Event:
+      type: object
+      required: [type, id]
+      properties:
+        type: { type: string }
+        id: { type: string }
+      oneOf:
+        - $ref: "#/components/schemas/Click"
+        - $ref: "#/components/schemas/Scroll"
+      discriminator:
+        propertyName: type
+        mapping:
+          click: "#/components/schemas/Click"
+          scroll: "#/components/schemas/Scroll"
+    Click:
+      type: object
+      required: [type, x]
+      properties:
+        type: { type: string }
+        x: { type: integer }
+    Scroll:
+      type: object
+      required: [type, delta]
+      properties:
+        type: { type: string }
+        delta: { type: number }
+    Note:
+      oneOf:
+        - $ref: "#/components/schemas/Memo"
+        - $ref: "#/components/schemas/Label"
+        - { type: string }
+      discriminator:
+        propertyName: kind
+        mapping:
+          note: "#/components/schemas/Memo"
+          label: "#/components/schemas/Label"
+          ghost: "#/components/schemas/Ghost"
+          outsider: "#/components/schemas/Click"
+    Memo:
+      type: object
+      required: [kind]
+      properties:
+        kind: { type: string, enum: [memo] }
+        text: { type: string }
+    Label:
+      type: object
+      properties:
+        name: { type: string }

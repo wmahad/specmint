@@ -6,8 +6,9 @@ use tracing::info;
 
 use crate::adapter::{
     SpecNote, SpecProblem, naming_problems, parse_and_validate, problems_message,
+    propagate_discriminators,
 };
-use crate::config::{Config, GenerateMode, Validation};
+use crate::config::{Config, DiscriminatorMode, GenerateMode, Validation};
 use crate::error::{Error, Result};
 use crate::input::Input;
 use crate::naming::Naming;
@@ -115,6 +116,10 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
 
     let t1 = Instant::now();
     let (spec, mut findings) = parse_and_validate(&schema.bytes, config.adapter.validate)?;
+    let spec = match config.adapter.discriminator {
+        DiscriminatorMode::Preserve => spec,
+        DiscriminatorMode::Propagate => propagate_discriminators(spec),
+    };
     let spec = spec_filter.apply(spec);
     let naming =
         Naming::new(config.naming.clone())?.with_schemas(spec.schemas.keys().map(String::as_str));

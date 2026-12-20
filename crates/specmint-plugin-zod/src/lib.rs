@@ -5,7 +5,8 @@ use std::path::PathBuf;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use specmint::adapter::{
-    EnumValue, LengthBounds, NumberBounds, PrimitiveKind, SchemaMap, SchemaNode,
+    Discriminator, EnumValue, LengthBounds, MemberTag, NumberBounds, PrimitiveKind, SchemaMap,
+    SchemaNode,
 };
 
 use specmint::config::{
@@ -505,18 +506,31 @@ fn schema_to_zod(schema: &SchemaNode, ctx: ZodCtx<'_>) -> Result<String> {
             expr
         }
         SchemaNode::OneOf {
-            items, nullable, ..
+            items,
+            nullable,
+            discriminator,
         }
-        | SchemaNode::AnyOf { items, nullable } => {
+        | SchemaNode::AnyOf {
+            items,
+            nullable,
+            discriminator,
+        } => {
             if items.is_empty() {
                 return Ok("z.never()".into());
             }
-            let kind = union_kind(schema, &ctx);
+            let tags = member_tags(items, discriminator.as_ref(), &ctx);
+            let kind = union_kind(schema, &tags, &ctx);
             let parts = items
                 .iter()
-                .map(|item| match kind {
-                    UnionKind::StrictUnion => strict_member(item, ctx),
-                    _ => schema_to_zod(item, ctx),
+                .zip(&tags)
+                .map(|(item, tag)| match (tag, discriminator) {
+                    (MemberTag::Narrow(values), Some(discriminator)) if extendable(item, &ctx) => {
+                        Ok(tagged_member(item, discriminator, values, kind, ctx))
+                    }
+                    _ => match kind {
+                        UnionKind::StrictUnion => strict_member(item, ctx),
+                        _ => schema_to_zod(item, ctx),
+                    },
                 })
                 .collect::<Result<Vec<_>>>()?;
             let members = parts.join(", ");
@@ -631,27 +645,93 @@ enum UnionKind<'s> {
     Union,
 }
 
-fn union_kind<'s>(schema: &'s SchemaNode, ctx: &ZodCtx<'s>) -> UnionKind<'s> {
-    let SchemaNode::OneOf {
-        items,
-        discriminator,
-        ..
-    } = schema
-    else {
-        return UnionKind::Union;
+fn member_tags(
+    items: &[SchemaNode],
+    discriminator: Option<&Discriminator>,
+    ctx: &ZodCtx<'_>,
+) -> Vec<MemberTag> {
+    items
+        .iter()
+        .map(|item| {
+            discriminator.map_or(MemberTag::Free, |discriminator| {
+                discriminator.member_tag(item, ctx.cycles.schemas())
+            })
+        })
+        .collect()
+}
+
+fn union_kind<'s>(schema: &'s SchemaNode, tags: &[MemberTag], ctx: &ZodCtx<'s>) -> UnionKind<'s> {
+    let (items, discriminator, exclusive) = match schema {
+        SchemaNode::OneOf {
+            items,
+            discriminator,
+            ..
+        } => (items, discriminator, true),
+        SchemaNode::AnyOf {
+            items,
+            discriminator,
+            ..
+        } => (items, discriminator, false),
+        _ => return UnionKind::Union,
     };
     if let Some(discriminator) = discriminator {
         let property = discriminator.property_name.as_str();
-        let discriminable = |item: &'s SchemaNode| {
-            object_arm(item, ctx).is_some_and(|arm| arm.discriminates(property, ctx))
+        let discriminable = |(item, tag): (&'s SchemaNode, &MemberTag)| match tag {
+            MemberTag::Free => {
+                object_arm(item, ctx).is_some_and(|arm| arm.discriminates(property, ctx))
+            }
+            MemberTag::Narrow(_) => extendable(item, ctx),
+            MemberTag::Conflict(_) => false,
         };
-        if items.iter().all(discriminable) {
+        if items.iter().zip(tags).all(discriminable) {
             return UnionKind::Discriminated(property);
         }
+    }
+    if !exclusive {
+        return UnionKind::Union;
     }
     match ctx.zod.one_of_type {
         OneOfType::Xor => UnionKind::Xor,
         OneOfType::Union => UnionKind::StrictUnion,
+    }
+}
+
+fn extendable<'s>(item: &'s SchemaNode, ctx: &ZodCtx<'s>) -> bool {
+    matches!(item, SchemaNode::Ref { .. })
+        && object_arm(item, ctx).is_some_and(|arm| !arm.nullable())
+}
+
+fn tagged_member(
+    item: &SchemaNode,
+    discriminator: &Discriminator,
+    values: &[EnumValue],
+    kind: UnionKind<'_>,
+    ctx: ZodCtx<'_>,
+) -> String {
+    let SchemaNode::Ref { name } = item else {
+        unreachable!("only a $ref member is extended with its tag");
+    };
+    let literals: Vec<String> = values.iter().map(literal_value).collect();
+    let literal = match literals.as_slice() {
+        [one] => format!("z.literal({one})"),
+        many => format!("z.literal([{}])", many.join(", ")),
+    };
+    let strict =
+        kind == UnionKind::StrictUnion && object_arm(item, &ctx).is_some_and(|arm| arm.closed());
+    let method = format!(
+        ".extend({{ {}: {literal} }}){}",
+        property_key(&discriminator.property_name),
+        if strict { ".strict()" } else { "" }
+    );
+    ref_expr(name, &method, ctx)
+}
+
+fn literal_value(value: &EnumValue) -> String {
+    match value {
+        EnumValue::String(s) => quote(s),
+        EnumValue::Number(n) => n.to_string(),
+        EnumValue::Bool(b) => b.to_string(),
+        EnumValue::Null => "null".into(),
     }
 }
 

@@ -6,8 +6,11 @@ use openapiv3::{
 };
 use serde_json::Value;
 
+use crate::adapter::discriminator::narrow_inherited_children;
 use crate::adapter::model::*;
-use crate::adapter::validate::{SpecFindings, problems_message, validate_openapi};
+use crate::adapter::validate::{
+    SpecFindings, discriminator_findings, problems_message, validate_openapi,
+};
 use crate::config::Validation;
 use crate::error::{Error, Result};
 
@@ -20,14 +23,20 @@ pub fn parse_and_validate(
     validation: Validation,
 ) -> Result<(ParsedSpec, SpecFindings)> {
     let (doc, spec) = load_openapi_with_document(bytes)?;
-    let findings = match validation {
+    let mut findings = match validation {
         Validation::Off => SpecFindings::default(),
         Validation::Warn | Validation::Strict => validate_openapi(&spec, &doc),
     };
+    let parsed = convert_spec(spec)?;
+    if validation != Validation::Off {
+        let discriminators = discriminator_findings(&doc, &parsed);
+        findings.problems.extend(discriminators.problems);
+        findings.notes.extend(discriminators.notes);
+    }
     if validation == Validation::Strict && !findings.problems.is_empty() {
         return Err(Error::adapter(problems_message(&findings.problems)));
     }
-    Ok((convert_spec(spec)?, findings))
+    Ok((parsed, findings))
 }
 
 pub(crate) fn load_openapi(bytes: &[u8]) -> Result<OpenAPI> {
@@ -90,11 +99,16 @@ fn convert_spec(spec: OpenAPI) -> Result<ParsedSpec> {
     };
 
     let mut schemas = IndexMap::new();
+    let mut bases = IndexMap::new();
     if let Some(components) = &spec.components {
         for (name, schema_or_ref) in &components.schemas {
             schemas.insert(name.clone(), convert_ref_or_schema(schema_or_ref, name)?);
+            if let Some(discriminator) = base_discriminator(schema_or_ref) {
+                bases.insert(name.clone(), discriminator);
+            }
         }
     }
+    narrow_inherited_children(&mut schemas, &bases);
 
     let components = ComponentLookup::from_spec(&spec);
 
@@ -119,6 +133,25 @@ fn convert_spec(spec: OpenAPI) -> Result<ParsedSpec> {
         schemas,
         operations,
     })
+}
+
+fn base_discriminator(schema: &ReferenceOr<Schema>) -> Option<Discriminator> {
+    let ReferenceOr::Item(schema) = schema else {
+        return None;
+    };
+    let union = match &schema.schema_kind {
+        SchemaKind::OneOf { .. } | SchemaKind::AnyOf { .. } => true,
+        SchemaKind::Any(any) => !any.one_of.is_empty() || !any.any_of.is_empty(),
+        _ => false,
+    };
+    if union {
+        return None;
+    }
+    schema
+        .schema_data
+        .discriminator
+        .as_ref()
+        .map(convert_discriminator)
 }
 
 struct ComponentLookup<'a> {
@@ -740,7 +773,15 @@ fn convert_schema(schema: &Schema, hint_name: &str) -> Result<SchemaNode> {
                 .enumerate()
                 .map(|(i, v)| convert_ref_or_schema(v, &format!("{hint_name}AnyOf{i}")))
                 .collect::<Result<Vec<_>>>()?;
-            Ok(SchemaNode::AnyOf { items, nullable })
+            Ok(SchemaNode::AnyOf {
+                items,
+                nullable,
+                discriminator: schema
+                    .schema_data
+                    .discriminator
+                    .as_ref()
+                    .map(convert_discriminator),
+            })
         }
         SchemaKind::Not { .. } => Ok(SchemaNode::Unknown { description }),
         SchemaKind::Any(any_schema) => convert_any_schema(
@@ -791,7 +832,11 @@ fn convert_any_schema(
         }
         return Ok(SchemaNode::AllOf { items, nullable });
     }
-    if !any_schema.one_of.is_empty() {
+    let discriminator = schema_data
+        .discriminator
+        .as_ref()
+        .map(convert_discriminator);
+    let union = if !any_schema.one_of.is_empty() {
         let items = any_schema
             .one_of
             .iter()
@@ -800,16 +845,12 @@ fn convert_any_schema(
                 convert_ref_or_schema(schema, &format!("{hint_name}OneOf{index}"))
             })
             .collect::<Result<Vec<_>>>()?;
-        return Ok(SchemaNode::OneOf {
+        Some(SchemaNode::OneOf {
             items,
-            nullable,
-            discriminator: schema_data
-                .discriminator
-                .as_ref()
-                .map(convert_discriminator),
-        });
-    }
-    if !any_schema.any_of.is_empty() {
+            nullable: false,
+            discriminator,
+        })
+    } else if !any_schema.any_of.is_empty() {
         let items = any_schema
             .any_of
             .iter()
@@ -818,7 +859,30 @@ fn convert_any_schema(
                 convert_ref_or_schema(schema, &format!("{hint_name}AnyOf{index}"))
             })
             .collect::<Result<Vec<_>>>()?;
-        return Ok(SchemaNode::AnyOf { items, nullable });
+        Some(SchemaNode::AnyOf {
+            items,
+            nullable: false,
+            discriminator,
+        })
+    } else {
+        None
+    };
+    if let Some(mut union) = union {
+        if any_schema.properties.is_empty() {
+            set_root_nullable(&mut union, nullable);
+            return Ok(union);
+        }
+        let shared = openapiv3::ObjectType {
+            properties: any_schema.properties.clone(),
+            required: any_schema.required.clone(),
+            additional_properties: None,
+            min_properties: None,
+            max_properties: None,
+        };
+        return Ok(SchemaNode::AllOf {
+            items: vec![union, convert_object(&shared, hint_name, false, None)?],
+            nullable,
+        });
     }
 
     let object_type = openapiv3::ObjectType {

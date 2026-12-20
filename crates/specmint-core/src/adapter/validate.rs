@@ -3,8 +3,12 @@ use std::fmt;
 
 use openapiv3::{OpenAPI, Operation, Parameter, PathItem, ReferenceOr};
 use regex::Regex;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
+use crate::adapter::discriminator::{
+    declares_property, fixed_values, is_object_like, property_kind, resolve, typed_value,
+};
+use crate::adapter::model::{EnumValue, ParsedSpec, SchemaNode};
 use crate::naming::{Naming, is_identifier_name};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -368,6 +372,222 @@ fn data_kind(name: &str, child: &Value) -> Option<&'static str> {
         "enum" => Some("an enum value"),
         "const" => Some("a const value"),
         _ => None,
+    }
+}
+
+pub(crate) fn discriminator_findings(doc: &Value, spec: &ParsedSpec) -> SpecFindings {
+    let mut findings = SpecFindings::default();
+    visit_schema_nodes(doc, String::new(), false, &mut |map, loc| {
+        check_discriminator(map, loc, spec, &mut findings);
+    });
+    findings
+}
+
+fn visit_schema_nodes<'a, F>(value: &'a Value, loc: String, names: bool, visit: &mut F)
+where
+    F: FnMut(&'a Map<String, Value>, &str),
+{
+    match value {
+        Value::Object(map) => {
+            if !names {
+                visit(map, &loc);
+            }
+            for (name, child) in map {
+                let literal = matches!(
+                    name.as_str(),
+                    "example" | "examples" | "default" | "enum" | "const"
+                ) || name.starts_with("x-");
+                if !names && literal {
+                    continue;
+                }
+                let child_names = !names && child.is_object() && NAME_MAPS.contains(&name.as_str());
+                visit_schema_nodes(child, key(&loc, name), child_names, visit);
+            }
+        }
+        Value::Array(items) => {
+            for (i, child) in items.iter().enumerate() {
+                visit_schema_nodes(child, index(&loc, i), false, visit);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn check_discriminator(
+    map: &Map<String, Value>,
+    loc: &str,
+    spec: &ParsedSpec,
+    findings: &mut SpecFindings,
+) {
+    let Some(raw) = map.get("discriminator").and_then(Value::as_object) else {
+        return;
+    };
+    let Some(property) = raw.get("propertyName").and_then(Value::as_str) else {
+        return;
+    };
+    let schemas = &spec.schemas;
+    let mapping: Vec<(&String, String)> = raw
+        .get("mapping")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter_map(|(value, target)| Some((value, ref_name(target.as_str()?))))
+        .collect();
+    let union = ["oneOf", "anyOf"]
+        .into_iter()
+        .find_map(|keyword| Some((keyword, map.get(keyword)?.as_array()?)));
+    let base = schemas
+        .keys()
+        .find(|name| key(&key("components", "schemas"), name) == loc)
+        .filter(|_| union.is_none());
+    let mapping_loc = key(&key(loc, "discriminator"), "mapping");
+
+    if let Some(base) = base
+        && !declares_property(&SchemaNode::Ref { name: base.clone() }, property, schemas)
+    {
+        findings.problems.push(SpecProblem::new(
+            format!("`{base}` does not declare its discriminator property `{property}`"),
+            key(loc, "discriminator"),
+        ));
+    }
+
+    for (value, target) in &mapping {
+        let at = key(&mapping_loc, value);
+        if !schemas.contains_key(target) {
+            findings.problems.push(SpecProblem::new(
+                format!(
+                    "discriminator mapping `{value}` points at `{target}`, which is not a schema"
+                ),
+                at,
+            ));
+            continue;
+        }
+        if let Some((keyword, members)) = union
+            && !members
+                .iter()
+                .any(|member| member_ref(member).as_ref() == Some(target))
+        {
+            findings.problems.push(SpecProblem::new(
+                format!(
+                    "discriminator mapping `{value}` points at `{target}`, which is not one of the {keyword} members"
+                ),
+                at,
+            ));
+            continue;
+        }
+        if let Some(base) = base
+            && !extends(&schemas[target], base)
+        {
+            findings.problems.push(SpecProblem::new(
+                format!(
+                    "discriminator mapping `{value}` points at `{target}`, which does not extend `{base}`"
+                ),
+                at,
+            ));
+            continue;
+        }
+        let member = SchemaNode::Ref {
+            name: target.clone(),
+        };
+        let kind = property_kind(&member, property, schemas);
+        if let Some(fixed) = fixed_values(&member, property, schemas)
+            && !fixed.contains(&typed_value(value, kind))
+        {
+            let allowed: Vec<String> = fixed.iter().map(shown_value).collect();
+            findings.problems.push(SpecProblem::new(
+                format!(
+                    "discriminator value `{value}` maps to `{target}`, whose `{property}` allows only {}",
+                    allowed.join(", ")
+                ),
+                at,
+            ));
+        }
+    }
+
+    let Some((keyword, members)) = union else {
+        return;
+    };
+    for (i, member) in members.iter().enumerate() {
+        let at = index(&key(loc, keyword), i);
+        match member_ref(member) {
+            Some(name) => {
+                let Some(target) = resolve(&name, schemas) else {
+                    continue;
+                };
+                if !is_object_like(target, schemas) {
+                    findings.problems.push(not_an_object(property, at));
+                } else if !declares_property(
+                    &SchemaNode::Ref { name: name.clone() },
+                    property,
+                    schemas,
+                ) {
+                    findings.notes.push(SpecNote::new(
+                        format!(
+                            "`{name}` does not declare the discriminator property `{property}`"
+                        ),
+                        at,
+                    ));
+                }
+            }
+            None => {
+                let declared_type = member.get("type").and_then(Value::as_str);
+                if declared_type.is_some_and(|t| t != "object") {
+                    findings.problems.push(not_an_object(property, at));
+                } else if member
+                    .get("properties")
+                    .and_then(Value::as_object)
+                    .is_none_or(|properties| !properties.contains_key(property))
+                {
+                    findings.notes.push(SpecNote::new(
+                        format!(
+                            "an inline member does not declare the discriminator property `{property}`"
+                        ),
+                        at,
+                    ));
+                }
+            }
+        }
+    }
+}
+
+fn not_an_object(property: &str, location: String) -> SpecProblem {
+    SpecProblem::new(
+        format!(
+            "a member that is not an object cannot carry the discriminator property `{property}`"
+        ),
+        location,
+    )
+}
+
+fn member_ref(member: &Value) -> Option<String> {
+    member.get("$ref").and_then(Value::as_str).map(ref_name)
+}
+
+fn ref_name(reference: &str) -> String {
+    reference
+        .rsplit('/')
+        .next()
+        .unwrap_or(reference)
+        .trim()
+        .to_string()
+}
+
+fn extends(schema: &SchemaNode, base: &str) -> bool {
+    match schema {
+        SchemaNode::Ref { name } => name == base,
+        SchemaNode::AllOf { items, .. } => items
+            .iter()
+            .any(|item| matches!(item, SchemaNode::Ref { name } if name == base)),
+        _ => false,
+    }
+}
+
+fn shown_value(value: &EnumValue) -> String {
+    match value {
+        EnumValue::String(s) => format!("`{s}`"),
+        EnumValue::Number(n) => format!("`{n}`"),
+        EnumValue::Bool(b) => format!("`{b}`"),
+        EnumValue::Null => "`null`".into(),
     }
 }
 

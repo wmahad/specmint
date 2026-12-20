@@ -310,8 +310,13 @@ fn write_schema_factory(
                 "export function {factory}(\n  overrides?: DeepPartial<{type_name}>,\n): {type_name} {{"
             );
             let item_path = TypePath::new(type_name).item();
-            let faker_ctx = FakerCtx::for_schema(root_schema_name, ctx.cycles, ctx.factory_names)
-                .with_type(Some(&item_path));
+            let faker_ctx = FakerCtx::for_schema(
+                root_schema_name,
+                ctx.cycles,
+                ctx.factory_names,
+                ctx.schema_types,
+            )
+            .with_type(Some(&item_path));
             let item_expr = match items.as_ref() {
                 SchemaNode::Ref { name } => {
                     let item_factory = ctx.factory_names.name(&naming.schema_value_name(name));
@@ -331,8 +336,13 @@ fn write_schema_factory(
         }
         _ => {
             let type_path = TypePath::new(type_name);
-            let faker_ctx = FakerCtx::for_schema(root_schema_name, ctx.cycles, ctx.factory_names)
-                .with_type(Some(&type_path));
+            let faker_ctx = FakerCtx::for_schema(
+                root_schema_name,
+                ctx.cycles,
+                ctx.factory_names,
+                ctx.schema_types,
+            )
+            .with_type(Some(&type_path));
             let defaults = faker_expr(schema, naming, schemas, faker_ctx);
             let pagination = Pagination::detect(schema, schemas);
             let _ = writeln!(

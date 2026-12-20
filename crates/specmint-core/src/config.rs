@@ -226,6 +226,16 @@ impl JsonSchema for DefaultBanner {
 pub struct AdapterConfig {
     #[serde(default)]
     pub validate: Validation,
+    #[serde(default)]
+    pub discriminator: DiscriminatorMode,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum DiscriminatorMode {
+    #[default]
+    Preserve,
+    Propagate,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

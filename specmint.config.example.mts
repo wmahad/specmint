@@ -13,7 +13,7 @@ export default defineConfig({
     footer: "// {title} {version}, from {source}",
   },
 
-  adapter: { validate: true },
+  adapter: { validate: true, discriminator: "preserve" },
 
   include: [{ type: "tag", pattern: "pet" }],
   exclude: [{ type: "operationId", pattern: /^delete/i }],

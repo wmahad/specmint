@@ -6,6 +6,7 @@ export type Input =
 export type DefaultBanner = "simple" | "full" | false;
 export type ImportExtension = "" | ".js" | ".ts";
 export type Validation = boolean | "strict";
+export type DiscriminatorMode = "preserve" | "propagate";
 export type CaseStyle = "PascalCase" | "CamelCase" | "SnakeCase";
 export type EnumMemberStrategy = "kubbCompat" | "case" | "preserve";
 export type OverrideKind = "schemaName" | "operationId";
@@ -129,6 +130,7 @@ export interface ExtensionMap {
 }
 export interface AdapterConfig {
   validate?: Validation;
+  discriminator?: DiscriminatorMode;
 }
 export interface NamingConfig {
   schema?: IdentNamingRule;
