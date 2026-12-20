@@ -194,3 +194,26 @@ test("Ctrl+C stops watching with exit code 0", { skip: process.platform === "win
 
   assert.equal(await watch.exited(), 0);
 });
+
+test("a rerun prints spec problems, then plugin warnings, then notes", async (t) => {
+  const dir = project({ ...CONFIG, plugins: { ts: true, zod: true } });
+  const watch = new Watch(dir, ["--plugins", "zod"]);
+  t.after(() => watch.stop());
+  await watch.untilWatching();
+
+  copyFileSync(
+    path.join(path.dirname(tinySpec), "findings.openapi.yaml"),
+    path.join(dir, "spec.yaml"),
+  );
+  assert.deepEqual(await watch.until((line) => "out" in line), [
+    { err: "specmint: spec.yaml changed" },
+    { err: 'warning: duplicate operationId `listPets` (at paths["/owners"].get.operationId)' },
+    {
+      err: "warning: zod.ts imports its cycle types from types.ts, which the `ts` plugin writes, but `ts` is not in this run. Generate types.ts too or the import will not resolve",
+    },
+    {
+      err: "note: $ref `#/components/schemas/Pet` inside example data is literal; OpenAPI doesn't follow it (at components.schemas.Pet.example)",
+    },
+    { out: path.join(dir, "gen", "zod.ts") },
+  ]);
+});

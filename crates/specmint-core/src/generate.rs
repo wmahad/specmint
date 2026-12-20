@@ -213,8 +213,14 @@ fn run_hash(spec_hash: &str, config: &Config, selection: &Selection) -> String {
 
 impl GenerateReport {
     pub fn findings(&self) -> Vec<String> {
-        let problems = self.problems.iter().map(|problem| format!("warning: {problem}"));
-        let warnings = self.warnings.iter().map(|warning| format!("warning: {warning}"));
+        let problems = self
+            .problems
+            .iter()
+            .map(|problem| format!("warning: {problem}"));
+        let warnings = self
+            .warnings
+            .iter()
+            .map(|warning| format!("warning: {warning}"));
         let notes = self.notes.iter().map(|note| format!("note: {note}"));
         problems.chain(warnings).chain(notes).collect()
     }

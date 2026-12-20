@@ -253,3 +253,38 @@ fn ctrl_c_stops_watching_with_exit_code_zero() {
     };
     assert_eq!(exit.code(), Some(0));
 }
+
+#[test]
+fn a_rerun_prints_problems_then_plugin_warnings_then_notes() {
+    let (dir, spec) = project();
+    std::fs::write(
+        dir.path().join("specmint.config.json"),
+        r#"{"input":"spec.yaml","cache":{"dir":".cache"},"output":{"path":"gen"},"plugins":{"ts":true,"zod":true}}"#,
+    )
+    .unwrap();
+    let watch = Watch::start(dir.path(), &["--plugins", "zod"]);
+    watch.until_watching();
+
+    std::fs::copy(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../specmint-core/tests/fixtures/findings.openapi.yaml"),
+        &spec,
+    )
+    .unwrap();
+    assert_eq!(
+        watch.until(|line| line == &out("gen/zod.ts")),
+        vec![
+            err("specmint: spec.yaml changed"),
+            err(
+                r#"warning: duplicate operationId `listPets` (at paths["/owners"].get.operationId)"#
+            ),
+            err(
+                "warning: zod.ts imports its cycle types from types.ts, which the `ts` plugin writes, but `ts` is not in this run. Generate types.ts too or the import will not resolve"
+            ),
+            err(
+                "note: $ref `#/components/schemas/Pet` inside example data is literal; OpenAPI doesn't follow it (at components.schemas.Pet.example)"
+            ),
+            out("gen/zod.ts"),
+        ]
+    );
+}
