@@ -89,7 +89,8 @@ jobs:
             flags: --use-napi-cross
           - host: ubuntu-latest
             target: aarch64-unknown-linux-gnu
-            flags: --use-napi-cross
+            build_target: aarch64-unknown-linux-gnu.2.17
+            flags: -x
           - host: ubuntu-latest
             target: x86_64-unknown-linux-musl
             flags: -x
@@ -114,17 +115,17 @@ jobs:
         with:
           key: ${{ matrix.settings.target }}
       - uses: mlugg/setup-zig@v2.2.1
-        if: contains(matrix.settings.target, 'musl')
+        if: matrix.settings.flags == '-x'
         with:
           version: 0.15.2
       - uses: taiki-e/install-action@v2.91.5
-        if: contains(matrix.settings.target, 'musl')
+        if: matrix.settings.flags == '-x'
         with:
           tool: cargo-zigbuild
       - run: pnpm install --frozen-lockfile
       - name: Build the native addon
         shell: bash
-        run: pnpm --filter specmint run build:native --target ${{ matrix.settings.target }} ${{ matrix.settings.flags }}
+        run: pnpm --filter specmint run build:native --target ${{ matrix.settings.build_target || matrix.settings.target }} ${{ matrix.settings.flags }}
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: bindings-${{ matrix.settings.target }}
