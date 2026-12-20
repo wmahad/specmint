@@ -1,0 +1,146 @@
+import assert from "node:assert/strict";
+import { type ChildProcess, spawn } from "node:child_process";
+import { copyFileSync, mkdtempSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { createInterface } from "node:readline";
+import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+
+const packageDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const cli = path.join(packageDir, "dist", "cli.mjs");
+const tinySpec = path.join(packageDir, "..", "..", "crates", "specmint-core", "tests", "fixtures", "tiny.openapi.yaml");
+const CONFIG = { input: "spec.yaml", cache: { dir: ".cache" }, output: { path: "gen" }, plugins: { ts: true } };
+
+type Line = { out: string } | { err: string };
+
+class Watch {
+  readonly child: ChildProcess;
+  readonly #lines: Line[] = [];
+  #wake: (() => void) | undefined;
+
+  constructor(cwd: string, args: string[] = []) {
+    this.child = spawn(process.execPath, [cli, "--watch", ...args], { cwd, stdio: ["ignore", "pipe", "pipe"] });
+    const read = (stream: NodeJS.ReadableStream, wrap: (text: string) => Line) =>
+      createInterface({ input: stream }).on("line", (text) => {
+        this.#lines.push(wrap(text));
+        this.#wake?.();
+      });
+    read(this.child.stdout!, (out) => ({ out }));
+    read(this.child.stderr!, (err) => ({ err }));
+  }
+
+  async until(wanted: (line: Line) => boolean): Promise<Line[]> {
+    const deadline = Date.now() + 10_000;
+    const seen: Line[] = [];
+    while (Date.now() < deadline) {
+      const line = this.#lines.shift();
+      if (!line) {
+        await Promise.race([new Promise<void>((resolve) => (this.#wake = resolve)), delay(100)]);
+        continue;
+      }
+      seen.push(line);
+      if (wanted(line)) return seen;
+    }
+    assert.fail(`timed out; saw ${JSON.stringify(seen, null, 2)}`);
+  }
+
+  async untilWatching(): Promise<Line[]> {
+    const seen = await this.until((line) => "err" in line && line.err.startsWith("specmint: watching"));
+    await delay(500);
+    return seen;
+  }
+
+  stop(): void {
+    this.child.kill();
+  }
+}
+
+function project(config: string | object = CONFIG, name = "specmint.config.json") {
+  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "specmint-watch-")));
+  copyFileSync(tinySpec, path.join(dir, "spec.yaml"));
+  writeFileSync(path.join(dir, name), typeof config === "string" ? config : JSON.stringify(config));
+  return dir;
+}
+
+test("editing the spec regenerates, and a save with no real change writes nothing", async (t) => {
+  const dir = project();
+  const spec = path.join(dir, "spec.yaml");
+  const types = path.join(dir, "gen", "types.ts");
+  const watch = new Watch(dir);
+  t.after(() => watch.stop());
+
+  assert.deepEqual(await watch.untilWatching(), [
+    { out: types },
+    { err: "specmint: watching specmint.config.json, spec.yaml" },
+  ]);
+
+  const edited = readFileSync(spec, "utf8").replaceAll("Pet", "Animal");
+  writeFileSync(spec, edited);
+  assert.deepEqual(await watch.until((line) => "out" in line), [
+    { err: "specmint: spec.yaml changed" },
+    { out: types },
+  ]);
+  assert.match(readFileSync(types, "utf8"), /Animal/);
+
+  const written = statSync(types).mtimeMs;
+  writeFileSync(spec, edited);
+  const seen = await watch.until((line) => "err" in line && line.err.includes("unchanged"));
+  assert.deepEqual(seen[0], { err: "specmint: spec.yaml changed" });
+  assert.ok(!seen.some((line) => "out" in line));
+  assert.equal(statSync(types).mtimeMs, written);
+});
+
+test("a failed run prints the error and keeps watching", async (t) => {
+  const dir = project();
+  const config = path.join(dir, "specmint.config.json");
+  const watch = new Watch(dir);
+  t.after(() => watch.stop());
+  await watch.untilWatching();
+
+  writeFileSync(config, "{ not json");
+  const broken = await watch.untilWatching();
+  assert.deepEqual(broken[0], { err: "specmint: specmint.config.json changed" });
+  assert.match("err" in broken[1]! ? broken[1].err : "", /^error: /);
+  assert.deepEqual(broken.at(-1), { err: "specmint: watching specmint.config.json" });
+
+  writeFileSync(config, JSON.stringify({ ...CONFIG, cache: { dir: ".cache2" } }));
+  assert.deepEqual(await watch.untilWatching(), [
+    { err: "specmint: specmint.config.json changed" },
+    { out: path.join(dir, "gen", "types.ts") },
+    { err: "specmint: watching specmint.config.json, spec.yaml" },
+  ]);
+});
+
+test("editing a TypeScript config imports it again", async (t) => {
+  const source = (out: string) => `export default ${JSON.stringify({ ...CONFIG, output: { path: out } })};\n`;
+  const dir = project(source("gen"), "specmint.config.mts");
+  const watch = new Watch(dir);
+  t.after(() => watch.stop());
+  assert.deepEqual((await watch.untilWatching()).at(-1), { err: "specmint: watching specmint.config.mts, spec.yaml" });
+
+  writeFileSync(path.join(dir, "specmint.config.mts"), source("out"));
+  assert.deepEqual(await watch.until((line) => "out" in line), [
+    { err: "specmint: specmint.config.mts changed" },
+    { out: path.join(dir, "out", "types.ts") },
+  ]);
+});
+
+test("a remote input says only the config is watched", async (t) => {
+  const dir = project({ ...CONFIG, input: "http://127.0.0.1:9/openapi.yaml" });
+  const watch = new Watch(dir);
+  t.after(() => watch.stop());
+
+  const seen = await watch.untilWatching();
+
+  assert.ok(
+    seen.some(
+      (line) =>
+        "err" in line &&
+        line.err === "specmint: http://127.0.0.1:9/openapi.yaml is not a local file, so only the config is watched",
+    ),
+    JSON.stringify(seen),
+  );
+  assert.deepEqual(seen.at(-1), { err: "specmint: watching specmint.config.json" });
+});

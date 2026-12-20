@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -41,6 +41,7 @@ Options:
       --plugins <names>    Comma-separated plugins to run, ignoring the config's on/off switches
       --force              Regenerate even when the spec is unchanged
       --timings            Print how long each stage took
+  -w, --watch              Generate again whenever the config or a local spec file changes
   -v, --version            Print the version
   -h, --help               Print this help`;
 
@@ -51,6 +52,7 @@ const OPTIONS = {
   plugins: { type: "string" },
   force: { type: "boolean" },
   timings: { type: "boolean" },
+  watch: { type: "boolean", short: "w" },
   version: { type: "boolean", short: "v" },
   help: { type: "boolean", short: "h" },
 } as const;
@@ -103,16 +105,18 @@ function explainImportError(err: NodeJS.ErrnoException, configPath: string): str
   return `failed to load ${configPath}: ${err.message}`;
 }
 
-async function loadJsConfig(configPath: string): Promise<string> {
+async function loadJsConfig(configPath: string, reload: number): Promise<string> {
+  const url = pathToFileURL(configPath);
+  if (reload > 0) url.search = `?reload=${reload}`;
   let mod: { default?: unknown };
   try {
-    mod = (await import(pathToFileURL(configPath).href)) as { default?: unknown };
+    mod = (await import(url.href)) as { default?: unknown };
   } catch (err) {
-    fail(explainImportError(err as NodeJS.ErrnoException, configPath));
+    throw new Error(explainImportError(err as NodeJS.ErrnoException, configPath));
   }
   const config = mod.default;
   if (typeof config !== "object" || config === null || Array.isArray(config)) {
-    fail(`${configPath} must have a default export that is a config object.`);
+    throw new Error(`${configPath} must have a default export that is a config object.`);
   }
   return JSON.stringify(config, (_key, value: unknown) => (value instanceof RegExp ? regexPattern(value) : value));
 }
@@ -122,8 +126,80 @@ function regexPattern(regex: RegExp): string {
   return flags ? `(?${flags})${regex.source}` : regex.source;
 }
 
-async function configJson(configPath: string): Promise<string | undefined> {
-  return configPath.endsWith(".json") ? undefined : await loadJsConfig(configPath);
+async function configJson(configPath: string, reload = 0): Promise<string | undefined> {
+  return configPath.endsWith(".json") ? undefined : await loadJsConfig(configPath, reload);
+}
+
+async function configJsonOrFail(configPath: string): Promise<string | undefined> {
+  try {
+    return await configJson(configPath);
+  } catch (err) {
+    fail((err as Error).message);
+  }
+}
+
+function printReport(report: Binding.GenerateReportJs, silent: boolean, timings: boolean | undefined): void {
+  if (!silent) for (const finding of report.findings) console.error(finding);
+  if (timings || (report.skipped && !silent)) console.error(report.summary);
+  if (!silent && !report.skipped) for (const file of report.written) console.log(file);
+}
+
+function shown(files: string[]): string {
+  const bases = [process.cwd(), realpathSync(process.cwd())];
+  return files
+    .map((file) => {
+      const base = bases.find((dir) => file.startsWith(dir + path.sep));
+      return base ? path.relative(base, file) : file;
+    })
+    .join(", ");
+}
+
+async function watchAndGenerate(options: Binding.GenerateOptionsJs, timings: boolean | undefined): Promise<never> {
+  const binding = loadBinding();
+  const silent = options.logLevel === "silent";
+  const changes: string[][] = [];
+  let wake: (() => void) | undefined;
+  const watcher = new binding.Watcher((changed) => {
+    changes.push(changed);
+    wake?.();
+  });
+  let force = options.force;
+  let announced: string | undefined;
+  for (let reload = 0; ; reload++) {
+    let json: string | undefined;
+    let loadError: Error | undefined;
+    try {
+      json = await configJson(options.configPath, reload);
+    } catch (err) {
+      loadError = err as Error;
+    }
+    const targets = binding.watchTargets({ configPath: options.configPath, configJson: json, input: options.input });
+    try {
+      watcher.watch(targets.files);
+    } catch (err) {
+      console.error(`error: ${(err as Error).message}`);
+    }
+    try {
+      if (loadError) throw loadError;
+      printReport(binding.generate({ ...options, configJson: json, force }), silent, timings);
+    } catch (err) {
+      console.error(`error: ${(err as Error).message}`);
+    }
+    force = undefined;
+    const announcement = [
+      ...(targets.unwatchedInput
+        ? [`specmint: ${targets.unwatchedInput} is not a local file, so only the config is watched`]
+        : []),
+      `specmint: watching ${shown(targets.files)}`,
+    ].join("\n");
+    if (!silent && announcement !== announced) console.error(announcement);
+    announced = announcement;
+
+    while (changes.length === 0) await new Promise<void>((resolve) => (wake = resolve));
+    wake = undefined;
+    const changed = [...new Set(changes.splice(0).flat())].sort();
+    if (!silent) console.error(`specmint: ${shown(changed)} changed`);
+  }
 }
 
 function validate(options: Binding.ValidateOptionsJs): void {
@@ -160,13 +236,13 @@ async function main(): Promise<void> {
 
   const configPath = findConfig(process.cwd(), values.config);
   if (isValidate) {
-    for (const flag of ["mode", "plugins", "force", "timings"] as const) {
+    for (const flag of ["mode", "plugins", "force", "timings", "watch"] as const) {
       if (values[flag] !== undefined) fail(`--${flag} is not a validate option`, 2);
     }
     if (!configPath && !inputs[0]) fail(`pass a spec to validate, or run it next to a ${CONFIG_NAMES.join(", ")}`);
     validate({
       configPath,
-      configJson: configPath ? await configJson(configPath) : undefined,
+      configJson: configPath ? await configJsonOrFail(configPath) : undefined,
       input: inputs[0],
       cacheDirWithoutConfig: path.join(tmpdir(), "specmint-validate"),
       logLevel: values["log-level"],
@@ -176,13 +252,14 @@ async function main(): Promise<void> {
   if (!configPath) fail(`no ${CONFIG_NAMES.join(", ")} found in ${process.cwd()}`);
   const options: Binding.GenerateOptionsJs = {
     configPath,
-    configJson: await configJson(configPath),
+    configJson: values.watch ? undefined : await configJsonOrFail(configPath),
     input: inputs[0],
     mode: values.mode,
     plugins: values.plugins?.split(",").map((name) => name.trim()),
     force: values.force,
     logLevel: values["log-level"],
   };
+  if (values.watch) await watchAndGenerate(options, values.timings);
 
   let report: Binding.GenerateReportJs;
   try {
@@ -190,14 +267,7 @@ async function main(): Promise<void> {
   } catch (err) {
     fail((err as Error).message);
   }
-  const silent = values["log-level"] === "silent";
-  if (!silent) {
-    for (const problem of report.problems) console.error(`warning: ${problem.text}`);
-    for (const warning of report.warnings) console.error(`warning: ${warning}`);
-    for (const note of report.notes) console.error(`note: ${note.text}`);
-  }
-  if (values.timings || (report.skipped && !silent)) console.error(report.summary);
-  if (!silent && !report.skipped) for (const file of report.written) console.log(file);
+  printReport(report, values["log-level"] === "silent", values.timings);
 }
 
 await main();

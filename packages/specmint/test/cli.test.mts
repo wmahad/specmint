@@ -34,7 +34,7 @@ function run(cwd: string, ...args: string[]) {
 test("--help lists every flag", () => {
   const { code, stdout } = run(packageDir, "--help");
   assert.equal(code, 0);
-  for (const flag of ["validate", "--config", "--log-level", "--mode", "--plugins", "--force", "--timings", "--version", "--help", "input"]) {
+  for (const flag of ["validate", "--config", "--log-level", "--mode", "--plugins", "--force", "--timings", "--watch", "--version", "--help", "input"]) {
     assert.match(stdout, new RegExp(flag), `${flag} missing from --help`);
   }
 });

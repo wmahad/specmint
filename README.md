@@ -163,6 +163,9 @@ pnpm specmint ./openapi.yaml --force   # read this spec instead of the config's 
 | `--plugins <names>` | Comma-separated plugins to run, ignoring the config's on/off switches |
 | `--force` | Regenerate even when the spec and config are unchanged |
 | `--timings` | Print how long each stage took |
+| `-w, --watch` | Generate again whenever the config or a local spec file changes |
+
+`--watch` generates once, then again about 200 ms after the config file or a local spec file is saved. A save that changes nothing in the parsed spec or config writes no files. A failed run prints its error and keeps watching, so fix the file and save again. A URL or git spec is not watched (the config still is), and neither are files a TS or JS config imports. `--force` applies to the first run only. Ctrl+C stops it.
 
 `specmint validate [input]` checks a spec without generating anything, like `kubb validate`. It reads the input argument (a file, URL or git input), or else the config's `input` (`-c` picks the config). It prints each spec problem to stderr as an error and exits 1 when there is any, or prints `specmint: <input> is valid` and exits 0; notes are printed too and never change the exit code. It takes `-c` and `-l` (`silent` prints only the spec problems), and the Rust CLI takes the same flags:
 
