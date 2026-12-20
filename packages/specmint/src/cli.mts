@@ -27,8 +27,8 @@ Generates TypeScript files from an OpenAPI spec.
 
 Commands:
   validate                 Check the spec for problems without generating anything.
-                           Exits 0 when it has none, 1 when it has some.
-                           Takes -c and -l; silent prints only the problems
+                           Exits 0 when it has none, 1 when it has some; notes never change it.
+                           Takes -c and -l; silent prints only the problems, not notes
 
 Arguments:
   input                    Spec file, URL or git+<repo>#<ref>:<path> to read instead of the config's input
@@ -135,6 +135,7 @@ function validate(options: Binding.ValidateOptionsJs): void {
     fail((err as Error).message);
   }
   for (const problem of report.problems) console.error(`error: ${problem.text}`);
+  if (!silent) for (const note of report.notes) console.error(`note: ${note.text}`);
   if (report.valid) {
     if (!silent) console.log(`specmint: ${report.input} is valid`);
     return;
@@ -190,7 +191,10 @@ async function main(): Promise<void> {
     fail((err as Error).message);
   }
   const silent = values["log-level"] === "silent";
-  if (!silent) for (const problem of report.problems) console.error(`warning: ${problem.text}`);
+  if (!silent) {
+    for (const problem of report.problems) console.error(`warning: ${problem.text}`);
+    for (const note of report.notes) console.error(`note: ${note.text}`);
+  }
   if (values.timings || (report.skipped && !silent)) console.error(report.summary);
   if (!silent && !report.skipped) for (const file of report.written) console.log(file);
 }

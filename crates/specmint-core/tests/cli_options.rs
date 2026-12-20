@@ -52,6 +52,7 @@ fn the_summary_gives_each_stage_in_milliseconds_and_says_when_emit_was_skipped()
         source_is_remote: true,
         schema_bytes: 3_000,
         problems: vec![],
+        notes: vec![],
     };
     assert_eq!(
         report.summary(),

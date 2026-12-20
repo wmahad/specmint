@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use tempfile::{TempDir, tempdir};
 
-use specmint::adapter::SpecProblem;
+use specmint::adapter::{SpecNote, SpecProblem};
 use specmint::generate::{ConfigSource, GenerateOptions, GenerateReport, generate};
 use specmint::validate::{ValidateOptions, validate};
 
@@ -147,4 +147,64 @@ fn validate_reads_the_configs_input_when_given_none() {
         report.input,
         fixture("tiny.openapi.yaml").display().to_string()
     );
+}
+
+fn notes_spec_notes() -> Vec<SpecNote> {
+    vec![
+        SpecNote {
+            message: "unresolved $ref `#/components/x-docs/Pets` in extension `x-docs` (no components/x-docs/Pets)".into(),
+            location: r#"paths["/pets"].get["x-docs"]"#.into(),
+        },
+        SpecNote {
+            message: "$ref `#/components/schemas/Pet` inside example data is literal; OpenAPI doesn't follow it".into(),
+            location: "components.schemas.Pet.example".into(),
+        },
+    ]
+}
+
+#[test]
+fn notes_are_reported_apart_from_spec_problems() {
+    let (_dir, config_path) = project("notes.openapi.yaml", serde_json::json!({}));
+
+    let report = run(&config_path).unwrap();
+
+    assert_eq!(report.problems, []);
+    assert_eq!(report.notes, notes_spec_notes());
+}
+
+#[test]
+fn notes_do_not_fail_strict_validation() {
+    let (dir, config_path) = project(
+        "notes.openapi.yaml",
+        serde_json::json!({ "validate": "strict" }),
+    );
+
+    let report = run(&config_path).unwrap();
+
+    assert_eq!(report.notes, notes_spec_notes());
+    assert!(dir.path().join("gen/types.ts").exists());
+}
+
+#[test]
+fn validation_off_reports_no_notes() {
+    let (_dir, config_path) = project(
+        "notes.openapi.yaml",
+        serde_json::json!({ "validate": false }),
+    );
+
+    assert_eq!(run(&config_path).unwrap().notes, []);
+}
+
+#[test]
+fn a_spec_with_only_notes_is_valid() {
+    let cache = tempdir().unwrap();
+    let report = validate(ValidateOptions {
+        config: None,
+        input: Some(fixture("notes.openapi.yaml").display().to_string()),
+        cache_dir_without_config: cache.path().to_path_buf(),
+    })
+    .unwrap();
+
+    assert!(report.is_valid());
+    assert_eq!(report.notes, notes_spec_notes());
 }

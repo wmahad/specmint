@@ -4,7 +4,9 @@ use std::time::{Duration, Instant};
 use sha2::{Digest, Sha256};
 use tracing::info;
 
-use crate::adapter::{SpecProblem, naming_problems, parse_and_validate, problems_message};
+use crate::adapter::{
+    SpecNote, SpecProblem, naming_problems, parse_and_validate, problems_message,
+};
 use crate::config::{Config, GenerateMode, Validation};
 use crate::error::{Error, Result};
 use crate::input::Input;
@@ -68,6 +70,7 @@ pub struct GenerateReport {
     pub source_is_remote: bool,
     pub schema_bytes: usize,
     pub problems: Vec<SpecProblem>,
+    pub notes: Vec<SpecNote>,
 }
 
 pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
@@ -104,7 +107,7 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
     }
 
     let t1 = Instant::now();
-    let (spec, mut problems) = parse_and_validate(&schema.bytes, config.adapter.validate)?;
+    let (spec, mut findings) = parse_and_validate(&schema.bytes, config.adapter.validate)?;
     let spec = spec_filter.apply(spec);
     let naming =
         Naming::new(config.naming.clone())?.with_schemas(spec.schemas.keys().map(String::as_str));
@@ -113,7 +116,7 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
         if config.adapter.validate == Validation::Strict && !collisions.is_empty() {
             return Err(Error::adapter(problems_message(&collisions)));
         }
-        problems.extend(collisions);
+        findings.problems.extend(collisions);
     }
     timings.parse = t1.elapsed();
     let spec_hash = spec.content_hash();
@@ -146,7 +149,8 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
             from_cache: schema.from_cache,
             source_is_remote,
             schema_bytes: schema.bytes.len(),
-            problems,
+            problems: findings.problems,
+            notes: findings.notes,
         });
     }
 
@@ -178,7 +182,8 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
         from_cache: schema.from_cache,
         source_is_remote,
         schema_bytes: schema.bytes.len(),
-        problems,
+        problems: findings.problems,
+        notes: findings.notes,
     })
 }
 

@@ -116,3 +116,46 @@ fn validate_exits_0_on_a_valid_spec_and_silent_prints_nothing() {
         "without a config, validate caches outside the current folder"
     );
 }
+
+const EXTENSION_NOTE: &str = r#"unresolved $ref `#/components/x-docs/Pets` in extension `x-docs` (no components/x-docs/Pets) (at paths["/pets"].get["x-docs"])"#;
+const EXAMPLE_NOTE: &str = "$ref `#/components/schemas/Pet` inside example data is literal; OpenAPI doesn't follow it (at components.schemas.Pet.example)";
+
+#[test]
+fn generate_prints_each_note_and_strict_still_writes_the_files() {
+    for validate in ["true", r#""strict""#] {
+        let dir = project("notes.openapi.yaml", validate);
+
+        let loud = run(dir.path(), &["generate", "--force"]);
+        assert_eq!(loud.code, Some(0), "{validate}");
+        assert_eq!(loud.stdout, "gen/types.ts\n");
+        assert_eq!(
+            loud.stderr,
+            format!("note: {EXTENSION_NOTE}\nnote: {EXAMPLE_NOTE}\n")
+        );
+
+        let silent = run(dir.path(), &["generate", "--force", "-l", "silent"]);
+        assert_eq!(
+            (silent.code, silent.stdout.as_str(), silent.stderr.as_str()),
+            (Some(0), "", "")
+        );
+    }
+}
+
+#[test]
+fn validate_prints_notes_and_exits_0_when_a_spec_has_only_notes() {
+    let dir = project("notes.openapi.yaml", "true");
+
+    let loud = run(dir.path(), &["validate"]);
+    assert_eq!(loud.code, Some(0));
+    assert_eq!(loud.stdout, "specmint: spec.yaml is valid\n");
+    assert_eq!(
+        loud.stderr,
+        format!("note: {EXTENSION_NOTE}\nnote: {EXAMPLE_NOTE}\n")
+    );
+
+    let silent = run(dir.path(), &["validate", "-l", "silent"]);
+    assert_eq!(
+        (silent.code, silent.stdout.as_str(), silent.stderr.as_str()),
+        (Some(0), "", "")
+    );
+}
