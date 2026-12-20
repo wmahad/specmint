@@ -4,7 +4,9 @@ use std::time::{Duration, Instant};
 use sha2::{Digest, Sha256};
 use tracing::info;
 
-use crate::adapter::{SpecNote, SpecProblem, naming_problems, parse_and_validate, problems_message};
+use crate::adapter::{
+    SpecNote, SpecProblem, naming_problems, parse_and_validate, problems_message,
+};
 use crate::config::{Config, GenerateMode, Validation};
 use crate::error::{Error, Result};
 use crate::input::Input;

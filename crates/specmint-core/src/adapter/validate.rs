@@ -263,6 +263,8 @@ enum Scope<'a> {
     Example,
     Data(&'static str),
     Extension(&'a str),
+    ExtensionExamples(&'a str),
+    ExtensionExample(&'a str),
 }
 
 const NAME_MAPS: [&str; 17] = [
@@ -292,7 +294,9 @@ fn collect_refs<'a>(value: &'a Value, loc: String, scope: Scope<'a>, out: &mut V
                 Scope::NameMap(_) => None,
                 Scope::Node | Scope::Example => Some(Place::Reference),
                 Scope::Data(kind) => Some(Place::Data(kind)),
-                Scope::Extension(name) => Some(Place::Extension(name)),
+                Scope::Extension(name)
+                | Scope::ExtensionExamples(name)
+                | Scope::ExtensionExample(name) => Some(Place::Extension(name)),
             };
             if let (Some(place), Some(Value::String(reference))) = (place, map.get("$ref")) {
                 out.push(Found {
@@ -303,7 +307,17 @@ fn collect_refs<'a>(value: &'a Value, loc: String, scope: Scope<'a>, out: &mut V
             }
             for (name, child) in map {
                 let child_scope = match scope {
-                    Scope::Data(_) | Scope::Extension(_) => scope,
+                    Scope::Data(_) => scope,
+                    Scope::Extension(ext) => match data_kind(name, child) {
+                        Some(kind) => Scope::Data(kind),
+                        None if name == "examples" && child.is_object() => {
+                            Scope::ExtensionExamples(ext)
+                        }
+                        None => scope,
+                    },
+                    Scope::ExtensionExamples(ext) => Scope::ExtensionExample(ext),
+                    Scope::ExtensionExample(_) if name == "value" => Scope::Data("example data"),
+                    Scope::ExtensionExample(ext) => Scope::Extension(ext),
                     Scope::NameMap(kind) => {
                         if name.starts_with("x-") && matches!(kind, "paths" | "responses") {
                             Scope::Extension(name)
@@ -333,6 +347,9 @@ fn collect_refs<'a>(value: &'a Value, loc: String, scope: Scope<'a>, out: &mut V
         Value::Array(items) => {
             let item_scope = match scope {
                 Scope::Data(_) | Scope::Extension(_) => scope,
+                Scope::ExtensionExamples(ext) | Scope::ExtensionExample(ext) => {
+                    Scope::Extension(ext)
+                }
                 Scope::Node | Scope::NameMap(_) | Scope::Example => Scope::Node,
             };
             for (i, child) in items.iter().enumerate() {
@@ -820,6 +837,7 @@ paths:
       operationId: list
       x-found: {{ $ref: '#/info' }}
       x-deep: {{ example: [{{ $ref: '#/components/schemas/Missing' }}] }}
+      x-plain: {{ nested: [{{ $ref: '#/nope' }}] }}
       x-remote: {{ $ref: 'other.yaml#/Pet' }}
       responses:
         x-responses: {{ $ref: '#/nope' }}
@@ -834,9 +852,14 @@ paths:
                     "unresolved $ref `#/nope` in extension `x-paths` (no nope)",
                     r#"paths["x-paths"]"#,
                 ),
-                SpecNote::new(
-                    "unresolved $ref `#/components/schemas/Missing` in extension `x-deep` (no components/schemas/Missing)",
+                literal(
+                    "#/components/schemas/Missing",
+                    "example data",
                     r#"paths["/pets"].get["x-deep"].example[0]"#,
+                ),
+                SpecNote::new(
+                    "unresolved $ref `#/nope` in extension `x-plain` (no nope)",
+                    r#"paths["/pets"].get["x-plain"].nested[0]"#,
                 ),
                 SpecNote::new(
                     "$ref `other.yaml#/Pet` in extension `x-remote` points outside the document, which specmint doesn't read",
@@ -848,6 +871,154 @@ paths:
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn literal_data_nested_in_an_extension_is_a_note_whether_or_not_it_resolves() {
+        let found = findings(&format!(
+            r#"{HEAD}
+paths: {{}}
+x-foo:
+  default: {{ $ref: '#/info' }}
+  enum: [{{ $ref: '#/nope' }}]
+  const: {{ $ref: '#/info' }}
+  examples:
+    sample:
+      value: {{ $ref: '#/info' }}
+      summary: {{ $ref: '#/nope' }}
+    linked: {{ $ref: '#/info' }}
+  deeper:
+    example: {{ $ref: '#/info' }}
+"#
+        ));
+        assert_eq!(found.problems, []);
+        assert_eq!(
+            found.notes,
+            [
+                literal("#/info", "a default value", r#"["x-foo"].default"#),
+                literal("#/nope", "an enum value", r#"["x-foo"].enum[0]"#),
+                literal("#/info", "a const value", r#"["x-foo"].const"#),
+                literal(
+                    "#/info",
+                    "example data",
+                    r#"["x-foo"].examples.sample.value"#,
+                ),
+                SpecNote::new(
+                    "unresolved $ref `#/nope` in extension `x-foo` (no nope)",
+                    r#"["x-foo"].examples.sample.summary"#,
+                ),
+                literal("#/info", "example data", r#"["x-foo"].deeper.example"#),
+            ]
+        );
+    }
+
+    #[test]
+    fn schema_properties_named_example_and_default_are_schemas_not_data() {
+        let found = findings(&format!(
+            r#"{HEAD}
+paths: {{}}
+components:
+  schemas:
+    Odd:
+      type: object
+      properties:
+        example: {{ $ref: '#/components/schemas/Missing' }}
+        default: {{ $ref: '#/components/schemas/Odd' }}
+"#
+        ));
+        assert_eq!(found.notes, []);
+        assert_eq!(
+            found.problems,
+            [unresolved(
+                "#/components/schemas/Missing",
+                "components.schemas.Odd.properties.example",
+            )]
+        );
+    }
+
+    #[test]
+    fn an_example_that_is_itself_a_ref_is_a_real_reference() {
+        let found = findings(&format!(
+            r#"{HEAD}
+paths: {{}}
+components:
+  examples:
+    Fine: {{ value: 1 }}
+  schemas:
+    S:
+      type: object
+      properties:
+        a:
+          type: string
+          examples:
+            broken: {{ $ref: '#/components/examples/Broken' }}
+            fine: {{ $ref: '#/components/examples/Fine' }}
+"#
+        ));
+        assert_eq!(found.notes, []);
+        assert_eq!(
+            found.problems,
+            [unresolved(
+                "#/components/examples/Broken",
+                "components.schemas.S.properties.a.examples.broken",
+            )]
+        );
+    }
+
+    #[test]
+    fn validation_off_reports_neither_problems_nor_notes() {
+        let doc = format!(
+            r#"{HEAD}
+paths: {{}}
+components:
+  schemas:
+    S:
+      type: object
+      example: {{ $ref: '#/nope' }}
+      properties:
+        a: {{ $ref: '#/nope' }}
+        b: {{ $ref: 'other.yaml#/B' }}
+"#
+        );
+        let (_, off) =
+            crate::adapter::parse_and_validate(doc.as_bytes(), crate::config::Validation::Off)
+                .unwrap();
+        assert_eq!(off.notes, []);
+        assert_eq!(off.problems, []);
+        let (_, warn) =
+            crate::adapter::parse_and_validate(doc.as_bytes(), crate::config::Validation::Warn)
+                .unwrap();
+        assert_eq!(warn.notes.len(), 2);
+        assert_eq!(warn.problems.len(), 1);
+    }
+
+    #[test]
+    fn each_ref_is_reported_once() {
+        let found = findings(&format!(
+            r#"{HEAD}
+paths: {{}}
+components:
+  schemas:
+    S:
+      type: object
+      example: {{ $ref: '#/nope' }}
+      x-ext: {{ $ref: '#/nope' }}
+      properties:
+        a: {{ $ref: 'other.yaml#/A' }}
+        b: {{ $ref: '#/nope' }}
+"#
+        ));
+        assert_eq!(found.notes.len(), 3);
+        assert_eq!(found.problems.len(), 1);
+        let mut locations: Vec<_> = found
+            .notes
+            .iter()
+            .map(|n| n.location.as_str())
+            .chain(found.problems.iter().map(|p| p.location.as_str()))
+            .collect();
+        locations.sort();
+        locations.dedup();
+        assert_eq!(locations.len(), 4);
     }
 
     #[test]

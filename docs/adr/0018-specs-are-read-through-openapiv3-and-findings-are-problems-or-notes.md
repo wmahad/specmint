@@ -8,7 +8,7 @@ Validation runs on the typed model (duplicate operation ids, path-parameter mism
 |---|---|
 | A duplicate operationId, a path template without a path parameter, a version other than 3.0.x | spec problem |
 | A local `$ref` in a reference position, to any component kind or as a deep JSON pointer, that points at nothing | spec problem |
-| A `$ref` inside literal data (`example`, `examples.<name>.value`, a JSON Schema `examples` array, `default`, `enum`, `const`), whether or not it resolves | note |
+| A `$ref` inside literal data (`example`, `examples.<name>.value`, a JSON Schema `examples` array, `default`, `enum`, `const`), including such data nested inside an `x-*` extension, whether or not it resolves | note |
 | A `$ref` inside an `x-*` extension that doesn't resolve | note |
 | A `$ref` to another document, in a reference position or an extension | note |
 
