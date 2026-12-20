@@ -28,6 +28,7 @@ pub struct GenerateReportJs {
     pub summary: String,
     pub problems: Vec<SpecProblemJs>,
     pub notes: Vec<SpecNoteJs>,
+    pub warnings: Vec<String>,
 }
 
 #[napi(object)]
@@ -94,6 +95,7 @@ fn report_js(report: GenerateReport) -> GenerateReportJs {
         from_cache: report.from_cache,
         problems: report.problems.iter().map(spec_problem_js).collect(),
         notes: report.notes.iter().map(spec_note_js).collect(),
+        warnings: report.warnings,
     }
 }
 

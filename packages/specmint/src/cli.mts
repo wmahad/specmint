@@ -193,6 +193,7 @@ async function main(): Promise<void> {
   const silent = values["log-level"] === "silent";
   if (!silent) {
     for (const problem of report.problems) console.error(`warning: ${problem.text}`);
+    for (const warning of report.warnings) console.error(`warning: ${warning}`);
     for (const note of report.notes) console.error(`note: ${note.text}`);
   }
   if (values.timings || (report.skipped && !silent)) console.error(report.summary);

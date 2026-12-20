@@ -54,6 +54,10 @@ pub trait Plugin: Send + Sync {
         false
     }
 
+    fn warnings(&self, _ctx: &PluginContext<'_>, _selected: &[&str]) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+
     fn output_files(&self, config: &Config) -> Result<Vec<PathBuf>>;
 
     fn generate(&self, ctx: &PluginContext<'_>) -> Result<Vec<OutputFile>>;
@@ -248,6 +252,15 @@ impl Selection<'_> {
             files.extend(plugin.output_files(config)?);
         }
         Ok(files)
+    }
+
+    pub fn warnings(&self, ctx: &PluginContext<'_>) -> Result<Vec<String>> {
+        let selected: Vec<&str> = self.names().collect();
+        let mut warnings = Vec::new();
+        for plugin in &self.plugins {
+            warnings.extend(plugin.warnings(ctx, &selected)?);
+        }
+        Ok(warnings)
     }
 
     pub fn run(&self, ctx: &PluginContext<'_>) -> Result<Vec<OutputFile>> {

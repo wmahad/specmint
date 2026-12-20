@@ -71,6 +71,7 @@ pub struct GenerateReport {
     pub schema_bytes: usize,
     pub problems: Vec<SpecProblem>,
     pub notes: Vec<SpecNote>,
+    pub warnings: Vec<String>,
 }
 
 pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
@@ -127,6 +128,13 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
         "parsed spec built"
     );
 
+    let ctx = PluginContext {
+        config: &config,
+        naming: &naming,
+        spec: &spec,
+    };
+    let warnings = selection.warnings(&ctx)?;
+
     let fingerprint = GenerateFingerprint::in_cache_dir(&config.cache.dir);
     let run_hash = run_hash(&spec_hash, &config, &selection);
     let expected_files = selection.output_files(&config)?;
@@ -151,14 +159,9 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
             schema_bytes: schema.bytes.len(),
             problems: findings.problems,
             notes: findings.notes,
+            warnings,
         });
     }
-
-    let ctx = PluginContext {
-        config: &config,
-        naming: &naming,
-        spec: &spec,
-    };
 
     let t2 = Instant::now();
     let files = selection.run(&ctx)?;
@@ -184,6 +187,7 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
         schema_bytes: schema.bytes.len(),
         problems: findings.problems,
         notes: findings.notes,
+        warnings,
     })
 }
 
