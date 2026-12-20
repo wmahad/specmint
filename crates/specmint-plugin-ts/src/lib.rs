@@ -145,6 +145,7 @@ pub struct SchemaTypeNames<'a> {
     pub naming: &'a Naming,
     styles: &'a TypeStyles,
     schemas: &'a IndexMap<String, SchemaNode>,
+    ref_renderer: Option<&'a dyn Fn(&str) -> String>,
 }
 
 impl<'a> SchemaTypeNames<'a> {
@@ -157,6 +158,23 @@ impl<'a> SchemaTypeNames<'a> {
             naming,
             styles,
             schemas,
+            ref_renderer: None,
+        }
+    }
+
+    pub fn with_ref_renderer(mut self, renderer: &'a dyn Fn(&str) -> String) -> Self {
+        self.ref_renderer = Some(renderer);
+        self
+    }
+
+    pub fn type_expression(&self, schema: &SchemaNode) -> Result<String> {
+        slot_type(schema, self, false)
+    }
+
+    fn render_ref(&self, schema_name: &str) -> String {
+        match self.ref_renderer {
+            Some(renderer) => renderer(schema_name),
+            None => self.reference_type_name(schema_name),
         }
     }
 
@@ -175,7 +193,8 @@ impl<'a> SchemaTypeNames<'a> {
     }
 
     pub fn reference_adds_null(&self, schema_name: &str) -> bool {
-        self.enum_shape(schema_name) == Some(EnumShape::AsConstObject)
+        self.ref_renderer.is_none()
+            && self.enum_shape(schema_name) == Some(EnumShape::AsConstObject)
             && matches!(
                 self.schemas.get(schema_name),
                 Some(SchemaNode::Enum { nullable: true, .. })
@@ -1239,7 +1258,7 @@ fn schema_to_ts(
             {
                 return schema_to_ts(resolved, schema_types, true);
             }
-            Ok(schema_types.reference_type_name(name))
+            Ok(schema_types.render_ref(name))
         }
         SchemaNode::Primitive {
             primitive,

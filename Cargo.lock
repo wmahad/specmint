@@ -1464,6 +1464,7 @@ dependencies = [
  "serde",
  "serde_json",
  "specmint",
+ "specmint-plugin-ts",
 ]
 
 [[package]]

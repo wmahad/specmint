@@ -1,10 +1,11 @@
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use schemars::JsonSchema;
 use serde::Deserialize;
 use specmint::adapter::{
-    EnumValue, LengthBounds, NumberBounds, ParsedSpec, PrimitiveKind, SchemaNode,
+    EnumValue, LengthBounds, NumberBounds, PrimitiveKind, SchemaMap, SchemaNode,
 };
 
 use specmint::config::{
@@ -14,6 +15,7 @@ use specmint::cycles::{CycleKind, Cycles};
 use specmint::error::Result;
 use specmint::naming::{Naming, apply_affix_rule, apply_affix_rule_with_suffix, property_key};
 use specmint::plugin::{OutputFile, Plugin, PluginContext};
+use specmint_plugin_ts::{SchemaTypeNames, TsOptions, TsPlugin};
 
 pub struct ZodPlugin;
 
@@ -153,6 +155,14 @@ impl ZodOptions {
         )
     }
 
+    fn type_annotation(&self, output: &OutputConfig) -> &'static str {
+        if specmint::write::import_specifier(output, &self.import_path) == ZOD_PACKAGE_PATHS[1] {
+            "z.ZodMiniType"
+        } else {
+            "z.ZodType"
+        }
+    }
+
     fn import_line(&self, output: &OutputConfig) -> String {
         let path = specmint::write::import_specifier(output, &self.import_path);
         if ZOD_PACKAGE_PATHS.contains(&path.as_str()) {
@@ -182,9 +192,26 @@ impl Plugin for ZodPlugin {
         )])
     }
 
+    fn warnings(&self, ctx: &PluginContext<'_>, selected: &[&str]) -> Result<Vec<String>> {
+        let ts_name = TsPlugin.name();
+        if !ctx.config.plugins.is_on(ts_name) || selected.contains(&ts_name) {
+            return Ok(Vec::new());
+        }
+        let cycles = Cycles::new(&ctx.spec.schemas);
+        if annotated_components(&ctx.spec.schemas, &cycles).is_empty() {
+            return Ok(Vec::new());
+        }
+        let options = ZodOptions::from_config(ctx.config)?;
+        let ts = TsOptions::from_config(ctx.config)?;
+        Ok(vec![format!(
+            "{} imports its cycle types from {}, which the `{ts_name}` plugin writes, but `{ts_name}` is not in this run. Generate {} too or the import will not resolve",
+            options.output.path, ts.output.path, ts.output.path
+        )])
+    }
+
     fn generate(&self, ctx: &PluginContext<'_>) -> Result<Vec<OutputFile>> {
         let options = ZodOptions::from_config(ctx.config)?;
-        let body = render_zod(ctx.spec, ctx.naming, &ctx.config.output, &options)?;
+        let body = render_zod(ctx, &options)?;
         Ok(vec![OutputFile {
             relative_path: PathBuf::from(options.output.path),
             contents: body,
@@ -192,17 +219,84 @@ impl Plugin for ZodPlugin {
     }
 }
 
-fn render_zod(
-    spec: &ParsedSpec,
-    naming: &Naming,
-    output: &OutputConfig,
-    zod: &ZodOptions,
-) -> Result<String> {
+fn annotated_components<'s>(schemas: &'s SchemaMap, cycles: &Cycles<'_>) -> Vec<&'s str> {
+    schemas
+        .keys()
+        .map(String::as_str)
+        .filter(|name| cycles.is_circular_without_objects(name))
+        .collect()
+}
+
+fn render_zod(plugin: &PluginContext<'_>, zod: &ZodOptions) -> Result<String> {
+    let spec = plugin.spec;
+    let naming = plugin.naming;
+    let output = &plugin.config.output;
+    let ts = TsOptions::from_config(plugin.config)?;
+    let styles = ts.styles()?;
+    let type_names = SchemaTypeNames::new(naming, &styles, &spec.schemas);
+    let cycles = Cycles::new(&spec.schemas);
+    let annotated = annotated_components(&spec.schemas, &cycles);
+
+    let mut taken: HashSet<String> = HashSet::new();
+    for name in spec.schemas.keys() {
+        taken.insert(zod.schema_name_for(naming, name));
+        if zod.inferred {
+            taken.insert(inferred_type_name(&naming.schema_value_name(name)));
+        }
+    }
+    let mut local_names: HashMap<&str, String> = HashMap::new();
+    for name in &annotated {
+        let mut local = type_names.reference_type_name(name);
+        while !taken.insert(local.clone()) {
+            local.push_str("Type");
+        }
+        local_names.insert(name, local);
+    }
+    let local_name = |name: &str| local_names[name].as_str();
+
     let mut out = String::new();
     let _ = writeln!(out, "{}", zod.import_line(output));
+    let types_on = plugin.config.plugins.is_on(TsPlugin.name());
+    if !annotated.is_empty() && types_on {
+        let names = annotated
+            .iter()
+            .map(|name| {
+                let exported = type_names.reference_type_name(name);
+                if exported == local_name(name) {
+                    exported
+                } else {
+                    format!("{exported} as {}", local_name(name))
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let _ = writeln!(
+            out,
+            "import type {{ {names} }} from '{}';",
+            ts.import_path(output)
+        );
+    } else if !annotated.is_empty() {
+        out.push('\n');
+        let local_ref = |name: &str| {
+            if annotated.contains(&name) {
+                local_name(name).to_string()
+            } else {
+                format!("z.infer<typeof {}>", zod.schema_name_for(naming, name))
+            }
+        };
+        let local_types =
+            SchemaTypeNames::new(naming, &styles, &spec.schemas).with_ref_renderer(&local_ref);
+        for name in &annotated {
+            let _ = writeln!(
+                out,
+                "type {} = {};",
+                local_name(name),
+                local_types.type_expression(&spec.schemas[*name])?
+            );
+        }
+    }
     out.push('\n');
 
-    let cycles = Cycles::new(&spec.schemas);
     for (name, schema) in &spec.schemas {
         let zod_name = zod.schema_name_for(naming, name);
         let ctx = ZodCtx {
@@ -214,7 +308,12 @@ fn render_zod(
             inlined: None,
         };
         let expr = schema_to_zod(schema, ctx)?;
-        let _ = writeln!(out, "export const {zod_name} = {expr};");
+        let annotation = if annotated.contains(&name.as_str()) {
+            format!(": {}<{}>", zod.type_annotation(output), local_name(name))
+        } else {
+            String::new()
+        };
+        let _ = writeln!(out, "export const {zod_name}{annotation} = {expr};");
         if zod.inferred {
             let type_name = inferred_type_name(&naming.schema_value_name(name));
             let _ = writeln!(out, "export type {type_name} = z.infer<typeof {zod_name}>;");

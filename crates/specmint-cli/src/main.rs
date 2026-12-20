@@ -143,6 +143,9 @@ fn run() -> anyhow::Result<ExitCode> {
                 for note in &report.notes {
                     eprintln!("note: {note}");
                 }
+                for warning in &report.warnings {
+                    eprintln!("warning: {warning}");
+                }
             }
 
             if timings || (report.skipped && level.prints_more_than_errors()) {

@@ -13,35 +13,46 @@ pub enum CycleKind {
     Mutual,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RefScope {
+    Everywhere,
+    OutsideObjects,
+}
+
 pub fn collect_refs(schema: &SchemaNode) -> IndexSet<String> {
+    collect_refs_in(schema, RefScope::Everywhere)
+}
+
+fn collect_refs_in(schema: &SchemaNode, scope: RefScope) -> IndexSet<String> {
     let mut out = IndexSet::new();
-    collect_refs_into(schema, &mut out);
+    collect_refs_into(schema, scope, &mut out);
     out
 }
 
-fn collect_refs_into(schema: &SchemaNode, out: &mut IndexSet<String>) {
+fn collect_refs_into(schema: &SchemaNode, scope: RefScope, out: &mut IndexSet<String>) {
     match schema {
         SchemaNode::Ref { name } => {
             out.insert(name.clone());
         }
+        SchemaNode::Object { .. } if scope == RefScope::OutsideObjects => {}
         SchemaNode::Object {
             properties,
             additional_properties,
             ..
         } => {
             for prop in properties.values() {
-                collect_refs_into(prop, out);
+                collect_refs_into(prop, scope, out);
             }
             if let Some(ap) = additional_properties {
-                collect_refs_into(ap, out);
+                collect_refs_into(ap, scope, out);
             }
         }
-        SchemaNode::Array { items, .. } => collect_refs_into(items, out),
+        SchemaNode::Array { items, .. } => collect_refs_into(items, scope, out),
         SchemaNode::AllOf { items, .. }
         | SchemaNode::OneOf { items, .. }
         | SchemaNode::AnyOf { items, .. } => {
             for item in items {
-                collect_refs_into(item, out);
+                collect_refs_into(item, scope, out);
             }
         }
         SchemaNode::Enum { .. } | SchemaNode::Primitive { .. } | SchemaNode::Unknown { .. } => {}
@@ -49,11 +60,14 @@ fn collect_refs_into(schema: &SchemaNode, out: &mut IndexSet<String>) {
 }
 
 pub fn build_ref_graph(schemas: &SchemaMap) -> RefGraph {
-    let mut graph = RefGraph::new();
-    for (name, schema) in schemas {
-        graph.insert(name.clone(), collect_refs(schema));
-    }
-    graph
+    ref_graph_in(schemas, RefScope::Everywhere)
+}
+
+fn ref_graph_in(schemas: &SchemaMap, scope: RefScope) -> RefGraph {
+    schemas
+        .iter()
+        .map(|(name, schema)| (name.clone(), collect_refs_in(schema, scope)))
+        .collect()
 }
 
 fn as_digraph(graph: &RefGraph) -> DiGraphMap<&str, ()> {
@@ -109,17 +123,26 @@ pub struct Cycles<'a> {
     schemas: &'a SchemaMap,
     graph: RefGraph,
     circular: IndexSet<String>,
+    circular_without_objects: IndexSet<String>,
 }
 
 impl<'a> Cycles<'a> {
     pub fn new(schemas: &'a SchemaMap) -> Self {
-        let graph = build_ref_graph(schemas);
+        let graph = ref_graph_in(schemas, RefScope::Everywhere);
         let circular = find_circular_names(&graph);
+        let circular_without_objects =
+            find_circular_names(&ref_graph_in(schemas, RefScope::OutsideObjects));
         Self {
             schemas,
             graph,
             circular,
+            circular_without_objects,
         }
+    }
+
+    pub fn is_circular_without_objects(&self, name: &str) -> bool {
+        self.circular_without_objects
+            .contains(resolve_ref_name(name, self.schemas))
     }
 
     pub fn is_circular(&self, name: &str) -> bool {
@@ -252,5 +275,67 @@ mod tests {
             _ => panic!(),
         };
         assert_eq!(cycles.property_kind("Org", product), CycleKind::None);
+    }
+
+    fn array_of(target: &str) -> SchemaNode {
+        SchemaNode::Array {
+            items: Box::new(SchemaNode::Ref {
+                name: target.into(),
+            }),
+            length: Default::default(),
+            nullable: false,
+            description: None,
+        }
+    }
+
+    fn alias_of(target: &str) -> SchemaNode {
+        SchemaNode::Ref {
+            name: target.into(),
+        }
+    }
+
+    #[test]
+    fn a_self_array_is_circular_without_objects() {
+        let mut schemas = SchemaMap::new();
+        schemas.insert("Forest".into(), array_of("Forest"));
+        let cycles = Cycles::new(&schemas);
+        assert!(cycles.is_circular_without_objects("Forest"));
+    }
+
+    #[test]
+    fn a_cycle_through_an_object_is_not_circular_without_objects() {
+        let mut schemas = SchemaMap::new();
+        schemas.insert("Tree".into(), obj_with_ref("woods", "Woods"));
+        schemas.insert("Woods".into(), array_of("Tree"));
+        schemas.insert("Node".into(), obj_with_ref("child", "Node"));
+        let cycles = Cycles::new(&schemas);
+        assert!(cycles.is_circular("Tree"));
+        assert!(!cycles.is_circular_without_objects("Tree"));
+        assert!(!cycles.is_circular_without_objects("Woods"));
+        assert!(!cycles.is_circular_without_objects("Node"));
+    }
+
+    #[test]
+    fn a_cycle_of_two_arrays_is_circular_without_objects() {
+        let mut schemas = SchemaMap::new();
+        schemas.insert("A".into(), array_of("B"));
+        schemas.insert("B".into(), array_of("A"));
+        schemas.insert("C".into(), array_of("A"));
+        let cycles = Cycles::new(&schemas);
+        assert!(cycles.is_circular_without_objects("A"));
+        assert!(cycles.is_circular_without_objects("B"));
+        assert!(!cycles.is_circular_without_objects("C"));
+    }
+
+    #[test]
+    fn an_alias_of_a_component_on_a_cycle_without_objects_resolves_to_it() {
+        let mut schemas = SchemaMap::new();
+        schemas.insert("Forest".into(), array_of("Forest"));
+        schemas.insert("Grove".into(), alias_of("Forest"));
+        schemas.insert("Missing".into(), alias_of("Nowhere"));
+        let cycles = Cycles::new(&schemas);
+        assert!(cycles.is_circular_without_objects("Grove"));
+        assert!(!cycles.is_circular_without_objects("Missing"));
+        assert!(!cycles.is_circular_without_objects("Unknown"));
     }
 }
