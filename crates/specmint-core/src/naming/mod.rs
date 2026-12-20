@@ -17,7 +17,7 @@ use crate::error::{Error, Result};
 pub use case::{
     apply_affix_rule, apply_affix_rule_with_suffix, apply_ident_rule, as_type_name,
     content_type_name, enum_member_name as enum_member_name_with_rule,
-    enum_members as enum_members_with_rule, is_identifier_name, property_key, quote,
+    enum_members as enum_members_with_rule, is_identifier_name, property_key, quote, regex_literal,
     schema_type_name, to_case,
 };
 

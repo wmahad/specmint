@@ -382,9 +382,9 @@ fn a_pattern_is_written_as_a_regex_literal() {
 }
 
 #[test]
-fn a_slash_in_a_pattern_is_escaped_in_the_regex_literal() {
+fn a_slash_in_a_character_class_is_left_as_written_in_the_regex_literal() {
     let zod = zod_with(CONSTRAINTS, json!({}));
-    assert!(zod.contains(".regex(/^[a-z\\/]+$/)"), "{zod}");
+    assert!(zod.contains(".regex(/^[a-z/]+$/)"), "{zod}");
 }
 
 #[test]

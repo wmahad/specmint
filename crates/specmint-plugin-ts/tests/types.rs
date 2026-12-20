@@ -645,3 +645,79 @@ fn awkward_names_give_valid_type_names_and_enum_members() {
         assert!(types.contains(line), "missing {line:?} in:\n{types}");
     }
 }
+
+const BOOLEAN_ENUM_SPEC: &str = r##"
+openapi: 3.0.3
+info: { title: boolean enums, version: "1" }
+paths:
+  /things:
+    get:
+      operationId: findThings
+      parameters:
+        - name: on
+          in: query
+          schema: { type: boolean, enum: [true, false] }
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Holder" }
+components:
+  schemas:
+    Flag: { type: boolean, enum: [true] }
+    Mixed: { enum: [a, 1, true] }
+    Word: { type: string, enum: [a, b] }
+    Holder:
+      type: object
+      properties:
+        flag: { $ref: "#/components/schemas/Flag" }
+        mixed: { $ref: "#/components/schemas/Mixed" }
+        word: { $ref: "#/components/schemas/Word" }
+"##;
+
+fn boolean_enum_types(style: &str) -> String {
+    one_file(
+        &TsPlugin,
+        &spec(BOOLEAN_ENUM_SPEC),
+        &config(json!({ "plugins": { "ts": { "enum": { "type": style } } } })),
+    )
+}
+
+#[test]
+fn an_enum_with_a_boolean_value_is_an_as_const_object_under_the_enum_style() {
+    let types = boolean_enum_types("enum");
+
+    assert!(
+        types.contains("export const flag = {\n  true: true,\n} as const;")
+            && types.contains("export type FlagKey = (typeof flag)[keyof typeof flag];"),
+        "{types}"
+    );
+    assert!(
+        types.contains("export const mixed = {\n  a: 'a',\n  '1': 1,\n  true: true,\n} as const;"),
+        "{types}"
+    );
+    assert!(
+        types.contains("  flag?: FlagKey;") && types.contains("  mixed?: MixedKey;"),
+        "{types}"
+    );
+    assert!(
+        types.contains("export enum Word {") && types.contains("  word?: Word;"),
+        "{types}"
+    );
+    assert!(!types.contains("True = true"), "{types}");
+}
+
+#[test]
+fn an_inline_enum_with_a_boolean_value_is_an_as_const_object_under_every_style() {
+    for style in ["enum", "literal", "asConst"] {
+        let types = boolean_enum_types(style);
+        assert!(
+            types.contains(
+                "export const findThingsQueryOn = {\n  true: true,\n  false: false,\n} as const;"
+            ) && types.contains("  on?: FindThingsQueryOnKey;"),
+            "{style}: {types}"
+        );
+        assert!(!types.contains("True = true"), "{style}: {types}");
+    }
+}

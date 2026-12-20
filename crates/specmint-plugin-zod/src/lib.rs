@@ -14,7 +14,7 @@ use specmint::config::{
 use specmint::cycles::{CycleKind, Cycles};
 use specmint::error::Result;
 use specmint::naming::{
-    Naming, apply_affix_rule, apply_affix_rule_with_suffix, property_key, quote,
+    Naming, apply_affix_rule, apply_affix_rule_with_suffix, property_key, quote, regex_literal,
 };
 use specmint::plugin::{OutputFile, Plugin, PluginContext};
 use specmint_plugin_ts::{SchemaTypeNames, TsOptions, TsPlugin};
@@ -616,35 +616,9 @@ fn number_checks(bounds: NumberBounds) -> String {
     .collect()
 }
 
-fn line_terminator_escape(ch: char) -> Option<&'static str> {
-    match ch {
-        '\n' => Some("n"),
-        '\r' => Some("r"),
-        '\u{2028}' => Some("u2028"),
-        '\u{2029}' => Some("u2029"),
-        _ => None,
-    }
-}
-
 fn regex_source(pattern: &str, regex_type: RegexType) -> String {
-    let mut out = String::new();
     match regex_type {
-        RegexType::Literal => {
-            let mut escaped = false;
-            for ch in pattern.chars() {
-                match (ch, line_terminator_escape(ch)) {
-                    (_, Some(escape)) if escaped => out.push_str(escape),
-                    (_, Some(escape)) => {
-                        out.push('\\');
-                        out.push_str(escape);
-                    }
-                    ('/', None) if !escaped => out.push_str("\\/"),
-                    _ => out.push(ch),
-                }
-                escaped = ch == '\\' && !escaped;
-            }
-            format!("/{out}/")
-        }
+        RegexType::Literal => regex_literal(pattern),
         RegexType::Constructor => format!("new RegExp({})", quote(pattern)),
     }
 }

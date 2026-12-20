@@ -4,7 +4,7 @@ use specmint::adapter::{
     Constraints, EnumValue, NumberBounds, PrimitiveKind, SchemaMap, SchemaNode,
 };
 use specmint::cycles::{CycleKind, Cycles, resolve_ref_name, schema_is_array};
-use specmint::naming::{Naming, property_key, quote};
+use specmint::naming::{Naming, property_key, quote, regex_literal};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TypePath {
@@ -665,45 +665,6 @@ fn open_ended_repeats(pattern: &str) -> String {
     out
 }
 
-fn regex_literal(pattern: &str) -> String {
-    let mut out = String::with_capacity(pattern.len() + 2);
-    out.push('/');
-    let mut in_class = false;
-    let mut chars = pattern.chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '\\' => {
-                out.push('\\');
-                if let Some(next) = chars.next() {
-                    match next {
-                        '\n' => out.push('n'),
-                        '\r' => out.push('r'),
-                        '\u{2028}' => out.push_str("u2028"),
-                        '\u{2029}' => out.push_str("u2029"),
-                        other => out.push(other),
-                    }
-                }
-            }
-            '[' if !in_class => {
-                in_class = true;
-                out.push(c);
-            }
-            ']' => {
-                in_class = false;
-                out.push(c);
-            }
-            '/' if !in_class => out.push_str("\\/"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\u{2028}' => out.push_str("\\u2028"),
-            '\u{2029}' => out.push_str("\\u2029"),
-            other => out.push(other),
-        }
-    }
-    out.push('/');
-    out
-}
-
 fn string_faker_from_format(format: Option<&str>, constraints: &Constraints) -> String {
     if let Some(pattern) = &constraints.pattern {
         return format!(
@@ -807,7 +768,7 @@ fn fit_length(expr: &str, constraints: &Constraints) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{number_faker, regex_literal, string_faker_from_format, to_faker_pattern};
+    use super::{number_faker, string_faker_from_format, to_faker_pattern};
     use crate::names::{number_expr, string_expr};
     use specmint::adapter::{Constraints, LengthBounds, NumberBounds, PrimitiveKind};
 
@@ -858,7 +819,6 @@ mod tests {
             r"faker.helpers.fromRegExp(/^[0-9]{3}[/][a-z]+$/)"
         );
         assert_eq!(to_faker_pattern(r"\w{2,}"), "[A-Za-z0-9_]{2,12}");
-        assert_eq!(regex_literal("a/b\nc"), "/a\\/b\\nc/");
     }
 
     #[test]

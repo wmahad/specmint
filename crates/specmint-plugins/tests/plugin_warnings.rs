@@ -87,3 +87,61 @@ fn no_warning_when_ts_runs_with_zod_or_is_off_or_zod_imports_nothing() {
     );
     assert!(run(NO_CYCLE, on, Some(&["zod"])).warnings.is_empty());
 }
+
+const BOOLEAN_ENUMS: &str = r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths:
+  /things:
+    get:
+      operationId: findThings
+      parameters:
+        - name: on
+          in: query
+          schema: { type: boolean, enum: [true, false] }
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Holder" }
+components:
+  schemas:
+    Flag: { type: boolean, enum: [true] }
+    Mixed: { enum: [a, 1, true] }
+    Word: { type: string, enum: [a, b] }
+    Holder:
+      type: object
+      properties:
+        flag: { $ref: "#/components/schemas/Flag" }
+        mixed: { $ref: "#/components/schemas/Mixed" }
+"##;
+
+fn enum_warnings(style: &str, filter: Option<&[&str]>) -> Vec<String> {
+    run(
+        BOOLEAN_ENUMS,
+        serde_json::json!({ "ts": { "enum": { "type": style } }, "zod": true, "faker": true }),
+        filter,
+    )
+    .warnings
+}
+
+#[test]
+fn ts_names_each_enum_it_writes_as_an_as_const_object_because_a_typescript_enum_cannot_hold_a_boolean()
+ {
+    let because = "has a boolean value, which a TypeScript `enum` member cannot hold, so types.ts writes it as an `as const` object";
+    assert_eq!(
+        enum_warnings("enum", None),
+        [
+            format!("schema `Flag` {because}"),
+            format!("schema `Mixed` {because}"),
+            format!("`FindThingsQueryOn` {because}"),
+        ]
+    );
+    assert_eq!(
+        enum_warnings("literal", None),
+        [format!("`FindThingsQueryOn` {because}")]
+    );
+    assert!(enum_warnings("asConst", None).is_empty());
+    assert!(enum_warnings("enum", Some(&["zod"])).is_empty());
+}

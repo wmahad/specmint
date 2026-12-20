@@ -114,22 +114,59 @@ impl TypeStyles {
     }
 
     pub fn enum_shape(&self, schema_name: &str, schema: &SchemaNode) -> Option<EnumShape> {
-        let SchemaNode::Enum { is_const, .. } = schema else {
+        let SchemaNode::Enum {
+            is_const, values, ..
+        } = schema
+        else {
             return None;
         };
-        Some(match self.enum_style(schema_name) {
+        let style = match self.enum_style(schema_name) {
+            EnumStyle::Enum if !fits_ts_enum(values) => EnumStyle::AsConst,
+            style => style,
+        };
+        Some(match style {
             EnumStyle::Enum => EnumShape::TsEnum,
             EnumStyle::AsConst if !is_const => EnumShape::AsConstObject,
             EnumStyle::AsConst | EnumStyle::Literal => EnumShape::LiteralType,
         })
     }
 
-    pub fn inline_enum_shape(&self) -> EnumShape {
+    pub fn inline_enum_shape(&self, values: &[EnumValue]) -> EnumShape {
         match self.enum_style {
-            EnumStyle::AsConst => EnumShape::AsConstObject,
-            EnumStyle::Enum | EnumStyle::Literal => EnumShape::TsEnum,
+            EnumStyle::Enum | EnumStyle::Literal if fits_ts_enum(values) => EnumShape::TsEnum,
+            EnumStyle::Enum | EnumStyle::Literal | EnumStyle::AsConst => EnumShape::AsConstObject,
         }
     }
+
+    fn enum_fallbacks(&self, spec: &ParsedSpec, naming: &Naming) -> Vec<(String, EnumShape)> {
+        let mut fallbacks = Vec::new();
+        for (name, schema) in &spec.schemas {
+            if let SchemaNode::Enum { values, .. } = schema
+                && self.enum_style(name) == EnumStyle::Enum
+                && !fits_ts_enum(values)
+                && let Some(shape) = self.enum_shape(name, schema)
+            {
+                fallbacks.push((format!("schema `{name}`"), shape));
+            }
+        }
+        if self.enum_style == EnumStyle::AsConst {
+            return fallbacks;
+        }
+        for op_names in OperationTypes::new(naming, spec).iter() {
+            for (type_name, values) in op_names.inline_enums() {
+                if !fits_ts_enum(&values) {
+                    fallbacks.push((format!("`{type_name}`"), EnumShape::AsConstObject));
+                }
+            }
+        }
+        fallbacks
+    }
+}
+
+fn fits_ts_enum(values: &[EnumValue]) -> bool {
+    values
+        .iter()
+        .all(|value| matches!(value, EnumValue::String(_) | EnumValue::Number(_)))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -388,6 +425,27 @@ pub struct OperationTypeNames<'a> {
 }
 
 impl<'a> OperationTypeNames<'a> {
+    fn inline_enums(&self) -> Vec<(&str, Vec<EnumValue>)> {
+        let params = self.param_groups.iter().flat_map(|group| {
+            self.operation
+                .parameters
+                .iter()
+                .filter(move |p| p.location == group.location)
+                .filter_map(move |p| {
+                    let values = enum_values_of(&p.schema)?;
+                    let name = group.enums.get(&p.name)?;
+                    Some((name.as_str(), values.to_vec()))
+                })
+        });
+        let error_codes = self.statuses.iter().filter_map(|status| {
+            Some((
+                status.error_code.as_deref()?,
+                collect_error_code_values(status.schema)?,
+            ))
+        });
+        params.chain(error_codes).collect()
+    }
+
     fn allocate(naming: &Naming, operation: &'a OperationNode, taken: &mut TakenNames) -> Self {
         let base = naming.operation_type_base(&operation.operation_id);
         let mut param_groups = Vec::new();
@@ -724,6 +782,25 @@ impl Plugin for TsPlugin {
         )])
     }
 
+    fn warnings(&self, ctx: &PluginContext<'_>, _selected: &[&str]) -> Result<Vec<String>> {
+        let options = TsOptions::from_config(ctx.config)?;
+        let path = &options.output.path;
+        Ok(options
+            .styles()?
+            .enum_fallbacks(ctx.spec, ctx.naming)
+            .into_iter()
+            .map(|(subject, shape)| {
+                let form = match shape {
+                    EnumShape::LiteralType => "a literal type",
+                    EnumShape::TsEnum | EnumShape::AsConstObject => "an `as const` object",
+                };
+                format!(
+                    "{subject} has a boolean value, which a TypeScript `enum` member cannot hold, so {path} writes it as {form}"
+                )
+            })
+            .collect())
+    }
+
     fn generate(&self, ctx: &PluginContext<'_>) -> Result<Vec<OutputFile>> {
         let options = TsOptions::from_config(ctx.config)?;
         let styles = options.styles()?;
@@ -978,7 +1055,7 @@ fn write_inline_enum(
     values: &[EnumValue],
     schema_types: &SchemaTypeNames<'_>,
 ) -> Result<String> {
-    match schema_types.styles.inline_enum_shape() {
+    match schema_types.styles.inline_enum_shape(values) {
         EnumShape::AsConstObject => {
             let key_type_name = as_const_key_type_name(type_name);
             write_as_const_object(out, type_name, &key_type_name, values, schema_types.naming);
