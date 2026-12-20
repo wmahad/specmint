@@ -4,6 +4,9 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      - dependency-name: notify-types
+        versions: [">=2.3"]
     groups:
       cargo:
         patterns: ["*"]

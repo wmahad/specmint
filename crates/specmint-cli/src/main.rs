@@ -1,4 +1,7 @@
+use std::collections::BTreeSet;
+use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::mpsc::channel;
 
 use clap::{Parser, Subcommand};
 use tracing_subscriber::EnvFilter;
@@ -6,6 +9,7 @@ use tracing_subscriber::EnvFilter;
 use specmint::config::GenerateMode;
 use specmint::generate::{ConfigSource, GenerateOptions, LogLevel, generate};
 use specmint::validate::{ValidateOptions, validate};
+use specmint::watch::{DEBOUNCE, WatchEvent, WatchTargets, Watcher, changed_line, watch_targets};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -31,7 +35,7 @@ enum Commands {
             default_value = "specmint.config.json",
             help = "Config file"
         )]
-        config: std::path::PathBuf,
+        config: PathBuf,
 
         #[arg(
             long,
@@ -52,6 +56,13 @@ enum Commands {
 
         #[arg(long, help = "Print how long each stage took")]
         timings: bool,
+
+        #[arg(
+            long,
+            short = 'w',
+            help = "Generate again whenever the config or a local spec file changes"
+        )]
+        watch: bool,
 
         #[arg(
             long,
@@ -120,44 +131,26 @@ fn run() -> anyhow::Result<ExitCode> {
             plugins,
             force,
             timings,
+            watch,
             log_level,
             write_schema,
         } => {
-            let level = log_level;
-            init_logging(level);
-
-            let report = generate(GenerateOptions {
-                config: ConfigSource::Path(config),
+            init_logging(log_level);
+            let args = GenerateArgs {
                 input,
+                config,
                 mode,
-                plugins: specmint_plugins::builtin(),
-                plugin_filter: plugins,
-                force,
+                plugins,
+                timings,
+                log_level,
                 write_schema,
-            })?;
-
-            if level.prints_more_than_errors() {
-                for problem in &report.problems {
-                    eprintln!("warning: {problem}");
-                }
-                for note in &report.notes {
-                    eprintln!("note: {note}");
-                }
-                for warning in &report.warnings {
-                    eprintln!("warning: {warning}");
-                }
+            };
+            if watch {
+                watch_and_generate(&args, force)
+            } else {
+                generate_once(&args, force)?;
+                Ok(ExitCode::SUCCESS)
             }
-
-            if timings || (report.skipped && level.prints_more_than_errors()) {
-                eprintln!("{}", report.summary());
-            }
-
-            if level.prints_more_than_errors() && !report.skipped {
-                for path in &report.written {
-                    println!("{}", path.display());
-                }
-            }
-            Ok(ExitCode::SUCCESS)
         }
         Commands::Validate {
             input,
@@ -195,6 +188,104 @@ fn run() -> anyhow::Result<ExitCode> {
             }
         }
     }
+}
+
+struct GenerateArgs {
+    input: Option<String>,
+    config: PathBuf,
+    mode: Option<GenerateMode>,
+    plugins: Option<Vec<String>>,
+    timings: bool,
+    log_level: LogLevel,
+    write_schema: Option<PathBuf>,
+}
+
+fn generate_once(args: &GenerateArgs, force: bool) -> anyhow::Result<()> {
+    let loud = args.log_level.prints_more_than_errors();
+    let report = generate(GenerateOptions {
+        config: ConfigSource::Path(args.config.clone()),
+        input: args.input.clone(),
+        mode: args.mode,
+        plugins: specmint_plugins::builtin(),
+        plugin_filter: args.plugins.clone(),
+        force,
+        write_schema: args.write_schema.clone(),
+    })?;
+
+    if loud {
+        for finding in report.findings() {
+            eprintln!("{finding}");
+        }
+    }
+
+    if args.timings || (report.skipped && loud) {
+        eprintln!("{}", report.summary());
+    }
+
+    if loud && !report.skipped {
+        for path in &report.written {
+            println!("{}", path.display());
+        }
+    }
+    Ok(())
+}
+
+enum Message {
+    Watch(WatchEvent),
+    Interrupt,
+}
+
+fn watch_and_generate(args: &GenerateArgs, force: bool) -> anyhow::Result<ExitCode> {
+    let loud = args.log_level.prints_more_than_errors();
+    let (tx, rx) = channel();
+    let interrupt = tx.clone();
+    ctrlc::set_handler(move || {
+        let _ = interrupt.send(Message::Interrupt);
+    })?;
+    let mut watcher = Watcher::new(DEBOUNCE, move |event| {
+        let _ = tx.send(Message::Watch(event));
+    })?;
+    let mut force = force;
+    let mut announced: Option<WatchTargets> = None;
+    loop {
+        let targets = watch_targets(&ConfigSource::Path(args.config.clone()), args.input.clone());
+        if let Err(err) = watcher.watch(&targets.files) {
+            print_error(&err);
+        }
+        if let Err(err) = generate_once(args, force) {
+            print_error(err.as_ref());
+        }
+        force = false;
+        if loud && announced.as_ref() != Some(&targets) {
+            eprintln!("{}", targets.announcement());
+        }
+        announced = Some(targets);
+
+        let mut changed: BTreeSet<PathBuf> = BTreeSet::new();
+        while changed.is_empty() {
+            match rx.recv()? {
+                Message::Interrupt => return Ok(stop(watcher)),
+                Message::Watch(WatchEvent::Failed(text)) => eprintln!("error: {text}"),
+                Message::Watch(WatchEvent::Changed(files)) => changed.extend(files),
+            }
+        }
+        while let Ok(message) = rx.try_recv() {
+            match message {
+                Message::Interrupt => return Ok(stop(watcher)),
+                Message::Watch(WatchEvent::Failed(text)) => eprintln!("error: {text}"),
+                Message::Watch(WatchEvent::Changed(files)) => changed.extend(files),
+            }
+        }
+        if loud {
+            let changed: Vec<PathBuf> = changed.into_iter().collect();
+            eprintln!("{}", changed_line(&changed));
+        }
+    }
+}
+
+fn stop(watcher: Watcher) -> ExitCode {
+    drop(watcher);
+    ExitCode::SUCCESS
 }
 
 fn print_error(err: &dyn std::error::Error) {

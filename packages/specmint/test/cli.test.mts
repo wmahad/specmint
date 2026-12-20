@@ -34,7 +34,7 @@ function run(cwd: string, ...args: string[]) {
 test("--help lists every flag", () => {
   const { code, stdout } = run(packageDir, "--help");
   assert.equal(code, 0);
-  for (const flag of ["validate", "--config", "--log-level", "--mode", "--plugins", "--force", "--timings", "--version", "--help", "input"]) {
+  for (const flag of ["validate", "--config", "--log-level", "--mode", "--plugins", "--force", "--timings", "--watch", "--version", "--help", "input"]) {
     assert.match(stdout, new RegExp(flag), `${flag} missing from --help`);
   }
 });
@@ -259,3 +259,15 @@ for (const type of ["enum", "asConst"]) {
     assert.equal(result.status, 0, result.stdout);
   });
 }
+
+test("generate prints spec problems, then plugin warnings, then notes", () => {
+  const dir = project({ plugins: { ts: true, zod: true } });
+  copyFileSync(path.join(fixtures, "findings.openapi.yaml"), path.join(dir, "settings", "spec.yaml"));
+  const { code, stderr } = run(dir, "-c", "settings/specmint.config.json", "--plugins", "zod");
+  assert.equal(code, 0);
+  assert.deepEqual(stderr.trim().split("\n"), [
+    'warning: duplicate operationId `listPets` (at paths["/owners"].get.operationId)',
+    "warning: zod.ts imports its cycle types from types.ts, which the `ts` plugin writes, but `ts` is not in this run. Generate types.ts too or the import will not resolve",
+    "note: $ref `#/components/schemas/Pet` inside example data is literal; OpenAPI doesn't follow it (at components.schemas.Pet.example)",
+  ]);
+});

@@ -17,6 +17,9 @@ pub enum Error {
     #[error("adapter: {0}")]
     Adapter(String),
 
+    #[error("watch: {0}")]
+    Watch(String),
+
     #[error("plugin[{plugin}]: {message}")]
     Plugin {
         plugin: &'static str,

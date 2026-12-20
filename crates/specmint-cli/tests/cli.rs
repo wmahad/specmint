@@ -159,3 +159,29 @@ fn validate_prints_notes_and_exits_0_when_a_spec_has_only_notes() {
         (Some(0), "", "")
     );
 }
+
+#[test]
+fn generate_prints_problems_then_plugin_warnings_then_notes() {
+    let dir = tempdir().unwrap();
+    std::fs::copy(
+        fixture("findings.openapi.yaml"),
+        dir.path().join("spec.yaml"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("specmint.config.json"),
+        r#"{"input":"spec.yaml","cache":{"dir":".cache"},"output":{"path":"gen"},"plugins":{"ts":true,"zod":true}}"#,
+    )
+    .unwrap();
+
+    let run = run(dir.path(), &["generate", "--force", "--plugins", "zod"]);
+    assert_eq!(run.code, Some(0));
+    assert_eq!(
+        run.stderr,
+        concat!(
+            "warning: duplicate operationId `listPets` (at paths[\"/owners\"].get.operationId)\n",
+            "warning: zod.ts imports its cycle types from types.ts, which the `ts` plugin writes, but `ts` is not in this run. Generate types.ts too or the import will not resolve\n",
+            "note: $ref `#/components/schemas/Pet` inside example data is literal; OpenAPI doesn't follow it (at components.schemas.Pet.example)\n",
+        )
+    );
+}

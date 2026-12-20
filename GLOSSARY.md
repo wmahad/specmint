@@ -55,3 +55,7 @@ _Avoid_: diagnostic, issue, validation error
 **Note**:
 Something in a spec worth knowing that isn't wrong, such as a `$ref` inside example data that OpenAPI treats as literal, with where in the spec it is. It is printed but never fails a run or changes an exit code.
 _Avoid_: info, hint, lint
+
+**Watched file**:
+A file whose save makes `--watch` generate again: the config file, and the spec when it is a local file.
+_Avoid_: watch target, dependency

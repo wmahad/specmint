@@ -1,5 +1,7 @@
 use std::sync::Once;
 
+use napi::bindgen_prelude::Unknown;
+use napi::threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode};
 use napi_derive::napi;
 use tracing_subscriber::EnvFilter;
 
@@ -7,6 +9,7 @@ use specmint::adapter::{SpecNote, SpecProblem};
 use specmint::config::GenerateMode;
 use specmint::generate::{ConfigSource, GenerateOptions, GenerateReport, LogLevel};
 use specmint::validate::{ValidateOptions, ValidateReport};
+use specmint::watch::{DEBOUNCE, WatchEvent, changed_line, watch_targets};
 
 #[napi(object)]
 pub struct GenerateOptionsJs {
@@ -29,6 +32,7 @@ pub struct GenerateReportJs {
     pub problems: Vec<SpecProblemJs>,
     pub notes: Vec<SpecNoteJs>,
     pub warnings: Vec<String>,
+    pub findings: Vec<String>,
 }
 
 #[napi(object)]
@@ -85,6 +89,7 @@ fn to_napi_err(err: specmint::Error) -> napi::Error {
 fn report_js(report: GenerateReport) -> GenerateReportJs {
     GenerateReportJs {
         summary: report.summary(),
+        findings: report.findings(),
         written: report
             .written
             .iter()
@@ -173,4 +178,94 @@ pub fn validate(options: ValidateOptionsJs) -> napi::Result<ValidateReportJs> {
     })
     .map(validate_report_js)
     .map_err(to_napi_err)
+}
+
+#[napi(object)]
+pub struct WatchTargetsOptionsJs {
+    pub config_path: String,
+    pub config_json: Option<String>,
+    pub input: Option<String>,
+}
+
+#[napi(object)]
+pub struct WatchTargetsJs {
+    pub files: Vec<String>,
+    pub announcement: String,
+}
+
+#[napi(js_name = "watchTargets")]
+pub fn watch_targets_js(options: WatchTargetsOptionsJs) -> WatchTargetsJs {
+    let targets = watch_targets(
+        &config_source(options.config_path, options.config_json),
+        options.input,
+    );
+    WatchTargetsJs {
+        files: targets
+            .files
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect(),
+        announcement: targets.announcement(),
+    }
+}
+
+#[napi(js_name = "watchChanged")]
+pub fn watch_changed(files: Vec<String>) -> String {
+    let files: Vec<std::path::PathBuf> = files.into_iter().map(Into::into).collect();
+    changed_line(&files)
+}
+
+fn deliver<T: 'static + napi::bindgen_prelude::ToNapiValue>(
+    callback: &ThreadsafeFunction<T, Unknown<'static>, T, napi::Status, false>,
+    payload: T,
+    what: &str,
+) {
+    let status = callback.call(payload, ThreadsafeFunctionCallMode::NonBlocking);
+    if status != napi::Status::Ok {
+        eprintln!("error: could not report {what} to specmint: {status}");
+    }
+}
+
+#[napi]
+pub struct Watcher {
+    inner: Option<specmint::watch::Watcher>,
+}
+
+#[napi]
+impl Watcher {
+    #[napi(constructor)]
+    pub fn new(
+        on_change: ThreadsafeFunction<
+            Vec<String>,
+            Unknown<'static>,
+            Vec<String>,
+            napi::Status,
+            false,
+        >,
+        on_error: ThreadsafeFunction<String, Unknown<'static>, String, napi::Status, false>,
+    ) -> napi::Result<Self> {
+        let inner = specmint::watch::Watcher::new(DEBOUNCE, move |event| match event {
+            WatchEvent::Changed(changed) => {
+                let changed = changed.iter().map(|p| p.display().to_string()).collect();
+                deliver(&on_change, changed, "a file change");
+            }
+            WatchEvent::Failed(text) => deliver(&on_error, text, "a watch error"),
+        })
+        .map_err(to_napi_err)?;
+        Ok(Self { inner: Some(inner) })
+    }
+
+    #[napi]
+    pub fn watch(&mut self, files: Vec<String>) -> napi::Result<()> {
+        let files: Vec<std::path::PathBuf> = files.into_iter().map(Into::into).collect();
+        match &mut self.inner {
+            Some(inner) => inner.watch(&files).map_err(to_napi_err),
+            None => Err(napi::Error::from_reason("the watcher is closed")),
+        }
+    }
+
+    #[napi]
+    pub fn close(&mut self) {
+        self.inner = None;
+    }
 }
