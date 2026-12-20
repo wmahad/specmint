@@ -11,7 +11,7 @@ use specmint::config::{
 };
 use specmint::error::Result;
 use specmint::naming::{
-    AffixNames, AffixOverride, apply_affix_rule, is_identifier_name, property_key,
+    AffixNames, AffixOverride, apply_affix_rule, is_identifier_name, property_key, quote,
 };
 use specmint::plugin::{ActiveDependency, OutputFile, Plugin, PluginContext};
 use specmint_plugin_faker::FakerOptions;
@@ -185,14 +185,14 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
         for name in &type_imports {
             let _ = writeln!(out, "  {name},");
         }
-        let _ = writeln!(out, "}} from '{types_file}';");
+        let _ = writeln!(out, "}} from {};", quote(&types_file));
     }
     if use_faker && !factory_imports.is_empty() {
         let _ = writeln!(out, "import {{");
         for name in &factory_imports {
             let _ = writeln!(out, "  {name},");
         }
-        let _ = writeln!(out, "}} from '{factories_file}';");
+        let _ = writeln!(out, "}} from {};", quote(&factories_file));
     }
     out.push('\n');
     out.push_str(PRELUDE);
@@ -364,7 +364,7 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
             );
         }
         let _ = writeln!(out, "{handler}.path = {configured_url};");
-        let _ = writeln!(out, "{handler}.method = '{method}' as const;");
+        let _ = writeln!(out, "{handler}.method = {} as const;", quote(&method));
         out.push('\n');
     }
 
@@ -489,34 +489,16 @@ impl HandlerUrl {
     }
 
     fn configured_literal(&self) -> String {
-        single_quoted(&self.configured())
+        quote(&self.configured())
     }
 
     fn runtime_template(&self) -> String {
         format!(
             "`${{options?.baseURL ?? {}}}{}`",
-            single_quoted(&self.configured_base),
+            quote(&self.configured_base),
             template_text(&self.path)
         )
     }
-}
-
-fn single_quoted(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 2);
-    out.push('\'');
-    for c in text.chars() {
-        match c {
-            '\\' => out.push_str("\\\\"),
-            '\'' => out.push_str("\\'"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\u{2028}' => out.push_str("\\u2028"),
-            '\u{2029}' => out.push_str("\\u2029"),
-            c => out.push(c),
-        }
-    }
-    out.push('\'');
-    out
 }
 
 fn template_text(text: &str) -> String {

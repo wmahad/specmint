@@ -277,7 +277,7 @@ fn faker_union_expr(
                 let lit = quote(value);
                 out.push(format!(
                     "() => ({call} as {ty} & {{ {}: {lit} }})",
-                    disc.property_name
+                    property_key(&disc.property_name)
                 ));
             }
             for name in &ref_names {

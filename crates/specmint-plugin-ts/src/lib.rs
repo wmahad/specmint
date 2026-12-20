@@ -1320,7 +1320,7 @@ fn schema_to_ts(
             let parts: Vec<String> = values
                 .iter()
                 .map(|v| match v {
-                    EnumValue::String(s) => format!("'{s}'"),
+                    EnumValue::String(s) => quote(s),
                     EnumValue::Number(n) => n.to_string(),
                     EnumValue::Bool(b) => b.to_string(),
                     EnumValue::Null => "null".into(),
@@ -1507,7 +1507,11 @@ fn discriminated_union_parts(
         used_values.insert(value.as_str());
         let base = schema_to_ts(item, schema_types, strip_readonly)?;
         let lit = quote(value);
-        parts.push(format!("({base} & {{ {}: {} }})", disc.property_name, lit));
+        parts.push(format!(
+            "({base} & {{ {}: {} }})",
+            property_key(&disc.property_name),
+            lit
+        ));
     }
 
     for item in items {
@@ -1520,7 +1524,11 @@ fn discriminated_union_parts(
         }
         let base = schema_to_ts(item, schema_types, strip_readonly)?;
         let lit = quote(name);
-        parts.push(format!("({base} & {{ {}: {} }})", disc.property_name, lit));
+        parts.push(format!(
+            "({base} & {{ {}: {} }})",
+            property_key(&disc.property_name),
+            lit
+        ));
     }
 
     let _ = used_values;
