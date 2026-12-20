@@ -6,6 +6,8 @@ packages/specmint/*.node
 packages/specmint/index.js
 packages/specmint/index.d.ts
 packages/specmint/dist/
+packages/specmint/npm/
+packages/specmint/artifacts/
 
 # Copied into the package by prepack
 packages/specmint/README.md

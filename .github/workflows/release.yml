@@ -1,0 +1,287 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - .cargo/config.toml
+      - packages/specmint/package.json
+      - packages/specmint/src/cli.mts
+      - packages/specmint/src/platform.mts
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  MACOSX_DEPLOYMENT_TARGET: "10.13"
+
+jobs:
+  plan:
+    name: Plan
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      publish: ${{ steps.plan.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: pnpm/action-setup@v6.1.1
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Open or update the Version Packages PR
+        id: changesets
+        uses: changesets/action@v2.2.0
+        with:
+          version: pnpm changeset version
+          title: Version Packages
+          commit: Version Packages
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Decide whether to publish
+        id: plan
+        env:
+          HAS_CHANGESETS: ${{ steps.changesets.outputs.hasChangesets }}
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          version=$(node -p "require('./packages/specmint/package.json').version")
+          if [ "$HAS_CHANGESETS" = "true" ]; then
+            echo "Changesets are pending, so the Version Packages PR publishes once merged."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          elif [ -z "$NPM_TOKEN" ]; then
+            echo "::notice::NPM_TOKEN is not set, so specmint@$version is not published."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          elif npm view "specmint@$version" version > /dev/null 2>&1; then
+            echo "specmint@$version is already on npm."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Publishing specmint@$version."
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    name: Build ${{ matrix.settings.target }}
+    needs: plan
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' || needs.plan.outputs.publish == 'true') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        settings:
+          - host: macos-latest
+            target: aarch64-apple-darwin
+            flags: ""
+          - host: macos-latest
+            target: x86_64-apple-darwin
+            flags: ""
+          - host: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            flags: --use-napi-cross
+          - host: ubuntu-latest
+            target: aarch64-unknown-linux-gnu
+            flags: --use-napi-cross
+          - host: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            flags: -x
+          - host: ubuntu-latest
+            target: aarch64-unknown-linux-musl
+            flags: -x
+          - host: windows-latest
+            target: x86_64-pc-windows-msvc
+            flags: ""
+    runs-on: ${{ matrix.settings.host }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: pnpm/action-setup@v6.1.1
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.settings.target }}
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          key: ${{ matrix.settings.target }}
+      - uses: mlugg/setup-zig@v2.2.1
+        if: contains(matrix.settings.target, 'musl')
+        with:
+          version: 0.15.2
+      - uses: taiki-e/install-action@v2.91.5
+        if: contains(matrix.settings.target, 'musl')
+        with:
+          tool: cargo-zigbuild
+      - run: pnpm install --frozen-lockfile
+      - name: Build the native addon
+        shell: bash
+        run: pnpm --filter specmint run build:native --target ${{ matrix.settings.target }} ${{ matrix.settings.flags }}
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: bindings-${{ matrix.settings.target }}
+          path: packages/specmint/specmint.*.node
+          if-no-files-found: error
+      - name: Build the JavaScript files
+        if: matrix.settings.target == 'x86_64-unknown-linux-gnu'
+        run: pnpm --filter specmint exec tsdown
+      - uses: actions/upload-artifact@v7.0.2
+        if: matrix.settings.target == 'x86_64-unknown-linux-gnu'
+        with:
+          name: package
+          path: |
+            packages/specmint/index.js
+            packages/specmint/index.d.ts
+            packages/specmint/dist
+          if-no-files-found: error
+
+  pack:
+    name: Pack
+    needs: build
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: pnpm/action-setup@v6.1.1
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: bindings-*
+          path: packages/specmint/artifacts
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: package
+          path: packages/specmint
+      - name: Lay out one package per platform and pack every package
+        working-directory: packages/specmint
+        run: |
+          pnpm exec napi create-npm-dirs
+          pnpm exec napi artifacts
+          pnpm exec napi pre-publish -t npm --skip-optional-publish --no-gh-release
+          mkdir "$RUNNER_TEMP/tarballs"
+          for dir in npm/*/; do
+            (cd "$dir" && npm pack --pack-destination "$RUNNER_TEMP/tarballs")
+          done
+          pnpm pack --pack-destination "$RUNNER_TEMP/tarballs"
+          node -p "JSON.stringify(require('./package.json').optionalDependencies, null, 2)"
+          ls -l "$RUNNER_TEMP/tarballs"
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: tarballs
+          path: ${{ runner.temp }}/tarballs
+          if-no-files-found: error
+
+  test:
+    name: Install on ${{ matrix.settings.platform }}
+    needs: pack
+    if: ${{ !cancelled() && needs.pack.result == 'success' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        settings:
+          - host: macos-latest
+            platform: darwin-arm64
+            arch: arm64
+          - host: macos-latest
+            platform: darwin-x64
+            arch: x64
+          - host: ubuntu-latest
+            platform: linux-x64-gnu
+            arch: x64
+          - host: ubuntu-24.04-arm
+            platform: linux-arm64-gnu
+            arch: arm64
+          - host: ubuntu-latest
+            platform: linux-x64-musl
+            image: node:22-alpine
+          - host: ubuntu-24.04-arm
+            platform: linux-arm64-musl
+            image: node:22-alpine
+          - host: windows-latest
+            platform: win32-x64-msvc
+            arch: x64
+    runs-on: ${{ matrix.settings.host }}
+    env:
+      PLATFORM: ${{ matrix.settings.platform }}
+      SMOKE: |
+        set -e
+        mkdir smoke
+        cd smoke
+        echo '{"private":true}' > package.json
+        npm install --no-audit --no-fund ../tarballs/specmint-$PLATFORM-[0-9]*.tgz ../tarballs/specmint-[0-9]*.tgz
+        ls node_modules
+        test "$(ls node_modules | grep -c '^specmint-')" = 1
+        node node_modules/specmint/dist/cli.mjs validate ../crates/specmint-core/tests/fixtures/tiny.openapi.yaml
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: tarballs
+          path: tarballs
+      - uses: actions/setup-node@v7.2.0
+        if: ${{ !matrix.settings.image }}
+        with:
+          node-version: 22
+          architecture: ${{ matrix.settings.arch }}
+      - name: Install the packed specmint and run it
+        if: ${{ !matrix.settings.image }}
+        shell: bash
+        run: bash -c "$SMOKE"
+      - name: Install the packed specmint in ${{ matrix.settings.image }} and run it
+        if: ${{ matrix.settings.image }}
+        run: docker run --rm -e PLATFORM -e SMOKE -v "$PWD:/w" -w /w ${{ matrix.settings.image }} sh -c "$SMOKE"
+
+  publish:
+    name: Publish
+    needs: [plan, test]
+    if: ${{ !cancelled() && needs.plan.outputs.publish == 'true' && needs.test.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: tarballs
+          path: tarballs
+      - name: Publish the platform packages, then specmint
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          for tarball in tarballs/specmint-*-*.tgz tarballs/specmint-[0-9]*.tgz; do
+            spec=$(tar -xOzf "$tarball" package/package.json | node -p "const p = JSON.parse(require('fs').readFileSync(0, 'utf8')); p.name + '@' + p.version")
+            if npm view "$spec" version > /dev/null 2>&1; then
+              echo "$spec is already on npm."
+            else
+              npm publish "$tarball" --provenance --access public
+            fi
+          done
+      - name: Tag the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version=$(node -p "require('./packages/specmint/package.json').version")
+          tag="specmint@$version"
+          if gh release view "$tag" > /dev/null 2>&1; then
+            echo "$tag is already released."
+          else
+            awk -v heading="## $version" '$0 == heading { found = 1; next } found && /^## / { exit } found' packages/specmint/CHANGELOG.md > notes.md
+            gh release create "$tag" --target "$GITHUB_SHA" --title "$tag" --notes-file notes.md
+          fi

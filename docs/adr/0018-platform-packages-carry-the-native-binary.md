@@ -1,0 +1,11 @@
+# Platform packages carry the native binary
+
+The `specmint` npm package carries no binary. Each supported platform gets a platform package, `specmint-<platform>`, that holds only that platform's addon, and `specmint` lists all of them as exact-version optional dependencies, so npm installs the one whose `os`, `cpu` and `libc` match. This is napi-rs's own layout. It replaces a postinstall script that downloaded the addon from GitHub Releases: there is no install script, nothing is fetched outside npm, and an install works offline from a populated npm cache.
+
+## Consequences
+
+- `src/platform.mts` is the one list of supported platforms. The CLI's loader picks the platform from it and requires `<napi.packageName>-<platform>`, or the `specmint.<platform>.node` that `pnpm build` leaves in a source checkout. `napi.targets` in `package.json` and both matrices in `.github/workflows/release.yml` are checked against it by `test/release.test.mts`.
+- `napi.packageName` names the platform packages. Moving them under an npm scope changes only that setting.
+- Releases go through Changesets. Each PR adds a changeset; the release workflow keeps a Version Packages PR open while changesets are pending, and once it is merged builds every platform, installs the packed packages on each platform, then publishes the platform packages before `specmint` with npm provenance and tags `specmint@<version>`. A run publishes only when no changesets are pending, the version is not on npm yet and the `NPM_TOKEN` secret is set, and a manual run retries a release without a code change.
+- gnu Linux binaries are built against glibc 2.17 with napi-rs's cross toolchain, and musl binaries with cargo-zigbuild, as napi-rs's package template does.
+- Installing with `--no-optional` or `--omit=optional` leaves specmint without a binary, and the CLI says so.

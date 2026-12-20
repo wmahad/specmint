@@ -6,6 +6,7 @@
     "node": ">=22.18.0"
   },
   "scripts": {
+    "changeset": "changeset",
     "build": "turbo run build",
     "test": "turbo run test",
     "lint": "turbo run lint",
@@ -15,6 +16,7 @@
     "clean": "pnpm -r run clean && cargo clean"
   },
   "devDependencies": {
+    "@changesets/cli": "^3.2.0",
     "turbo": "^2.11.17"
   }
 }
