@@ -16,6 +16,7 @@ specmint.workspace = true
 specmint-plugins.workspace = true
 anyhow = "1"
 clap = { version = "4", features = ["derive", "env"] }
+ctrlc = "3"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [dev-dependencies]

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -144,24 +144,21 @@ function printReport(report: Binding.GenerateReportJs, silent: boolean, timings:
   if (!silent && !report.skipped) for (const file of report.written) console.log(file);
 }
 
-function shown(files: string[]): string {
-  const bases = [process.cwd(), realpathSync(process.cwd())];
-  return files
-    .map((file) => {
-      const base = bases.find((dir) => file.startsWith(dir + path.sep));
-      return base ? path.relative(base, file) : file;
-    })
-    .join(", ");
-}
-
 async function watchAndGenerate(options: Binding.GenerateOptionsJs, timings: boolean | undefined): Promise<never> {
   const binding = loadBinding();
   const silent = options.logLevel === "silent";
   const changes: string[][] = [];
   let wake: (() => void) | undefined;
-  const watcher = new binding.Watcher((changed) => {
-    changes.push(changed);
-    wake?.();
+  const watcher = new binding.Watcher(
+    (changed) => {
+      changes.push(changed);
+      wake?.();
+    },
+    (text) => console.error(`error: ${text}`),
+  );
+  process.on("SIGINT", () => {
+    watcher.close();
+    process.exit(0);
   });
   let force = options.force;
   let announced: string | undefined;
@@ -186,19 +183,14 @@ async function watchAndGenerate(options: Binding.GenerateOptionsJs, timings: boo
       console.error(`error: ${(err as Error).message}`);
     }
     force = undefined;
-    const announcement = [
-      ...(targets.unwatchedInput
-        ? [`specmint: ${targets.unwatchedInput} is not a local file, so only the config is watched`]
-        : []),
-      `specmint: watching ${shown(targets.files)}`,
-    ].join("\n");
+    const announcement = targets.announcement;
     if (!silent && announcement !== announced) console.error(announcement);
     announced = announcement;
 
     while (changes.length === 0) await new Promise<void>((resolve) => (wake = resolve));
     wake = undefined;
     const changed = [...new Set(changes.splice(0).flat())].sort();
-    if (!silent) console.error(`specmint: ${shown(changed)} changed`);
+    if (!silent) console.error(binding.watchChanged(changed));
   }
 }
 

@@ -1,6 +1,6 @@
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
@@ -22,27 +22,25 @@ struct Watch {
 
 impl Watch {
     fn start(cwd: &Path, args: &[&str]) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_specmint"))
+        let (reader, writer) = std::io::pipe().unwrap();
+        let child = Command::new(env!("CARGO_BIN_EXE_specmint"))
             .args(["generate", "--watch"])
             .args(args)
             .current_dir(cwd)
             .env_remove("RUST_LOG")
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .stdout(writer.try_clone().unwrap())
+            .stderr(writer)
             .spawn()
             .unwrap();
         let (tx, lines) = channel();
-        let out = BufReader::new(child.stdout.take().unwrap());
-        let err = BufReader::new(child.stderr.take().unwrap());
-        let out_tx = tx.clone();
         std::thread::spawn(move || {
-            for line in out.lines().map_while(Result::ok) {
-                let _ = out_tx.send(Line::Out(line));
-            }
-        });
-        std::thread::spawn(move || {
-            for line in err.lines().map_while(Result::ok) {
-                let _ = tx.send(Line::Err(line));
+            for line in BufReader::new(reader).lines().map_while(Result::ok) {
+                let line = if line.starts_with("gen/") {
+                    Line::Out(line)
+                } else {
+                    Line::Err(line)
+                };
+                let _ = tx.send(line);
             }
         });
         Self { child, lines }
@@ -65,11 +63,7 @@ impl Watch {
     }
 
     fn until_watching(&self) -> Vec<Line> {
-        let seen = self.until(
-            |line| matches!(line, Line::Err(text) if text.starts_with("specmint: watching")),
-        );
-        std::thread::sleep(Duration::from_millis(500));
-        seen
+        self.until(|line| matches!(line, Line::Err(text) if text.starts_with("specmint: watching")))
     }
 }
 
@@ -207,4 +201,55 @@ fn a_remote_input_says_only_the_config_is_watched() {
         seen.last(),
         Some(&err("specmint: watching specmint.config.json"))
     );
+}
+
+#[test]
+fn a_config_that_does_not_load_at_startup_says_the_spec_is_not_watched_until_it_does() {
+    let (dir, _) = project();
+    let config = dir.path().join("specmint.config.json");
+    std::fs::write(&config, "{ not json").unwrap();
+    let watch = Watch::start(dir.path(), &[]);
+
+    let first = watch.until_watching();
+    assert_eq!(
+        first[first.len() - 2..],
+        [
+            err("specmint: the config can't be loaded, so the spec is not watched until it loads"),
+            err("specmint: watching specmint.config.json"),
+        ]
+    );
+
+    std::fs::write(&config, CONFIG).unwrap();
+    assert_eq!(
+        watch.until_watching(),
+        vec![
+            err("specmint: specmint.config.json changed"),
+            out("gen/types.ts"),
+            err("specmint: watching specmint.config.json, spec.yaml"),
+        ]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn ctrl_c_stops_watching_with_exit_code_zero() {
+    let (dir, _) = project();
+    let mut watch = Watch::start(dir.path(), &[]);
+    watch.until_watching();
+
+    let status = Command::new("kill")
+        .args(["-INT", &watch.child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(status.success());
+
+    let deadline = Instant::now() + WAIT;
+    let exit = loop {
+        if let Some(exit) = watch.child.try_wait().unwrap() {
+            break exit;
+        }
+        assert!(Instant::now() < deadline, "still running after SIGINT");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(exit.code(), Some(0));
 }

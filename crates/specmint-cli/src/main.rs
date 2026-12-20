@@ -9,7 +9,7 @@ use tracing_subscriber::EnvFilter;
 use specmint::config::GenerateMode;
 use specmint::generate::{ConfigSource, GenerateOptions, LogLevel, generate};
 use specmint::validate::{ValidateOptions, validate};
-use specmint::watch::{DEBOUNCE, WatchTargets, Watcher, watch_targets};
+use specmint::watch::{DEBOUNCE, WatchEvent, WatchTargets, Watcher, changed_line, watch_targets};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -230,11 +230,20 @@ fn generate_once(args: &GenerateArgs, force: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
+enum Message {
+    Watch(WatchEvent),
+    Interrupt,
+}
+
 fn watch_and_generate(args: &GenerateArgs, force: bool) -> anyhow::Result<ExitCode> {
     let loud = args.log_level.prints_more_than_errors();
     let (tx, rx) = channel();
-    let mut watcher = Watcher::new(DEBOUNCE, move |changed| {
-        let _ = tx.send(changed);
+    let interrupt = tx.clone();
+    ctrlc::set_handler(move || {
+        let _ = interrupt.send(Message::Interrupt);
+    })?;
+    let mut watcher = Watcher::new(DEBOUNCE, move |event| {
+        let _ = tx.send(Message::Watch(event));
     })?;
     let mut force = force;
     let mut announced: Option<WatchTargets> = None;
@@ -248,42 +257,35 @@ fn watch_and_generate(args: &GenerateArgs, force: bool) -> anyhow::Result<ExitCo
         }
         force = false;
         if loud && announced.as_ref() != Some(&targets) {
-            announce(&targets);
+            eprintln!("{}", targets.announcement());
         }
         announced = Some(targets);
 
-        let mut changed: BTreeSet<PathBuf> = rx.recv()?.into_iter().collect();
-        while let Ok(more) = rx.try_recv() {
-            changed.extend(more);
+        let mut changed: BTreeSet<PathBuf> = BTreeSet::new();
+        while changed.is_empty() {
+            match rx.recv()? {
+                Message::Interrupt => return Ok(stop(watcher)),
+                Message::Watch(WatchEvent::Failed(text)) => eprintln!("error: {text}"),
+                Message::Watch(WatchEvent::Changed(files)) => changed.extend(files),
+            }
+        }
+        while let Ok(message) = rx.try_recv() {
+            match message {
+                Message::Interrupt => return Ok(stop(watcher)),
+                Message::Watch(WatchEvent::Failed(text)) => eprintln!("error: {text}"),
+                Message::Watch(WatchEvent::Changed(files)) => changed.extend(files),
+            }
         }
         if loud {
-            eprintln!("specmint: {} changed", shown(changed.iter()));
+            let changed: Vec<PathBuf> = changed.into_iter().collect();
+            eprintln!("{}", changed_line(&changed));
         }
     }
 }
 
-fn announce(targets: &WatchTargets) {
-    if let Some(input) = &targets.unwatched_input {
-        eprintln!("specmint: {input} is not a local file, so only the config is watched");
-    }
-    eprintln!("specmint: watching {}", shown(targets.files.iter()));
-}
-
-fn shown<'a>(paths: impl Iterator<Item = &'a PathBuf>) -> String {
-    let cwd = std::env::current_dir().ok();
-    let real_cwd = cwd.as_deref().and_then(|cwd| cwd.canonicalize().ok());
-    paths
-        .map(|path| {
-            [cwd.as_deref(), real_cwd.as_deref()]
-                .into_iter()
-                .flatten()
-                .find_map(|base| path.strip_prefix(base).ok())
-                .unwrap_or(path.as_path())
-                .display()
-                .to_string()
-        })
-        .collect::<Vec<_>>()
-        .join(", ")
+fn stop(watcher: Watcher) -> ExitCode {
+    drop(watcher);
+    ExitCode::SUCCESS
 }
 
 fn print_error(err: &dyn std::error::Error) {

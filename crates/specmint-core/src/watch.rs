@@ -14,24 +14,89 @@ use crate::input::Input;
 pub const DEBOUNCE: Duration = Duration::from_millis(200);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UnwatchedInput {
+    NotLocal(String),
+    ConfigNotLoaded,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WatchTargets {
     pub files: Vec<PathBuf>,
-    pub unwatched_input: Option<String>,
+    pub unwatched_input: Option<UnwatchedInput>,
+    pub config_imports_unwatched: bool,
+}
+
+impl WatchTargets {
+    pub fn announcement(&self) -> String {
+        let mut lines = Vec::new();
+        match &self.unwatched_input {
+            Some(UnwatchedInput::NotLocal(input)) => lines.push(format!(
+                "specmint: {input} is not a local file, so only the config is watched"
+            )),
+            Some(UnwatchedInput::ConfigNotLoaded) => lines.push(
+                "specmint: the config can't be loaded, so the spec is not watched until it loads"
+                    .to_owned(),
+            ),
+            None => {}
+        }
+        if self.config_imports_unwatched {
+            let config = self
+                .files
+                .first()
+                .map(|file| shown(std::slice::from_ref(file)));
+            lines.push(format!(
+                "specmint: files imported by {} are not watched, so restart after editing one",
+                config.unwrap_or_default()
+            ));
+        }
+        lines.push(format!("specmint: watching {}", shown(&self.files)));
+        lines.join("\n")
+    }
+}
+
+pub fn changed_line(paths: &[PathBuf]) -> String {
+    format!("specmint: {} changed", shown(paths))
+}
+
+pub fn shown(paths: &[PathBuf]) -> String {
+    let cwd = std::env::current_dir().ok();
+    let real_cwd = cwd.as_deref().and_then(|cwd| cwd.canonicalize().ok());
+    paths
+        .iter()
+        .map(|path| {
+            [cwd.as_deref(), real_cwd.as_deref()]
+                .into_iter()
+                .flatten()
+                .find_map(|base| path.strip_prefix(base).ok())
+                .unwrap_or(path.as_path())
+                .display()
+                .to_string()
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WatchEvent {
+    Changed(Vec<PathBuf>),
+    Failed(String),
 }
 
 pub fn watch_targets(config: &ConfigSource, input: Option<String>) -> WatchTargets {
     let mut targets = WatchTargets {
         files: vec![absolute(config.path())],
         unwatched_input: None,
+        config_imports_unwatched: config.path().extension().is_none_or(|ext| ext != "json"),
     };
-    if let Ok(config) = config.load(input) {
-        match &config.input {
+    match config.load(input) {
+        Ok(config) => match &config.input {
             Input::Path(path) => targets.files.push(absolute(path)),
             Input::Url(_) | Input::Git(_) => {
-                targets.unwatched_input = Some(config.input.to_string());
+                targets.unwatched_input = Some(UnwatchedInput::NotLocal(config.input.to_string()));
             }
             Input::Inline(_) | Input::Object(_) => {}
-        }
+        },
+        Err(_) => targets.unwatched_input = Some(UnwatchedInput::ConfigNotLoaded),
     }
     targets
 }
@@ -51,13 +116,22 @@ pub struct Watcher {
 impl Watcher {
     pub fn new(
         debounce: Duration,
-        mut on_change: impl FnMut(Vec<PathBuf>) + Send + 'static,
+        mut on_event: impl FnMut(WatchEvent) + Send + 'static,
     ) -> Result<Self> {
         let files = Files::default();
         let watched = Arc::clone(&files);
         let debouncer = new_debouncer(debounce, None, move |result: DebounceEventResult| {
-            let Ok(events) = result else {
-                return;
+            let events = match result {
+                Ok(events) => events,
+                Err(errors) => {
+                    let text = errors
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join("; ");
+                    on_event(WatchEvent::Failed(format!("watching failed: {text}")));
+                    return;
+                }
             };
             let changed: BTreeSet<PathBuf> = {
                 let watched = watched.lock().unwrap_or_else(PoisonError::into_inner);
@@ -70,7 +144,7 @@ impl Watcher {
                     .collect()
             };
             if !changed.is_empty() {
-                on_change(changed.into_iter().collect());
+                on_event(WatchEvent::Changed(changed.into_iter().collect()));
             }
         })
         .map_err(watch_error)?;

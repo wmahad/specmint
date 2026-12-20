@@ -9,7 +9,7 @@ use specmint::adapter::{SpecNote, SpecProblem};
 use specmint::config::GenerateMode;
 use specmint::generate::{ConfigSource, GenerateOptions, GenerateReport, LogLevel};
 use specmint::validate::{ValidateOptions, ValidateReport};
-use specmint::watch::{DEBOUNCE, watch_targets};
+use specmint::watch::{DEBOUNCE, WatchEvent, changed_line, watch_targets};
 
 #[napi(object)]
 pub struct GenerateOptionsJs {
@@ -190,7 +190,7 @@ pub struct WatchTargetsOptionsJs {
 #[napi(object)]
 pub struct WatchTargetsJs {
     pub files: Vec<String>,
-    pub unwatched_input: Option<String>,
+    pub announcement: String,
 }
 
 #[napi(js_name = "watchTargets")]
@@ -205,7 +205,24 @@ pub fn watch_targets_js(options: WatchTargetsOptionsJs) -> WatchTargetsJs {
             .iter()
             .map(|p| p.display().to_string())
             .collect(),
-        unwatched_input: targets.unwatched_input,
+        announcement: targets.announcement(),
+    }
+}
+
+#[napi(js_name = "watchChanged")]
+pub fn watch_changed(files: Vec<String>) -> String {
+    let files: Vec<std::path::PathBuf> = files.into_iter().map(Into::into).collect();
+    changed_line(&files)
+}
+
+fn deliver<T: 'static + napi::bindgen_prelude::ToNapiValue>(
+    callback: &ThreadsafeFunction<T, Unknown<'static>, T, napi::Status, false>,
+    payload: T,
+    what: &str,
+) {
+    let status = callback.call(payload, ThreadsafeFunctionCallMode::NonBlocking);
+    if status != napi::Status::Ok {
+        eprintln!("error: could not report {what} to specmint: {status}");
     }
 }
 
@@ -225,10 +242,14 @@ impl Watcher {
             napi::Status,
             false,
         >,
+        on_error: ThreadsafeFunction<String, Unknown<'static>, String, napi::Status, false>,
     ) -> napi::Result<Self> {
-        let inner = specmint::watch::Watcher::new(DEBOUNCE, move |changed| {
-            let changed = changed.iter().map(|p| p.display().to_string()).collect();
-            on_change.call(changed, ThreadsafeFunctionCallMode::NonBlocking);
+        let inner = specmint::watch::Watcher::new(DEBOUNCE, move |event| match event {
+            WatchEvent::Changed(changed) => {
+                let changed = changed.iter().map(|p| p.display().to_string()).collect();
+                deliver(&on_change, changed, "a file change");
+            }
+            WatchEvent::Failed(text) => deliver(&on_error, text, "a watch error"),
         })
         .map_err(to_napi_err)?;
         Ok(Self { inner: Some(inner) })

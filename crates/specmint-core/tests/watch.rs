@@ -3,11 +3,12 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
 use specmint::generate::ConfigSource;
-use specmint::watch::{WatchTargets, Watcher, watch_targets};
+use specmint::watch::{UnwatchedInput, WatchEvent, WatchTargets, Watcher, watch_targets};
 use tempfile::tempdir;
 
 const WAIT: Duration = Duration::from_secs(5);
-const QUIET: Duration = Duration::from_millis(800);
+const DEBOUNCE: Duration = Duration::from_millis(100);
+const QUIET: Duration = Duration::from_millis(400);
 
 fn real(dir: &Path) -> PathBuf {
     dir.canonicalize().unwrap()
@@ -25,18 +26,22 @@ fn write_config(dir: &Path, input: &str) -> PathBuf {
 
 fn started(files: &[PathBuf]) -> (Watcher, Receiver<Vec<PathBuf>>) {
     let (tx, rx) = channel();
-    let mut watcher = Watcher::new(Duration::from_millis(100), move |changed| {
-        let _ = tx.send(changed);
+    let mut watcher = Watcher::new(DEBOUNCE, move |event| {
+        if let WatchEvent::Changed(changed) = event {
+            let _ = tx.send(changed);
+        }
     })
     .unwrap();
     watcher.watch(files).unwrap();
-    settle(&rx);
+    settle(&rx, &files[0]);
     (watcher, rx)
 }
 
-fn settle(rx: &Receiver<Vec<PathBuf>>) {
-    std::thread::sleep(Duration::from_millis(500));
-    while rx.try_recv().is_ok() {}
+fn settle(rx: &Receiver<Vec<PathBuf>>, file: &Path) {
+    std::fs::write(file, "settle").unwrap();
+    rx.recv_timeout(WAIT)
+        .expect("the watcher never reported the settle write");
+    while rx.recv_timeout(DEBOUNCE * 2).is_ok() {}
 }
 
 #[test]
@@ -52,6 +57,7 @@ fn a_local_spec_and_the_config_are_watched() {
         WatchTargets {
             files: vec![config, dir.join("spec.yaml")],
             unwatched_input: None,
+            config_imports_unwatched: false,
         }
     );
 }
@@ -78,10 +84,17 @@ fn a_remote_input_leaves_only_the_config_watched_and_says_so() {
 
     let targets = watch_targets(&ConfigSource::Path(config.clone()), None);
 
-    assert_eq!(targets.files, vec![config]);
+    assert_eq!(targets.files, vec![config.clone()]);
     assert_eq!(
-        targets.unwatched_input.as_deref(),
-        Some("https://example.com/openapi.yaml")
+        targets.unwatched_input,
+        Some(UnwatchedInput::NotLocal(
+            "https://example.com/openapi.yaml".to_owned()
+        ))
+    );
+    assert_eq!(
+        targets.announcement(),
+        "specmint: https://example.com/openapi.yaml is not a local file, so only the config is watched\nspecmint: watching specmint.config.json"
+            .replace("specmint.config.json", &config.display().to_string())
     );
 }
 
@@ -97,6 +110,7 @@ fn an_inline_spec_lives_in_the_config_so_watching_the_config_covers_it() {
         WatchTargets {
             files: vec![config],
             unwatched_input: None,
+            config_imports_unwatched: false,
         }
     );
 }
@@ -110,6 +124,27 @@ fn a_broken_config_is_still_watched() {
     let targets = watch_targets(&ConfigSource::Path(config.clone()), None);
 
     assert_eq!(targets.files, vec![config]);
+    assert_eq!(
+        targets.unwatched_input,
+        Some(UnwatchedInput::ConfigNotLoaded)
+    );
+    assert!(targets.announcement().starts_with(
+        "specmint: the config can't be loaded, so the spec is not watched until it loads\n"
+    ));
+}
+
+#[test]
+fn a_config_that_is_not_json_says_its_imports_are_not_watched() {
+    let dir = tempdir().unwrap();
+    let config = dir.path().join("specmint.config.mts");
+    let targets = watch_targets(&ConfigSource::Path(config.clone()), None);
+    assert!(targets.config_imports_unwatched);
+    assert!(targets.announcement().contains("files imported by "));
+
+    let json = write_config(dir.path(), r#""spec.yaml""#);
+    let targets = watch_targets(&ConfigSource::Path(json), None);
+    assert!(!targets.config_imports_unwatched);
+    assert!(!targets.announcement().contains("files imported by"));
 }
 
 #[test]
@@ -156,8 +191,9 @@ fn other_files_in_the_same_folder_are_ignored() {
     std::fs::create_dir(dir.join("gen")).unwrap();
     std::fs::write(dir.join("gen").join("types.ts"), "x").unwrap();
     std::fs::write(dir.join("notes.txt"), "x").unwrap();
+    std::fs::write(&spec, "b").unwrap();
 
-    assert!(rx.recv_timeout(QUIET).is_err());
+    assert_eq!(rx.recv_timeout(WAIT).unwrap(), vec![spec]);
 }
 
 #[test]
@@ -171,7 +207,7 @@ fn watching_a_new_set_drops_the_old_files() {
     let (mut watcher, rx) = started(std::slice::from_ref(&old));
 
     watcher.watch(std::slice::from_ref(&new)).unwrap();
-    settle(&rx);
+    settle(&rx, &new);
     std::fs::write(&old, "b").unwrap();
     std::fs::write(&new, "b").unwrap();
 

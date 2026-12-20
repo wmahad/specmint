@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
+import { once } from "node:events";
 import { copyFileSync, mkdtempSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -21,14 +22,14 @@ class Watch {
   #wake: (() => void) | undefined;
 
   constructor(cwd: string, args: string[] = []) {
-    this.child = spawn(process.execPath, [cli, "--watch", ...args], { cwd, stdio: ["ignore", "pipe", "pipe"] });
-    const read = (stream: NodeJS.ReadableStream, wrap: (text: string) => Line) =>
-      createInterface({ input: stream }).on("line", (text) => {
-        this.#lines.push(wrap(text));
-        this.#wake?.();
-      });
-    read(this.child.stdout!, (out) => ({ out }));
-    read(this.child.stderr!, (err) => ({ err }));
+    this.child = spawn("sh", ["-c", 'exec "$0" "$@" 2>&1', process.execPath, cli, "--watch", ...args], {
+      cwd,
+      stdio: ["ignore", "pipe", "inherit"],
+    });
+    createInterface({ input: this.child.stdout! }).on("line", (text) => {
+      this.#lines.push(path.isAbsolute(text) ? { out: text } : { err: text });
+      this.#wake?.();
+    });
   }
 
   async until(wanted: (line: Line) => boolean): Promise<Line[]> {
@@ -47,9 +48,15 @@ class Watch {
   }
 
   async untilWatching(): Promise<Line[]> {
-    const seen = await this.until((line) => "err" in line && line.err.startsWith("specmint: watching"));
-    await delay(500);
-    return seen;
+    return this.until((line) => "err" in line && line.err.startsWith("specmint: watching"));
+  }
+
+  async exited(): Promise<number | null> {
+    if (this.child.exitCode !== null) return this.child.exitCode;
+    const timer = setTimeout(() => this.child.kill("SIGKILL"), 10_000);
+    const [code] = (await once(this.child, "exit")) as [number | null];
+    clearTimeout(timer);
+    return code;
   }
 
   stop(): void {
@@ -143,4 +150,47 @@ test("a remote input says only the config is watched", async (t) => {
     JSON.stringify(seen),
   );
   assert.deepEqual(seen.at(-1), { err: "specmint: watching specmint.config.json" });
+});
+
+test("a TypeScript config says the files it imports are not watched", async (t) => {
+  const dir = project(`export default ${JSON.stringify(CONFIG)};\n`, "specmint.config.mts");
+  const watch = new Watch(dir);
+  t.after(() => watch.stop());
+
+  const seen = await watch.untilWatching();
+
+  assert.deepEqual(seen.slice(-2), [
+    { err: "specmint: files imported by specmint.config.mts are not watched, so restart after editing one" },
+    { err: "specmint: watching specmint.config.mts, spec.yaml" },
+  ]);
+});
+
+test("a config that does not load at startup says the spec is not watched until it does", async (t) => {
+  const dir = project("export default {;\n", "specmint.config.mts");
+  const config = path.join(dir, "specmint.config.mts");
+  const watch = new Watch(dir);
+  t.after(() => watch.stop());
+
+  const first = await watch.untilWatching();
+  assert.deepEqual(first.slice(-3), [
+    { err: "specmint: the config can't be loaded, so the spec is not watched until it loads" },
+    { err: "specmint: files imported by specmint.config.mts are not watched, so restart after editing one" },
+    { err: "specmint: watching specmint.config.mts" },
+  ]);
+
+  writeFileSync(config, `export default ${JSON.stringify(CONFIG)};\n`);
+  const fixed = await watch.untilWatching();
+  assert.deepEqual(fixed.at(-1), { err: "specmint: watching specmint.config.mts, spec.yaml" });
+  assert.ok(fixed.some((line) => "out" in line));
+});
+
+test("Ctrl+C stops watching with exit code 0", { skip: process.platform === "win32" }, async (t) => {
+  const dir = project();
+  const watch = new Watch(dir);
+  t.after(() => watch.stop());
+  await watch.untilWatching();
+
+  watch.child.kill("SIGINT");
+
+  assert.equal(await watch.exited(), 0);
 });
