@@ -52,7 +52,7 @@ test("the release workflow installs on every supported platform", () => {
 
 test("macOS takes one build job and one install job, each covering both architectures", () => {
   for (const name of ["build", "test"]) {
-    assert.deepEqual(settings(name).map((entry) => entry.host).filter((host) => host.startsWith("macos")), ["macos-15"]);
+    assert.deepEqual(settings(name).map((entry) => entry.host).filter((host) => host.startsWith("macos")), ["macos-26"]);
   }
   const build = job("build").steps;
   assert.ok(build.some((step) => step.run?.endsWith("--target ${{ matrix.settings.extra_target }}")));
