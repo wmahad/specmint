@@ -197,6 +197,29 @@ fn a_failed_run_prints_the_error_and_keeps_watching() {
 }
 
 #[test]
+fn after_a_failed_run_saving_the_same_bytes_runs_again() {
+    let (dir, spec) = project();
+    let gen_path = dir.path().join("gen");
+    std::fs::write(&gen_path, "in the way").unwrap();
+    let watch = Watch::start(dir.path(), &[]);
+    let first = watch.until_watching();
+    assert!(
+        matches!(first.first(), Some(Line::Err(text)) if text.starts_with("error: ")),
+        "{first:#?}"
+    );
+    watch.quiet();
+
+    std::fs::remove_file(&gen_path).unwrap();
+    let same = std::fs::read(&spec).unwrap();
+    std::fs::write(&spec, same).unwrap();
+
+    assert_eq!(
+        watch.until(|line| line == &out("gen/types.ts")),
+        vec![err("specmint: spec.yaml changed"), out("gen/types.ts")]
+    );
+}
+
+#[test]
 fn a_remote_input_says_only_the_config_is_watched() {
     let (dir, _) = project();
     std::fs::write(

@@ -216,6 +216,41 @@ fn a_save_that_leaves_the_content_unchanged_is_not_reported() {
 }
 
 #[test]
+fn after_a_failed_run_a_save_of_the_same_bytes_is_reported() {
+    let dir = tempdir().unwrap();
+    let dir = real(dir.path());
+    let spec = dir.join("spec.yaml");
+    std::fs::write(&spec, "a").unwrap();
+    let (watcher, rx) = started(std::slice::from_ref(&spec));
+
+    watcher.run_failed();
+    assert!(rx.recv_timeout(QUIET).is_err());
+    std::fs::write(&spec, "settle").unwrap();
+
+    assert_eq!(rx.recv_timeout(WAIT).unwrap(), vec![spec]);
+}
+
+#[test]
+fn a_failed_run_does_not_report_a_write_made_just_before_watching() {
+    let dir = tempdir().unwrap();
+    let dir = real(dir.path());
+    let spec = dir.join("spec.yaml");
+    let (tx, rx) = channel();
+    let mut watcher = Watcher::new(DEBOUNCE, move |event| {
+        if let WatchEvent::Changed(changed) = event {
+            let _ = tx.send(changed);
+        }
+    })
+    .unwrap();
+
+    std::fs::write(&spec, "a").unwrap();
+    watcher.watch(std::slice::from_ref(&spec)).unwrap();
+    watcher.run_failed();
+
+    assert!(rx.recv_timeout(QUIET * 2).is_err());
+}
+
+#[test]
 fn a_save_that_replaces_the_file_is_seen() {
     let dir = tempdir().unwrap();
     let dir = real(dir.path());

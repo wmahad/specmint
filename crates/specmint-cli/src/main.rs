@@ -249,6 +249,9 @@ fn watch_and_generate(args: &GenerateArgs, force: bool) -> anyhow::Result<ExitCo
     })?;
     let mut force = force;
     let mut announced: Option<WatchTargets> = None;
+    if let Err(err) = watcher.watch(std::slice::from_ref(&args.config)) {
+        print_error(&err);
+    }
     loop {
         let targets = watch_targets(&ConfigSource::Path(args.config.clone()), args.input.clone());
         if let Err(err) = watcher.watch(&targets.files) {
@@ -256,6 +259,7 @@ fn watch_and_generate(args: &GenerateArgs, force: bool) -> anyhow::Result<ExitCo
         }
         if let Err(err) = generate_once(args, force) {
             print_error(err.as_ref());
+            watcher.run_failed();
         }
         force = false;
         if loud && announced.as_ref() != Some(&targets) {
