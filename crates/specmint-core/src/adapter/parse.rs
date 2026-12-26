@@ -134,19 +134,14 @@ fn convert_spec_reporting(spec: OpenAPI) -> Result<(ParsedSpec, Inheritance)> {
             continue;
         };
         for (method, op) in path_item.iter() {
-            let mut operation =
-                convert_operation(path, method, op, &path_item.parameters, &components)?;
-            operation.security = op
-                .security
-                .clone()
-                .unwrap_or_else(|| global_security.clone());
-            let servers = if op.servers.is_empty() {
-                &path_item.servers
-            } else {
-                &op.servers
-            };
-            operation.servers = servers.iter().map(server_url).collect();
-            operations.push(operation);
+            operations.push(convert_operation(
+                path,
+                method,
+                op,
+                path_item,
+                &global_security,
+                &components,
+            )?);
         }
     }
 
@@ -484,7 +479,8 @@ fn convert_operation(
     path: &str,
     method: &str,
     op: &openapiv3::Operation,
-    path_parameters: &[ReferenceOr<Parameter>],
+    path_item: &openapiv3::PathItem,
+    global_security: &[openapiv3::SecurityRequirement],
     components: &ComponentLookup<'_>,
 ) -> Result<OperationNode> {
     let operation_id = op
@@ -493,7 +489,7 @@ fn convert_operation(
         .unwrap_or_else(|| synthesize_operation_id(method, path));
 
     let mut parameters = Vec::new();
-    for param in path_parameters.iter().chain(op.parameters.iter()) {
+    for param in path_item.parameters.iter().chain(op.parameters.iter()) {
         if let Some(p) = convert_parameter(param, components)? {
             if let Some(existing) = parameters
                 .iter()
@@ -567,8 +563,18 @@ fn convert_operation(
         responses,
         response_content,
         response_headers,
-        security: Vec::new(),
-        servers: Vec::new(),
+        security: op
+            .security
+            .clone()
+            .unwrap_or_else(|| global_security.to_vec()),
+        servers: if op.servers.is_empty() {
+            &path_item.servers
+        } else {
+            &op.servers
+        }
+        .iter()
+        .map(server_url)
+        .collect(),
     })
 }
 
@@ -608,47 +614,45 @@ fn convert_security_scheme(scheme: &openapiv3::SecurityScheme) -> SecurityScheme
             scheme: scheme.clone(),
         },
         Source::OAuth2 { flows, .. } => {
-            let mut converted = IndexMap::new();
-            if let Some(flow) = &flows.implicit {
-                converted.insert(
-                    "implicit".to_string(),
-                    OAuthFlow {
-                        authorization_url: Some(flow.authorization_url.clone()),
-                        token_url: None,
-                        refresh_url: flow.refresh_url.clone(),
-                    },
-                );
-            }
-            if let Some(flow) = &flows.password {
-                converted.insert(
-                    "password".to_string(),
-                    OAuthFlow {
-                        authorization_url: None,
-                        token_url: Some(flow.token_url.clone()),
-                        refresh_url: flow.refresh_url.clone(),
-                    },
-                );
-            }
-            if let Some(flow) = &flows.client_credentials {
-                converted.insert(
-                    "clientCredentials".to_string(),
-                    OAuthFlow {
-                        authorization_url: None,
-                        token_url: Some(flow.token_url.clone()),
-                        refresh_url: flow.refresh_url.clone(),
-                    },
-                );
-            }
-            if let Some(flow) = &flows.authorization_code {
-                converted.insert(
-                    "authorizationCode".to_string(),
-                    OAuthFlow {
-                        authorization_url: Some(flow.authorization_url.clone()),
-                        token_url: Some(flow.token_url.clone()),
-                        refresh_url: flow.refresh_url.clone(),
-                    },
-                );
-            }
+            let implicit = flows.implicit.as_ref().map(|flow| {
+                (
+                    Some(&flow.authorization_url),
+                    None,
+                    flow.refresh_url.as_ref(),
+                )
+            });
+            let password = flows
+                .password
+                .as_ref()
+                .map(|flow| (None, Some(&flow.token_url), flow.refresh_url.as_ref()));
+            let client_credentials = flows
+                .client_credentials
+                .as_ref()
+                .map(|flow| (None, Some(&flow.token_url), flow.refresh_url.as_ref()));
+            let authorization_code = flows.authorization_code.as_ref().map(|flow| {
+                (
+                    Some(&flow.authorization_url),
+                    Some(&flow.token_url),
+                    flow.refresh_url.as_ref(),
+                )
+            });
+            let converted = [
+                ("implicit", implicit),
+                ("password", password),
+                ("clientCredentials", client_credentials),
+                ("authorizationCode", authorization_code),
+            ]
+            .into_iter()
+            .filter_map(|(name, flow)| {
+                let (authorization_url, token_url, refresh_url) = flow?;
+                let flow = OAuthFlow {
+                    authorization_url: authorization_url.cloned(),
+                    token_url: token_url.cloned(),
+                    refresh_url: refresh_url.cloned(),
+                };
+                Some((name.to_string(), flow))
+            })
+            .collect();
             SecurityScheme::OAuth2 { flows: converted }
         }
         Source::OpenIDConnect {

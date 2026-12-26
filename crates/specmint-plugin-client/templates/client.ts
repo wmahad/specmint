@@ -28,11 +28,14 @@ function requestContentType(contentType: RequestConfig['contentType']): string |
 export function createClient(initial: ClientConfig = {}): ClientInstance {
   let current: ClientConfig = { ...initial };
 
-  const getUrl = (config: UrlConfig): string => {
+  const serverBase = (server: string | undefined): string => {
     const root = current.baseURL ?? '';
-    const own = config.baseURL;
-    const resolved = own === undefined ? root : absoluteUrl.test(own) || !absoluteUrl.test(root) ? own : new URL(own, root).href;
-    const base = resolved.replace(/\/+$/, '');
+    if (server === undefined) return root;
+    return absoluteUrl.test(server) || !absoluteUrl.test(root) ? server : new URL(server, root).href;
+  };
+
+  const getUrl = (config: UrlConfig): string => {
+    const base = (config.baseURL ?? serverBase(config.serverURL)).replace(/\/+$/, '');
     const path = serializePath(config.url ?? '', config.path, config.styles?.path);
     const query = serializeQuery(config.query, config.styles?.query);
     return `${base}${path}${query ? `?${query}` : ''}`;

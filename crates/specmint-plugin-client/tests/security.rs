@@ -90,13 +90,13 @@ fn each_requirement_is_passed_to_the_runtime_with_its_schemes() {
     let files = generate(json!(true));
     assert!(
         files["clients/createItem.ts"].contains(
-            "      url: '/items',\n      security: [[{ type: 'http', id: 'bearer', scheme: 'bearer' }], [{ type: 'http', id: 'basic', scheme: 'basic' }, { type: 'apiKey', id: 'key_query', name: 'api_key', in: 'query' }]],\n      ...config,\n"
+            "      url: '/items',\n      ...config,\n      security: config.security ?? [[{ type: 'http', id: 'bearer', scheme: 'bearer' }], [{ type: 'http', id: 'basic', scheme: 'basic' }, { type: 'apiKey', id: 'key_query', name: 'api_key', in: 'query' }]],\n"
         ),
         "{}",
         files["clients/createItem.ts"]
     );
     assert!(files["clients/listItems.ts"].contains(
-        "      security: [[{ type: 'apiKey', id: 'key_header', name: 'X-API-Key', in: 'header' }]],\n"
+        "      security: config.security ?? [[{ type: 'apiKey', id: 'key_header', name: 'X-API-Key', in: 'header' }]],\n"
     ));
     assert!(!files["clients/getPublic.ts"].contains("security"));
 }
@@ -106,7 +106,7 @@ fn oauth2_and_openid_connect_schemes_carry_their_scopes_and_urls_to_the_auth_hoo
     let files = generate(json!(true));
     assert!(
         files["clients/getOauth.ts"].contains(
-            "      security: [[{ type: 'oauth2', id: 'oauth', scopes: ['read'], flows: { clientCredentials: { tokenUrl: 'https://auth.example.com/token' } } }], [{ type: 'openIdConnect', id: 'oidc', url: 'https://auth.example.com/oidc' }]],\n"
+            "      security: config.security ?? [[{ type: 'oauth2', id: 'oauth', scopes: ['read'], flows: { clientCredentials: { tokenUrl: 'https://auth.example.com/token' } } }], [{ type: 'openIdConnect', id: 'oidc', url: 'https://auth.example.com/oidc' }]],\n"
         ),
         "{}",
         files["clients/getOauth.ts"]
@@ -114,11 +114,11 @@ fn oauth2_and_openid_connect_schemes_carry_their_scopes_and_urls_to_the_auth_hoo
 }
 
 #[test]
-fn mutual_tls_and_undeclared_schemes_are_left_out_and_reported() {
+fn mutual_tls_and_undeclared_schemes_are_left_out_and_mutual_tls_is_reported() {
     let files = generate(json!(true));
     assert!(
         files["clients/getTls.ts"].contains(
-            "      security: [[{ type: 'apiKey', id: 'key_cookie', name: 'session', in: 'cookie' }]],\n"
+            "      security: config.security ?? [[{ type: 'apiKey', id: 'key_cookie', name: 'session', in: 'cookie' }]],\n"
         ),
         "{}",
         files["clients/getTls.ts"]
@@ -127,7 +127,6 @@ fn mutual_tls_and_undeclared_schemes_are_left_out_and_reported() {
         warnings(SECURE),
         [
             "fetch cannot present a client certificate, so the transport must supply the mutualTLS scheme tls of getTls",
-            "getTls requires the security scheme missing, which components.securitySchemes does not declare, so the client never sends that requirement",
         ]
     );
 }
@@ -137,13 +136,13 @@ fn an_operation_or_path_server_is_the_default_base_url_of_its_calls() {
     let files = generate(json!({ "baseURL": "https://configured.example.com" }));
     assert!(
         files["clients/getRegional.ts"].contains(
-            "      url: '/regional',\n      baseURL: 'https://eu.example.com/v2',\n      security:"
+            "      url: '/regional',\n      serverURL: 'https://eu.example.com/v2',\n      ...config,\n      security: config.security ?? ["
         ),
         "{}",
         files["clients/getRegional.ts"]
     );
-    assert!(files["clients/putRegional.ts"].contains("      baseURL: '/v3',\n"));
-    assert!(!files["clients/listItems.ts"].contains("baseURL"));
+    assert!(files["clients/putRegional.ts"].contains("      serverURL: '/v3',\n"));
+    assert!(!files["clients/listItems.ts"].contains("serverURL"));
 }
 
 #[test]
@@ -235,5 +234,86 @@ fn a_backslash_in_a_base_url_expression_stays_a_backslash() {
         files[".specmint/config.ts"].contains("  baseURL: `${process.env.API_URL}\\\\v1`,\n"),
         "{}",
         files[".specmint/config.ts"]
+    );
+}
+
+#[test]
+fn schemes_of_one_requirement_that_share_a_slot_are_reported() {
+    let yaml = r##"
+openapi: 3.0.3
+info: { title: clash, version: "1" }
+paths:
+  /a:
+    get:
+      operationId: getA
+      security:
+        - { bearer: [], basic: [] }
+        - { query_one: [], query_two: [] }
+        - { cookie_one: [], cookie_two: [] }
+        - { upper: [], lower: [] }
+        - { raw: [], bearer: [] }
+        - { bearer: [], basic: [] }
+        - { query_one: [], cookie_one: [], upper: [] }
+      responses: { "200": { description: ok } }
+components:
+  securitySchemes:
+    bearer: { type: http, scheme: bearer }
+    basic: { type: http, scheme: basic }
+    raw: { type: apiKey, in: header, name: Authorization }
+    query_one: { type: apiKey, in: query, name: key }
+    query_two: { type: apiKey, in: query, name: key }
+    cookie_one: { type: apiKey, in: cookie, name: key }
+    cookie_two: { type: apiKey, in: cookie, name: key }
+    upper: { type: apiKey, in: header, name: X-Key }
+    lower: { type: apiKey, in: header, name: x-key }
+"##;
+    let clash = |second: &str, first: &str, slot: &str| {
+        format!(
+            "getA requires the security schemes {first} and {second} together, but both go in the {slot}, so the client sends only {first} there (at paths[\"/a\"].get)"
+        )
+    };
+    assert_eq!(
+        warnings(yaml),
+        [
+            clash("basic", "bearer", "authorization header"),
+            clash("query_two", "query_one", "key query parameter"),
+            clash("cookie_two", "cookie_one", "key cookie"),
+            clash("lower", "upper", "x-key header"),
+            clash("bearer", "raw", "authorization header"),
+        ]
+    );
+}
+
+#[test]
+fn declared_response_headers_type_the_result_headers_by_status() {
+    let yaml = r##"
+openapi: 3.0.3
+info: { title: headers, version: "1" }
+paths:
+  /a:
+    get:
+      operationId: getA
+      responses:
+        "200": { description: ok, headers: { X-Total: { schema: { type: integer } } } }
+        "204": { description: none }
+        default: { description: no, headers: { X-Trace: { schema: { type: string } } } }
+"##;
+    let files = files(
+        &[&ClientPlugin],
+        &spec(yaml),
+        &config(json!({ "plugins": { "ts": true, "client": true } })),
+    );
+    let get = &files["clients/getA.ts"];
+    assert!(
+        get.contains(
+            "import type { GetAOptions, GetAResponses, GetAStatus200Headers, GetAStatusDefaultHeaders } from '../types';"
+        ),
+        "{get}"
+    );
+    assert!(
+        get.contains(
+            "RequestResult<GetAResponses, ThrowOnError, { '200': GetAStatus200Headers; default: GetAStatusDefaultHeaders }>"
+        ),
+        "{get}"
     );
 }

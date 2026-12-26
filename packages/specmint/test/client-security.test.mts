@@ -55,6 +55,11 @@ paths:
       operationId: getBoth
       security: [{ key_header: [], key_query: [] }]
       responses: { "204": { description: none } }
+  /twice:
+    get:
+      operationId: getTwice
+      security: [{ bearer: [], oauth: [] }]
+      responses: { "204": { description: none } }
   /public:
     get:
       operationId: getPublic
@@ -145,6 +150,12 @@ export async function calls(): Promise<void> {
   const items: Item[] = full.data;
   const status: 200 = full.status;
   const headers: Headers = full.headers;
+  type Declared = Parameters<typeof full.headers.get>[0];
+  const declared: Extract<Declared, "X-Total"> = "X-Total";
+  // @ts-expect-error
+  const undeclared: Extract<Declared, "X-Other"> = "X-Other";
+  const total: string | null = full.headers.get(declared);
+  void [undeclared, total];
   const unwrapped: Item[] = await listItems().unwrap();
 
   const lenient = await listItems({ throwOnError: false });
@@ -179,6 +190,8 @@ export async function calls(): Promise<void> {
   if (dataFull.error === undefined) {
     const ok: Item[] = dataFull.data;
     const dataHeaders: Headers = dataFull.headers;
+    const dataDeclared: Extract<Parameters<typeof dataFull.headers.get>[0], "X-Total"> = "X-Total";
+    void dataDeclared;
     void [ok, dataHeaders];
   }
 
@@ -369,4 +382,42 @@ test("throwOnErrorDefault false returns error results unless a call asks to thro
   await assert.rejects(lenient.listItems({ throwOnError: true }), (error: { status: number }) => error.status === 404);
   reply = json(200, [{ id: 3 }]);
   assert.deepEqual(await lenient.listItems({ throwOnError: true }), [{ id: 3 }]);
+});
+
+test("schemes of one requirement that share a header send the first one's credential", async () => {
+  const api = await load("full");
+  await api.getTwice({ auth: (auth: { id: string }) => `${auth.id}-token` });
+  assert.equal(sent[0].headers.authorization, "Bearer bearer-token");
+});
+
+test("an explicit undefined keeps the operation's server and security", async () => {
+  const api = await load("full");
+  await api.getRegional({ baseURL: undefined });
+  await api.listItems({ baseURL: undefined, security: undefined, auth: "key" }).catch(() => undefined);
+  assert.equal(sent[0].url, "https://eu.example.com/v2/regional");
+  assert.equal(sent[1].url, "https://env.example.com/api/items");
+  assert.equal(sent[1].headers["x-api-key"], "key");
+});
+
+test("a call's relative or empty base URL is sent as it is", async () => {
+  const api = await load("full");
+  const stubbed = globalThis.fetch;
+  const urls: string[] = [];
+  const RealRequest = globalThis.Request;
+  globalThis.Request = class extends RealRequest {
+    constructor(input: string | URL | Request, init?: RequestInit) {
+      urls.push(String(input));
+      super(new URL(String(input), "https://page.example.com"), init);
+    }
+  } as typeof Request;
+  try {
+    await api.getPublic({ baseURL: "/proxy" });
+    await api.getPublic({ baseURL: "" });
+    await api.putRegional({ baseURL: "/proxy" });
+    await api.putRegional();
+  } finally {
+    globalThis.Request = RealRequest;
+    globalThis.fetch = stubbed;
+  }
+  assert.deepEqual(urls, ["/proxy/public", "/public", "/proxy/regional", "https://env.example.com/v3/regional"]);
 });

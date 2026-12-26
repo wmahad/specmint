@@ -7,7 +7,7 @@ use serde::Deserialize;
 use specmint::adapter::{
     ApiKeyLocation, BodyEncoding, EnumValue, MediaContent, MediaType, OperationNode,
     ParameterLocation, ParameterNode, PrimitiveKind, SchemaMap, SchemaNode, SecurityScheme,
-    SecuritySchemes,
+    SecuritySchemes, operation_location,
 };
 use specmint::config::{
     AffixNamingPatch, AffixNamingRule, CaseStyle, Config, OutputConfig, OverrideKind, PluginOutput,
@@ -139,24 +139,6 @@ pub enum ClientReturnType {
     Full,
     Data,
     Plain,
-}
-
-impl ClientReturnType {
-    fn type_imports(self) -> &'static [&'static str] {
-        match self {
-            Self::Full => &["Options", "RequestResult", "Unwrappable"],
-            Self::Data => &["Options", "UnwrappedResult"],
-            Self::Plain => &["Options", "RequestResult"],
-        }
-    }
-
-    fn value_imports(self) -> &'static [&'static str] {
-        match self {
-            Self::Full => &["client", "resolveThrowOnError", "withUnwrap"],
-            Self::Data => &["client", "resolveThrowOnError", "unwrapResult"],
-            Self::Plain => &["client", "resolveThrowOnError"],
-        }
-    }
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -420,6 +402,14 @@ impl Plugin for ClientPlugin {
             declarations.push(Declaration::new(barrel.clone(), &name, slot.clone()));
             declarations.push(Declaration::new(file_names.clone(), &name, slot.clone()));
             declarations.push(Declaration::new(file.clone(), &name, slot));
+            declarations.extend(
+                types
+                    .operation()
+                    .responses
+                    .keys()
+                    .filter_map(|code| types.response_headers(code))
+                    .map(|headers| Declaration::new(file.clone(), headers, Slot::Reserved)),
+            );
             for type_name in [types.options_name(), types.responses_name()] {
                 declarations.push(Declaration::new(
                     file.clone(),
@@ -455,6 +445,7 @@ impl Plugin for ClientPlugin {
         for operation in operations {
             let id = &operation.operation_id;
             warnings.extend(security_warnings(operation, &ctx.spec.security_schemes));
+            warnings.extend(slot_warnings(operation, &ctx.spec.security_schemes));
             if operation.request_body.is_some() && !sends_body(operation) {
                 warnings.push(format!(
                     "the client sends no body with a {} request, so the request body of {id} is not sent",
@@ -755,27 +746,16 @@ fn api_key_location(location: ApiKeyLocation) -> &'static str {
 }
 
 fn scheme_literal(id: &str, scheme: &SecurityScheme, scopes: &[String]) -> Option<String> {
-    let kind = match scheme {
-        SecurityScheme::ApiKey { .. } => "apiKey",
-        SecurityScheme::Http { .. } => "http",
-        SecurityScheme::OAuth2 { .. } => "oauth2",
-        SecurityScheme::OpenIdConnect { .. } => "openIdConnect",
-        SecurityScheme::MutualTls => return None,
-    };
-    let mut parts = vec![
-        format!("type: {}", quote(kind)),
-        format!("id: {}", quote(id)),
-    ];
-    if !scopes.is_empty() {
-        let scopes: Vec<String> = scopes.iter().map(|scope| quote(scope)).collect();
-        parts.push(format!("scopes: [{}]", scopes.join(", ")));
-    }
-    match scheme {
-        SecurityScheme::ApiKey { name, location } => {
-            parts.push(format!("name: {}", quote(name)));
-            parts.push(format!("in: {}", quote(api_key_location(*location))));
-        }
-        SecurityScheme::Http { scheme } => parts.push(format!("scheme: {}", quote(scheme))),
+    let (kind, details) = match scheme {
+        SecurityScheme::ApiKey { name, location } => (
+            "apiKey",
+            format!(
+                "name: {}, in: {}",
+                quote(name),
+                quote(api_key_location(*location))
+            ),
+        ),
+        SecurityScheme::Http { scheme } => ("http", format!("scheme: {}", quote(scheme))),
         SecurityScheme::OAuth2 { flows } => {
             let flows: Vec<String> = flows
                 .iter()
@@ -793,11 +773,20 @@ fn scheme_literal(id: &str, scheme: &SecurityScheme, scopes: &[String]) -> Optio
                     format!("{}: {{ {} }}", property_key(flow), urls.join(", "))
                 })
                 .collect();
-            parts.push(format!("flows: {{ {} }}", flows.join(", ")));
+            ("oauth2", format!("flows: {{ {} }}", flows.join(", ")))
         }
-        SecurityScheme::OpenIdConnect { url } => parts.push(format!("url: {}", quote(url))),
-        SecurityScheme::MutualTls => {}
+        SecurityScheme::OpenIdConnect { url } => ("openIdConnect", format!("url: {}", quote(url))),
+        SecurityScheme::MutualTls => return None,
+    };
+    let mut parts = vec![
+        format!("type: {}", quote(kind)),
+        format!("id: {}", quote(id)),
+    ];
+    if !scopes.is_empty() {
+        let scopes: Vec<String> = scopes.iter().map(|scope| quote(scope)).collect();
+        parts.push(format!("scopes: [{}]", scopes.join(", ")));
     }
+    parts.push(details);
     Some(format!("{{ {} }}", parts.join(", ")))
 }
 
@@ -825,20 +814,73 @@ fn security_warnings(operation: &OperationNode, schemes: &SecuritySchemes) -> Ve
         .iter()
         .flat_map(|requirement| requirement.keys())
     {
-        let warning = match schemes.get(name) {
-            None => format!(
-                "{id} requires the security scheme {name}, which components.securitySchemes does not declare, so the client never sends that requirement"
-            ),
-            Some(SecurityScheme::MutualTls) => format!(
-                "fetch cannot present a client certificate, so the transport must supply the mutualTLS scheme {name} of {id}"
-            ),
-            Some(_) => continue,
-        };
+        if !matches!(schemes.get(name), Some(SecurityScheme::MutualTls)) {
+            continue;
+        }
+        let warning = format!(
+            "fetch cannot present a client certificate, so the transport must supply the mutualTLS scheme {name} of {id}"
+        );
         if !warnings.contains(&warning) {
             warnings.push(warning);
         }
     }
     warnings
+}
+
+fn credential_slot(scheme: &SecurityScheme) -> Option<(String, String)> {
+    let header = |name: &str| {
+        let name = name.to_ascii_lowercase();
+        (format!("header:{name}"), format!("{name} header"))
+    };
+    match scheme {
+        SecurityScheme::ApiKey { name, location } => Some(match location {
+            ApiKeyLocation::Header => header(name),
+            ApiKeyLocation::Query => (format!("query:{name}"), format!("{name} query parameter")),
+            ApiKeyLocation::Cookie => (format!("cookie:{name}"), format!("{name} cookie")),
+        }),
+        SecurityScheme::Http { .. }
+        | SecurityScheme::OAuth2 { .. }
+        | SecurityScheme::OpenIdConnect { .. } => Some(header("authorization")),
+        SecurityScheme::MutualTls => None,
+    }
+}
+
+fn slot_warnings(operation: &OperationNode, schemes: &SecuritySchemes) -> Vec<String> {
+    let id = &operation.operation_id;
+    let location = operation_location(&operation.path, &operation.method);
+    let mut warnings = Vec::new();
+    for requirement in &operation.security {
+        if !requirement.keys().all(|name| schemes.contains_key(name)) {
+            continue;
+        }
+        let mut taken: Vec<(String, &str)> = Vec::new();
+        for name in requirement.keys() {
+            let Some((slot, shown)) = credential_slot(&schemes[name]) else {
+                continue;
+            };
+            let Some((_, first)) = taken.iter().find(|(other, _)| *other == slot) else {
+                taken.push((slot, name));
+                continue;
+            };
+            let warning = format!(
+                "{id} requires the security schemes {first} and {name} together, but both go in the {shown}, so the client sends only {first} there (at {location})"
+            );
+            if !warnings.contains(&warning) {
+                warnings.push(warning);
+            }
+        }
+    }
+    warnings
+}
+
+struct Variant {
+    type_imports: &'static [&'static str],
+    value_imports: &'static [&'static str],
+    return_type: String,
+    opening: String,
+    indent: &'static str,
+    throw_on_error: String,
+    closing: &'static str,
 }
 
 struct OperationRender<'a> {
@@ -862,32 +904,77 @@ fn render_operation(types: &OperationTypeNames<'_>, render: &OperationRender<'_>
             .iter()
             .any(|p| p.required && p.location != ParameterLocation::Cookie);
     let default = if options_required { "" } else { " = {}" };
-    let result = format!("RequestResult<{responses}, ThrowOnError>");
-    let (return_type, indent) = match render.return_type {
-        ClientReturnType::Full => (format!("Unwrappable<{result}>"), "    "),
-        ClientReturnType::Data => (
-            format!("Promise<UnwrappedResult<{responses}, ThrowOnError>>"),
-            "    ",
-        ),
-        ClientReturnType::Plain => (format!("Promise<{result}>"), "  "),
+    let headers: Vec<(&str, &str)> = operation
+        .responses
+        .keys()
+        .filter_map(|code| Some((code.as_str(), types.response_headers(code)?)))
+        .collect();
+    let mut type_arguments = format!("{responses}, ThrowOnError");
+    if !headers.is_empty() {
+        let entries: Vec<String> = headers
+            .iter()
+            .map(|(code, name)| format!("{}: {name}", property_key(&code.to_ascii_lowercase())))
+            .collect();
+        let _ = write!(type_arguments, ", {{ {} }}", entries.join("; "));
+    }
+    let mut type_imports = vec![options_type, responses];
+    for (_, name) in &headers {
+        if !type_imports.contains(name) {
+            type_imports.push(name);
+        }
+    }
+    let result = format!("RequestResult<{type_arguments}>");
+    let call = format!("apiClient<{type_arguments}>({{");
+    let throw_on_error = format!("resolveThrowOnError(config.throwOnError, {fallback})");
+    let variant = match render.return_type {
+        ClientReturnType::Full => Variant {
+            type_imports: &["Options", "RequestResult", "Unwrappable"],
+            value_imports: &["client", "resolveThrowOnError", "withUnwrap"],
+            return_type: format!("Unwrappable<{result}>"),
+            opening: format!("\n  return withUnwrap<{result}>(\n    {call}\n"),
+            indent: "    ",
+            throw_on_error: format!("throwOnError: {throw_on_error}"),
+            closing: "    }),\n  );\n",
+        },
+        ClientReturnType::Data => Variant {
+            type_imports: &["Options", "UnwrappedResult"],
+            value_imports: &["client", "resolveThrowOnError", "unwrapResult"],
+            return_type: format!("Promise<UnwrappedResult<{type_arguments}>>"),
+            opening: format!(
+                "  const throwOnError = {throw_on_error};\n\n  return unwrapResult(\n    {call}\n"
+            ),
+            indent: "    ",
+            throw_on_error: "throwOnError".to_string(),
+            closing: "    }),\n    throwOnError,\n  );\n",
+        },
+        ClientReturnType::Plain => Variant {
+            type_imports: &["Options", "RequestResult"],
+            value_imports: &["client", "resolveThrowOnError"],
+            return_type: format!("Promise<{result}>"),
+            opening: format!("\n  return {call}\n"),
+            indent: "  ",
+            throw_on_error: format!("throwOnError: {throw_on_error}"),
+            closing: "  });\n",
+        },
     };
 
     let mut out = String::new();
     let _ = writeln!(
         out,
         "import type {{ {} }} from {};",
-        render.return_type.type_imports().join(", "),
+        variant.type_imports.join(", "),
         quote(render.runtime)
     );
     let _ = writeln!(
         out,
-        "import type {{ {options_type}, {responses} }} from {};",
+        "import type {{ {} }} from {};",
+        type_imports.join(", "),
         quote(render.ts_file)
     );
     let _ = writeln!(
         out,
         "import {{ {} }} from {};",
-        render.return_type.value_imports().join(", "),
+        variant.value_imports.join(", "),
         quote(render.runtime)
     );
     out.push('\n');
@@ -899,43 +986,23 @@ fn render_operation(types: &OperationTypeNames<'_>, render: &OperationRender<'_>
         out,
         "  options: Options<{options_type}, ThrowOnError>{default},"
     );
-    let _ = writeln!(out, "): {return_type} {{");
+    let _ = writeln!(out, "): {} {{", variant.return_type);
     let _ = writeln!(
         out,
         "  const {{ client: apiClient = client, ...config }} = options;"
     );
-    let call = format!("apiClient<{responses}, ThrowOnError>({{");
-    match render.return_type {
-        ClientReturnType::Full => {
-            out.push('\n');
-            let _ = writeln!(out, "  return withUnwrap<{result}>(");
-            let _ = writeln!(out, "    {call}");
-        }
-        ClientReturnType::Data => {
-            let _ = writeln!(
-                out,
-                "  const throwOnError = resolveThrowOnError(config.throwOnError, {fallback});"
-            );
-            out.push('\n');
-            let _ = writeln!(out, "  return unwrapResult(");
-            let _ = writeln!(out, "    {call}");
-        }
-        ClientReturnType::Plain => {
-            out.push('\n');
-            let _ = writeln!(out, "  return {call}");
-        }
-    }
+    out.push_str(&variant.opening);
     let mut fields = vec![
         format!("method: {}", quote(&operation.method.to_ascii_uppercase())),
         format!("url: {}", quote(&operation.path)),
     ];
     if let Some(server) = operation.servers.first() {
-        fields.push(format!("baseURL: {}", quote(server)));
-    }
-    if let Some(security) = security_literal(operation, render.schemes) {
-        fields.push(format!("security: {security}"));
+        fields.push(format!("serverURL: {}", quote(server)));
     }
     fields.push("...config".to_string());
+    if let Some(security) = security_literal(operation, render.schemes) {
+        fields.push(format!("security: config.security ?? {security}"));
+    }
     if let Some(content) = operation
         .default_request_content()
         .filter(|_| sends_body(operation))
@@ -953,27 +1020,11 @@ fn render_operation(types: &OperationTypeNames<'_>, render: &OperationRender<'_>
     if let Some(styles) = styles(&operation.parameters, &encodings) {
         fields.push(format!("styles: {styles}"));
     }
-    fields.push(match render.return_type {
-        ClientReturnType::Data => "throwOnError".to_string(),
-        _ => format!("throwOnError: resolveThrowOnError(config.throwOnError, {fallback})"),
-    });
+    fields.push(variant.throw_on_error);
     for field in fields {
-        let _ = writeln!(out, "{indent}  {field},");
+        let _ = writeln!(out, "{}  {field},", variant.indent);
     }
-    match render.return_type {
-        ClientReturnType::Full => {
-            let _ = writeln!(out, "    }}),");
-            let _ = writeln!(out, "  );");
-        }
-        ClientReturnType::Data => {
-            let _ = writeln!(out, "    }}),");
-            let _ = writeln!(out, "    throwOnError,");
-            let _ = writeln!(out, "  );");
-        }
-        ClientReturnType::Plain => {
-            let _ = writeln!(out, "  }});");
-        }
-    }
+    out.push_str(variant.closing);
     let _ = writeln!(out, "}}");
     out
 }

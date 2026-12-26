@@ -1,5 +1,8 @@
 use indexmap::IndexMap;
-use specmint::adapter::{ApiKeyLocation, OAuthFlow, SecurityScheme, parse_openapi};
+use specmint::adapter::{
+    ApiKeyLocation, OAuthFlow, SecurityScheme, parse_and_validate, parse_openapi,
+};
+use specmint::config::Validation;
 
 const SECURE: &str = r##"
 openapi: 3.0.3
@@ -171,4 +174,76 @@ components:
     let spec = parse_openapi(yaml.as_bytes()).unwrap();
     assert_eq!(spec.security_schemes["tls"], SecurityScheme::MutualTls);
     assert_eq!(spec.operations[0].security, [requirement(&[("tls", &[])])]);
+}
+
+#[test]
+fn a_requirement_naming_an_undeclared_scheme_is_a_spec_problem() {
+    let yaml = r##"
+openapi: 3.0.3
+info: { title: undeclared, version: "1" }
+security: [{ nowhere: [] }]
+paths:
+  /a:
+    get:
+      operationId: getA
+      responses: { "200": { description: ok } }
+    put:
+      operationId: putA
+      security: [{ known: [] }, { known: [], missing: [] }]
+      responses: { "200": { description: ok } }
+components:
+  securitySchemes:
+    known: { type: http, scheme: bearer }
+"##;
+    let (_, findings) = parse_and_validate(yaml.as_bytes(), Validation::Warn).unwrap();
+    let problems: Vec<String> = findings.problems.iter().map(ToString::to_string).collect();
+    assert_eq!(
+        problems,
+        [
+            "security requirement names the scheme `nowhere`, which components.securitySchemes does not declare (at security[0].nowhere)",
+            "security requirement names the scheme `missing`, which components.securitySchemes does not declare (at paths[\"/a\"].put.security[1].missing)",
+        ]
+    );
+}
+
+#[test]
+fn servers_after_the_first_are_noted() {
+    let (_, findings) = parse_and_validate(SECURE.as_bytes(), Validation::Warn).unwrap();
+    let notes: Vec<String> = findings.notes.iter().map(ToString::to_string).collect();
+    assert_eq!(
+        notes,
+        ["only the first of 2 servers, `/v3`, is used (at paths[\"/regional\"].put.servers)"]
+    );
+    assert!(findings.problems.is_empty(), "{:?}", findings.problems);
+}
+
+#[test]
+fn path_servers_are_noted_only_when_an_operation_uses_them() {
+    let notes = |operation: &str| {
+        let yaml = format!(
+            r##"
+openapi: 3.0.3
+info: {{ title: servers, version: "1" }}
+servers: [{{ url: /x }}, {{ url: /y }}]
+paths:
+  /a:
+    servers: [{{ url: /v1 }}, {{ url: /v2 }}]
+    get:
+      operationId: getA
+      {operation}
+      responses: {{ "200": {{ description: ok }} }}
+"##
+        );
+        let (_, findings) = parse_and_validate(yaml.as_bytes(), Validation::Warn).unwrap();
+        findings
+            .notes
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        notes(""),
+        ["only the first of 2 servers, `/v1`, is used (at paths[\"/a\"].servers)"]
+    );
+    assert!(notes("servers: [{ url: /own }]").is_empty());
 }
