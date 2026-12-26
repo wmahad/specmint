@@ -13,6 +13,7 @@
     "crate-specmint-plugin-faker": "workspace:*",
     "crate-specmint-plugin-msw": "workspace:*",
     "crate-specmint-plugin-zod": "workspace:*",
-    "crate-specmint-plugin-client": "workspace:*"
+    "crate-specmint-plugin-client": "workspace:*",
+    "crate-specmint-plugin-react-query": "workspace:*"
   }
 }

@@ -4,11 +4,12 @@ import type {
   FakerOptions,
   Filter as GeneratedFilter,
   MswOptions,
+  ReactQueryOptions,
   TsOptions,
   ZodOptions,
 } from "./generated/config.ts";
 
-export type { ClientOptions, FakerOptions, MswOptions, TsOptions, ZodOptions };
+export type { ClientOptions, FakerOptions, MswOptions, ReactQueryOptions, TsOptions, ZodOptions };
 export type Filter = Omit<GeneratedFilter, "pattern"> & { pattern: string | RegExp };
 export type Config = Omit<GeneratedConfig, "include" | "exclude"> & { include?: Filter[]; exclude?: Filter[] };
 export type SpecmintConfig = Config;
@@ -27,8 +28,20 @@ type MswParserOf<P> = "msw" extends keyof P
     : "data"
   : "data";
 
+type ClientValidates<P> = "client" extends keyof P
+  ? P["client" & keyof P] extends { validator: "zod" | { request: "zod" } | { params: "zod" } | { response: "zod" } }
+    ? true
+    : false
+  : false;
+
 type NeedsTs<Plugin extends string> =
   `plugin[${Plugin}]: needs the \`ts\` plugin, which is off. Switch on \`ts\`.`;
+
+type ClientNeedsZod =
+  "plugin[client]: needs the `zod` plugin, which is off. Switch on `zod`, or set plugins.client.validator to false.";
+
+type NeedsClient<Plugin extends string> =
+  `plugin[${Plugin}]: needs the \`client\` plugin, which is off. Switch on \`client\`.`;
 
 type MswNeedsFaker =
   'plugin[msw]: needs the `faker` plugin, which is off. Switch on `faker`, or set plugins.msw.parser to "data".';
@@ -43,7 +56,13 @@ export type PluginDependencyError<C> =
           ? MswNeedsFaker
           : [IsOn<P, "client">, IsOn<P, "ts">] extends [true, false]
             ? NeedsTs<"client">
-            : never
+            : [IsOn<P, "client">, ClientValidates<P>, IsOn<P, "zod">] extends [true, true, false]
+              ? ClientNeedsZod
+              : [IsOn<P, "reactQuery">, IsOn<P, "ts">] extends [true, false]
+                ? NeedsTs<"reactQuery">
+                : [IsOn<P, "reactQuery">, IsOn<P, "client">] extends [true, false]
+                  ? NeedsClient<"reactQuery">
+                  : never
     : never;
 
 type KnownPlugins = NonNullable<Config["plugins"]>;

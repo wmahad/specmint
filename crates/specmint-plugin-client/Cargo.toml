@@ -11,8 +11,10 @@ publish.workspace = true
 indexmap.workspace = true
 schemars.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 specmint.workspace = true
 specmint-plugin-ts.workspace = true
+specmint-plugin-zod.workspace = true
 
 [dev-dependencies]
 regex.workspace = true
