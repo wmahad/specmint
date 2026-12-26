@@ -29,6 +29,7 @@ These run through Turborepo, which caches results, so a repeat run only redoes w
 - Keep each PR to one change, and link the issue it closes.
 - Add or update tests for the change.
 - If the generated output changes, say so in the PR and explain why.
+- If the change reaches `specmint` users, run `pnpm changeset` and commit the changeset it writes. Merging the Version Packages PR that the release workflow keeps open bumps the version, writes `packages/specmint/CHANGELOG.md` and publishes.
 - CI must pass, and a maintainer reviews every PR before it is merged. PRs are squash-merged, so the PR title becomes the commit message: write it as a short summary of the change.
 
 By contributing, you agree that your work is licensed under the [MIT License](LICENSE), and you agree to follow the [Code of Conduct](CODE_OF_CONDUCT.md).

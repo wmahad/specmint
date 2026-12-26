@@ -1,6 +1,6 @@
 {
   "name": "specmint",
-  "version": "1.0.3",
+  "version": "0.0.0",
   "description": "OpenAPI → TypeScript artifacts generator (types, faker factories, MSW handlers)",
   "keywords": [
     "codegen",
@@ -35,12 +35,12 @@
     }
   },
   "scripts": {
-    "build": "napi build --manifest-path ../../crates/specmint-napi/Cargo.toml --platform --release --output-dir . && tsdown",
-    "build:debug": "napi build --manifest-path ../../crates/specmint-napi/Cargo.toml --platform --output-dir . && tsdown",
+    "build": "pnpm run build:native && node scripts/scope-platform-packages.mts index.js && tsdown",
+    "build:native": "napi build --manifest-path ../../crates/specmint-napi/Cargo.toml --platform --release --output-dir .",
+    "build:debug": "napi build --manifest-path ../../crates/specmint-napi/Cargo.toml --platform --output-dir . && node scripts/scope-platform-packages.mts index.js && tsdown",
     "lint": "oxlint src test scripts tsdown.config.mts",
     "prepack": "node -e \"for (const f of ['README.md', 'LICENSE']) require('node:fs').copyFileSync('../../' + f, f)\"",
     "clean": "rm -rf *.node index.js index.d.ts dist node_modules .turbo",
-    "postinstall": "node -e \"if (require('node:fs').existsSync('dist/postinstall.mjs')) import('./dist/postinstall.mjs')\"",
     "typecheck": "tsc -p .",
     "test:cli": "node --test \"test/*.test.mts\"",
     "generate:types": "node scripts/generate-config-types.mts"
@@ -54,12 +54,26 @@
     "oxlint": "^1.99.0",
     "tsdown": "0.23.11",
     "typescript": "7.1.2",
+    "yaml": "^2.9.1",
     "zod": "4.6.7"
   },
   "napi": {
-    "binaryName": "specmint"
+    "binaryName": "specmint",
+    "packageName": "@specmint/platform",
+    "targets": [
+      "aarch64-apple-darwin",
+      "x86_64-apple-darwin",
+      "x86_64-unknown-linux-gnu",
+      "aarch64-unknown-linux-gnu",
+      "x86_64-unknown-linux-musl",
+      "aarch64-unknown-linux-musl",
+      "x86_64-pc-windows-msvc"
+    ]
   },
   "engines": {
     "node": ">=22.18.0"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }

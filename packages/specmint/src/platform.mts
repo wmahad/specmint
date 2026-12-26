@@ -91,3 +91,7 @@ export function platformArchString(host: Host = currentHost): string | null {
 export function nodeFileName(binaryName: string, target: string): string {
   return `${binaryName}.${target}.node`;
 }
+
+export function platformPackageName(target: string): string {
+  return `@specmint/${target}`;
+}

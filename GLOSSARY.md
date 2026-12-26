@@ -67,3 +67,11 @@ _Avoid_: info, hint, lint
 **Watched file**:
 A file whose save makes `--watch` generate again: the config file, and the spec when it is a local file.
 _Avoid_: watch target, dependency
+
+**Platform package**:
+The npm package that holds the native binary for one platform, such as `@specmint/linux-x64-musl`. `specmint` lists every platform package as an optional dependency, so npm installs only the one that matches.
+_Avoid_: binary package, native package, prebuild
+
+**Changeset**:
+A file in `.changeset/` that a PR adds to say how it bumps `specmint` and what its changelog line is. Merging the Version Packages PR turns the pending changesets into a version and a `CHANGELOG.md` entry.
+_Avoid_: release note, version file
