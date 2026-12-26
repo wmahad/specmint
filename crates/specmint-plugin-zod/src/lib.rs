@@ -11,8 +11,8 @@ use specmint::adapter::{
 };
 
 use specmint::config::{
-    AffixNamingPatch, AffixNamingRule, CaseStyle, Config, OutputConfig, PluginOutput, TypeMapping,
-    UnknownType,
+    AffixNamingPatch, AffixNamingRule, CaseStyle, Config, Mapped, OutputConfig, PluginOutput,
+    TypeMapping, UnknownType,
 };
 use specmint::cycles::{CycleKind, Cycles, collect_refs};
 use specmint::error::Result;
@@ -587,12 +587,14 @@ fn schema_to_zod(schema: &SchemaNode, ctx: ZodCtx<'_>) -> Result<String> {
         } => {
             let coerce = ctx.zod.coercion.pick();
             let mut expr = match primitive {
-                _ if ctx.mapping.is_date(*primitive, format.as_deref()) => "z.coerce.date()".into(),
-                _ if ctx.mapping.is_bigint(*primitive, format.as_deref()) => with_checks(
-                    "z.coerce.bigint()".into(),
-                    bigint_checks(constraints.number),
-                    &ctx,
-                ),
+                _ if ctx.mapping.mapped(*primitive, format.as_deref()) == Some(Mapped::Date) => {
+                    preprocessed(DATE_FROM_STRING, "z.date()".into())
+                }
+                _ if ctx.mapping.mapped(*primitive, format.as_deref()) == Some(Mapped::Bigint) => {
+                    let bigint =
+                        with_checks("z.bigint()".into(), bigint_checks(constraints.number), &ctx);
+                    preprocessed(BIGINT_FROM_INTEGER, bigint)
+                }
                 PrimitiveKind::String => match format.as_deref() {
                     Some("date-time") => "z.iso.datetime({ offset: true })".into(),
                     Some("date") => "z.iso.date()".into(),
@@ -823,26 +825,74 @@ fn union_members(
     items
         .iter()
         .zip(tags)
-        .map(|(item, tag)| match (item, tag, discriminator) {
-            (SchemaNode::Ref { name }, MemberTag::Narrow(values), Some(discriminator))
-                if extendable(item, &ctx) =>
-            {
-                Ok(tagged_member(
-                    name,
-                    item,
-                    discriminator,
-                    values,
-                    kind,
-                    spreads,
-                    ctx,
-                ))
+        .map(|(item, tag)| {
+            if let Some((property, tag_enum)) = referenced_tag(item, tag, kind, &ctx) {
+                return tag_inlined_member(item, property, tag_enum, ctx);
             }
-            _ => match kind {
-                UnionKind::StrictUnion => strict_member(item, spreads, ctx),
-                _ => schema_to_zod(item, ctx),
-            },
+            match (item, tag, discriminator) {
+                (SchemaNode::Ref { name }, MemberTag::Narrow(values), Some(discriminator))
+                    if extendable(item, &ctx) =>
+                {
+                    Ok(tagged_member(
+                        name,
+                        item,
+                        discriminator,
+                        values,
+                        kind,
+                        spreads,
+                        ctx,
+                    ))
+                }
+                _ => match kind {
+                    UnionKind::StrictUnion => strict_member(item, spreads, ctx),
+                    _ => schema_to_zod(item, ctx),
+                },
+            }
         })
         .collect()
+}
+
+fn referenced_tag<'s>(
+    item: &'s SchemaNode,
+    tag: &MemberTag,
+    kind: UnionKind<'s>,
+    ctx: &ZodCtx<'s>,
+) -> Option<(&'s str, &'s SchemaNode)> {
+    let UnionKind::Discriminated(property) = kind else {
+        return None;
+    };
+    if *tag != MemberTag::Free {
+        return None;
+    }
+    let SchemaNode::Object { properties, .. } = object_arm(item, ctx)?.object else {
+        return None;
+    };
+    let declared = properties.get(property)?;
+    matches!(declared, SchemaNode::Ref { .. })
+        .then(|| resolve(declared, ctx))
+        .flatten()
+        .map(|target| (property, target))
+}
+
+fn tag_inlined_member(
+    item: &SchemaNode,
+    property: &str,
+    tag_enum: &SchemaNode,
+    ctx: ZodCtx<'_>,
+) -> Result<String> {
+    match item {
+        SchemaNode::Ref { name } => {
+            let literal = schema_to_zod(tag_enum, ctx.alone())?;
+            Ok(extended_ref(name, &tag_shape(property, &literal), ctx))
+        }
+        inline => {
+            let mut inline = inline.clone();
+            if let SchemaNode::Object { properties, .. } = &mut inline {
+                properties.insert(property.to_string(), tag_enum.clone());
+            }
+            schema_to_zod(&inline, ctx)
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1110,6 +1160,14 @@ fn length_checks(length: LengthBounds) -> Vec<Check> {
         })
     })
     .collect()
+}
+
+const DATE_FROM_STRING: &str = "typeof value === 'string' ? new Date(value) : value";
+
+const BIGINT_FROM_INTEGER: &str = "(typeof value === 'number' && Number.isInteger(value)) || (typeof value === 'string' && /^-?\\d+$/.test(value)) ? BigInt(value) : value";
+
+fn preprocessed(convert: &str, schema: String) -> String {
+    format!("z.pipe(z.transform((value) => {convert}), {schema})")
 }
 
 fn unknown_expr(kind: UnknownType) -> String {

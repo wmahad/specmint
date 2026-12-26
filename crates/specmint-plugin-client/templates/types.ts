@@ -191,11 +191,12 @@ export type RequestConfig = {
   security?: SecurityRequirement[] | undefined;
   auth?: AuthResolver | undefined;
   revive?: ((status: number, data: unknown) => unknown) | undefined;
+  parseJson?: ((text: string) => unknown) | undefined;
 };
 
 export type Options<TData extends DataShape, ThrowOnError extends boolean = true> = Omit<
   RequestConfig,
-  keyof DataShape | 'url' | 'method' | 'serverURL' | 'revive'
+  keyof DataShape | 'url' | 'method' | 'serverURL' | 'revive' | 'parseJson'
 > &
   TData & {
     client?: ClientInstance;

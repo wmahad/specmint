@@ -1,22 +1,15 @@
-use indexmap::IndexMap;
-
+use super::lift::lift_enums;
 use super::model::*;
-use super::validate::{SpecNote, SpecProblem, operation_location};
+use super::validate::{SpecFindings, SpecNote, SpecProblem, operation_location};
 use crate::config::{AdapterConfig, CaseStyle, EnumPlacement, PathParamsCasing, ServerSelection};
 use crate::error::{Error, Result};
 use crate::naming::to_case;
 
-#[derive(Debug, Default)]
-pub struct AdapterFindings {
-    pub problems: Vec<SpecProblem>,
-    pub notes: Vec<SpecNote>,
-}
-
 pub fn apply_adapter_options(
     mut spec: ParsedSpec,
     options: &AdapterConfig,
-) -> Result<(ParsedSpec, AdapterFindings)> {
-    let mut findings = AdapterFindings::default();
+) -> Result<(ParsedSpec, SpecFindings)> {
+    let mut findings = SpecFindings::default();
     if let Some(content_type) = &options.content_type {
         keep_content_type(&mut spec, content_type, &mut findings);
     }
@@ -27,18 +20,19 @@ pub fn apply_adapter_options(
         lift_enums(&mut spec);
     }
     if let Some(server) = &options.server {
-        spec.base_url = Some(resolve_server(&spec.servers, server)?);
+        let url = resolve_server(&spec.servers, server)?;
+        report_unfilled_variables(&url, server.index, &mut findings);
+        spec.base_url = Some(url);
     }
     Ok((spec, findings))
 }
 
-fn keep_content_type(spec: &mut ParsedSpec, content_type: &str, findings: &mut AdapterFindings) {
+fn keep_content_type(spec: &mut ParsedSpec, content_type: &str, findings: &mut SpecFindings) {
     let wanted = MediaType::parse(content_type);
-    let matches = |content: &MediaContent| content.media_type() == wanted;
     for op in &mut spec.operations {
         let location = operation_location(&op.path, &op.method);
         if !op.request_content.is_empty() {
-            op.request_content.retain(matches);
+            retain_content_type(&mut op.request_content, &wanted);
             if op.request_content.is_empty() {
                 findings.notes.push(SpecNote::new(
                     format!(
@@ -55,7 +49,7 @@ fn keep_content_type(spec: &mut ParsedSpec, content_type: &str, findings: &mut A
         let statuses: Vec<String> = op.response_content.keys().cloned().collect();
         for status in statuses {
             let contents = op.response_content.get_mut(&status).expect("status listed");
-            contents.retain(matches);
+            retain_content_type(contents, &wanted);
             let schema = contents.first().and_then(|content| content.schema.clone());
             if contents.is_empty() {
                 op.response_content.shift_remove(&status);
@@ -79,7 +73,18 @@ fn keep_content_type(spec: &mut ParsedSpec, content_type: &str, findings: &mut A
     }
 }
 
-fn camel_case_path_params(spec: &mut ParsedSpec, findings: &mut AdapterFindings) {
+fn retain_content_type(contents: &mut Vec<MediaContent>, wanted: &MediaType) {
+    if contents
+        .iter()
+        .any(|content| content.media_type() == *wanted)
+    {
+        contents.retain(|content| content.media_type() == *wanted);
+    } else {
+        contents.retain(|content| content.media_type().covers(wanted));
+    }
+}
+
+fn camel_case_path_params(spec: &mut ParsedSpec, findings: &mut SpecFindings) {
     for op in &mut spec.operations {
         let renamed: Vec<(usize, String)> = op
             .parameters
@@ -94,12 +99,22 @@ fn camel_case_path_params(spec: &mut ParsedSpec, findings: &mut AdapterFindings)
                 other != index && param.location == ParameterLocation::Path && param.name == name
             });
             let param = &mut op.parameters[index];
-            if taken || name.is_empty() {
+            let refusal = if name.is_empty() {
+                Some(format!(
+                    "path parameter `{}` would be renamed to an empty name; it keeps its name",
+                    param.name
+                ))
+            } else if taken {
+                Some(format!(
+                    "path parameter `{}` would be renamed to `{name}`, which another path parameter already uses; it keeps its name",
+                    param.name
+                ))
+            } else {
+                None
+            };
+            if let Some(message) = refusal {
                 findings.problems.push(SpecProblem::new(
-                    format!(
-                        "path parameter `{}` would be renamed to `{name}`, which another path parameter already uses; it keeps its name",
-                        param.name
-                    ),
+                    message,
                     operation_location(&op.path, &op.method),
                 ));
                 continue;
@@ -143,136 +158,41 @@ fn resolve_server(servers: &[ServerNode], selection: &ServerSelection) -> Result
         let value = selection.variables.get(name).unwrap_or(&variable.default);
         url = url.replace(&format!("{{{name}}}"), value);
     }
-    Ok(url)
+    Ok(without_default_port(&url))
 }
 
-fn same_enum(left: &SchemaNode, right: &SchemaNode) -> bool {
-    match (left, right) {
-        (
-            SchemaNode::Enum {
-                values: a,
-                nullable: x,
-                ..
-            },
-            SchemaNode::Enum {
-                values: b,
-                nullable: y,
-                ..
-            },
-        ) => a == b && x == y,
-        _ => false,
+fn report_unfilled_variables(url: &str, index: usize, findings: &mut SpecFindings) {
+    let unfilled = url
+        .split('{')
+        .skip(1)
+        .filter_map(|part| part.split_once('}').map(|(name, _)| name));
+    for name in unfilled {
+        findings.problems.push(SpecProblem::new(
+            format!(
+                "the server URL names `{{{name}}}`, which the server declares no variable for; it stays as written"
+            ),
+            format!("servers[{index}].url"),
+        ));
     }
 }
 
-const ENUM_SUFFIX: &str = "Enum";
-
-struct Lifter {
-    taken: IndexMap<String, Option<SchemaNode>>,
-    lifted: IndexMap<String, SchemaNode>,
-}
-
-impl Lifter {
-    fn new(spec: &ParsedSpec) -> Self {
-        Self {
-            taken: spec
-                .schemas
-                .keys()
-                .map(|name| (name.clone(), None))
-                .collect(),
-            lifted: IndexMap::new(),
+pub fn without_default_port(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_string();
+    };
+    let default = match scheme.to_ascii_lowercase().as_str() {
+        "http" => 80,
+        "https" => 443,
+        _ => return url.to_string(),
+    };
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(end);
+    match authority.rsplit_once(':') {
+        Some((host, port))
+            if port.bytes().all(|byte| byte.is_ascii_digit()) && port.parse() == Ok(default) =>
+        {
+            format!("{scheme}://{host}{tail}")
         }
+        _ => url.to_string(),
     }
-
-    fn name_for(&mut self, base: &str, schema: &SchemaNode) -> String {
-        let base = format!("{}{ENUM_SUFFIX}", to_case(base, CaseStyle::PascalCase));
-        let mut candidate = base.clone();
-        let mut counter = 2;
-        loop {
-            match self.taken.get(&candidate) {
-                None => {
-                    self.taken.insert(candidate.clone(), Some(schema.clone()));
-                    self.lifted.insert(candidate.clone(), schema.clone());
-                    return candidate;
-                }
-                Some(Some(existing)) if same_enum(existing, schema) => return candidate,
-                Some(_) => {
-                    candidate = format!("{base}{counter}");
-                    counter += 1;
-                }
-            }
-        }
-    }
-
-    fn lift(&mut self, schema: &mut SchemaNode, context: &str) {
-        match schema {
-            SchemaNode::Enum { values, .. } if values.len() > 1 => {
-                let name = self.name_for(context, schema);
-                *schema = SchemaNode::Ref { name };
-            }
-            SchemaNode::Object {
-                properties,
-                additional_properties,
-                ..
-            } => {
-                for (property, value) in properties.iter_mut() {
-                    self.lift(value, &format!("{context} {property}"));
-                }
-                if let Some(additional) = additional_properties {
-                    self.lift(additional, context);
-                }
-            }
-            SchemaNode::Array { items, .. } => self.lift(items, context),
-            SchemaNode::AllOf { items, .. }
-            | SchemaNode::OneOf { items, .. }
-            | SchemaNode::AnyOf { items, .. } => {
-                for item in items {
-                    self.lift(item, context);
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-fn lift_enums(spec: &mut ParsedSpec) {
-    let mut lifter = Lifter::new(spec);
-    for (name, schema) in spec.schemas.iter_mut() {
-        if !matches!(schema, SchemaNode::Enum { .. }) {
-            lifter.lift(schema, name);
-        }
-    }
-    for op in &mut spec.operations {
-        let id = op.operation_id.clone();
-        for param in &mut op.parameters {
-            lifter.lift(&mut param.schema, &format!("{id} {}", param.name));
-        }
-        let body = format!("{id} Request");
-        if let Some(schema) = &mut op.request_body {
-            lifter.lift(schema, &body);
-        }
-        for content in &mut op.request_content {
-            if let Some(schema) = &mut content.schema {
-                lifter.lift(schema, &body);
-            }
-        }
-        for (status, schema) in op.responses.iter_mut() {
-            lifter.lift(schema, &format!("{id} {status}"));
-        }
-        for (status, contents) in op.response_content.iter_mut() {
-            for content in contents {
-                if let Some(schema) = &mut content.schema {
-                    lifter.lift(schema, &format!("{id} {status}"));
-                }
-            }
-        }
-        for (status, headers) in op.response_headers.iter_mut() {
-            for header in headers {
-                lifter.lift(
-                    &mut header.schema,
-                    &format!("{id} {status} {}", header.name),
-                );
-            }
-        }
-    }
-    spec.schemas.extend(lifter.lifted);
 }

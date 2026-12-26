@@ -1,8 +1,7 @@
 use serde_json::json;
 use specmint::Config;
 use specmint::adapter::{
-    AdapterFindings, ParameterLocation, ParsedSpec, SchemaNode, apply_adapter_options,
-    parse_openapi,
+    ParameterLocation, ParsedSpec, SchemaNode, SpecFindings, apply_adapter_options, parse_openapi,
 };
 use specmint::config::{AdapterConfig, DateType, IntegerType, UnknownType};
 
@@ -74,7 +73,7 @@ fn adapter(options: serde_json::Value) -> AdapterConfig {
     serde_json::from_value(options).unwrap()
 }
 
-fn adapted(options: serde_json::Value) -> (ParsedSpec, AdapterFindings) {
+fn adapted(options: serde_json::Value) -> (ParsedSpec, SpecFindings) {
     apply_adapter_options(parse_openapi(SPEC.as_bytes()).unwrap(), &adapter(options)).unwrap()
 }
 
@@ -346,4 +345,104 @@ fn swagger_hosts_become_selectable_servers() {
     )
     .unwrap();
     assert_eq!(spec.base_url.as_deref(), Some("https://api.example.com/v2"));
+}
+
+fn parsed(yaml: &str, options: serde_json::Value) -> (ParsedSpec, SpecFindings) {
+    apply_adapter_options(parse_openapi(yaml.as_bytes()).unwrap(), &adapter(options)).unwrap()
+}
+
+#[test]
+fn a_media_range_covering_the_content_type_is_kept() {
+    let spec = r#"
+openapi: 3.0.3
+info: { title: ranges, version: "1" }
+paths:
+  /a:
+    get:
+      operationId: getA
+      responses:
+        "200": { description: ok, content: { "*/*": { schema: { type: string } } } }
+        "201": { description: ok, content: { "application/*": { schema: { type: string } } } }
+        "202":
+          description: ok
+          content:
+            "*/*": { schema: { type: string } }
+            application/json: { schema: { type: boolean } }
+        "203": { description: ok, content: { "text/*": { schema: { type: string } } } }
+"#;
+    let (spec, findings) = parsed(spec, json!({ "contentType": "application/json" }));
+    let op = &spec.operations[0];
+    let kept = |status: &str| -> Vec<&str> {
+        op.response_content
+            .get(status)
+            .map_or(Vec::new(), |contents| {
+                contents.iter().map(|c| c.content_type.as_str()).collect()
+            })
+    };
+    assert_eq!(kept("200"), ["*/*"]);
+    assert_eq!(kept("201"), ["application/*"]);
+    assert_eq!(kept("202"), ["application/json"]);
+    assert!(kept("203").is_empty());
+    assert_eq!(findings.notes.len(), 1, "{:?}", findings.notes);
+}
+
+#[test]
+fn a_default_port_is_left_out_of_the_chosen_server() {
+    let spec = r#"
+openapi: 3.0.3
+info: { title: ports, version: "1" }
+servers:
+  - url: "{scheme}://api.test:{port}/v1"
+    variables: { scheme: { default: https }, port: { default: "443" } }
+  - url: http://api.test:80
+  - url: http://[::1]:80/x
+paths: {}
+"#;
+    let base = |server: serde_json::Value| parsed(spec, json!({ "server": server })).0.base_url;
+    let url = |value: &str| Some(value.to_string());
+    assert_eq!(base(json!({})), url("https://api.test/v1"));
+    assert_eq!(
+        base(json!({ "variables": { "scheme": "http" } })),
+        url("http://api.test:443/v1")
+    );
+    assert_eq!(
+        base(json!({ "variables": { "scheme": "http", "port": "80" } })),
+        url("http://api.test/v1")
+    );
+    assert_eq!(base(json!({ "index": 1 })), url("http://api.test"));
+    assert_eq!(base(json!({ "index": 2 })), url("http://[::1]/x"));
+}
+
+#[test]
+fn a_path_parameter_that_would_be_renamed_to_nothing_says_so() {
+    let spec = r#"
+openapi: 3.0.3
+info: { title: empty, version: "1" }
+paths:
+  /a/{_}:
+    get:
+      operationId: getA
+      parameters: [{ name: _, in: path, required: true, schema: { type: string } }]
+      responses: { "204": { description: ok } }
+"#;
+    let (spec, findings) = parsed(spec, json!({ "pathParamsCasing": "camelcase" }));
+    assert_eq!(spec.operations[0].parameters[0].name, "_");
+    let message = &findings.problems[0].message;
+    assert!(message.contains("empty name"), "{message}");
+    assert!(!message.contains("already uses"), "{message}");
+}
+
+#[test]
+fn a_server_variable_the_spec_does_not_declare_is_a_problem() {
+    let spec = r#"
+openapi: 3.0.3
+info: { title: unfilled, version: "1" }
+servers: [{ url: "https://api.test/{base}" }]
+paths: {}
+"#;
+    let (spec, findings) = parsed(spec, json!({ "server": {} }));
+    assert_eq!(spec.base_url.as_deref(), Some("https://api.test/{base}"));
+    let problem = &findings.problems[0];
+    assert!(problem.message.contains("`{base}`"), "{}", problem.message);
+    assert_eq!(problem.location, "servers[0].url");
 }

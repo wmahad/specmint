@@ -313,6 +313,12 @@ pub struct ServerSelection {
     pub variables: BTreeMap<String, String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mapped {
+    Date,
+    Bigint,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct TypeMapping {
     pub date: DateType,
@@ -322,16 +328,27 @@ pub struct TypeMapping {
 }
 
 impl TypeMapping {
-    pub fn is_date(&self, primitive: PrimitiveKind, format: Option<&str>) -> bool {
-        self.date == DateType::Date
-            && primitive == PrimitiveKind::String
-            && format == Some("date-time")
+    pub fn mapped(&self, primitive: PrimitiveKind, format: Option<&str>) -> Option<Mapped> {
+        match (primitive, format) {
+            (PrimitiveKind::String, Some("date-time")) if self.date == DateType::Date => {
+                Some(Mapped::Date)
+            }
+            (PrimitiveKind::Integer, Some("int64" | "uint64"))
+                if self.integer == IntegerType::Bigint =>
+            {
+                Some(Mapped::Bigint)
+            }
+            _ => None,
+        }
     }
 
-    pub fn is_bigint(&self, primitive: PrimitiveKind, format: Option<&str>) -> bool {
-        self.integer == IntegerType::Bigint
-            && primitive == PrimitiveKind::Integer
-            && matches!(format, Some("int64" | "uint64"))
+    pub fn of(&self, schema: &crate::adapter::SchemaNode) -> Option<Mapped> {
+        match schema {
+            crate::adapter::SchemaNode::Primitive {
+                primitive, format, ..
+            } => self.mapped(*primitive, format.as_deref()),
+            _ => None,
+        }
     }
 
     pub fn revives(&self) -> bool {
@@ -340,10 +357,7 @@ impl TypeMapping {
 
     pub fn uses_bigint(&self, spec: &crate::adapter::ParsedSpec) -> bool {
         self.integer == IntegerType::Bigint
-            && spec.any_schema(&|schema| {
-                matches!(schema, crate::adapter::SchemaNode::Primitive { primitive, format, .. }
-                    if self.is_bigint(*primitive, format.as_deref()))
-            })
+            && spec.any_schema(&|schema| self.of(schema) == Some(Mapped::Bigint))
     }
 }
 

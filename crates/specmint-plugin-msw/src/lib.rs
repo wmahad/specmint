@@ -6,6 +6,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use specmint::adapter::SchemaNode;
+use specmint::adapter::without_default_port;
 use specmint::config::{
     AffixNamingPatch, AffixNamingRule, CaseStyle, Config, OverrideKind, PluginOutput,
 };
@@ -286,7 +287,13 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
         ("*", Some(server)) => server.as_str(),
         (configured, _) => configured,
     };
+    let base_url = without_default_port(base_url);
     let bigint = ctx.config.adapter.type_mapping().uses_bigint(spec);
+    let json = if bigint {
+        "bigintJson"
+    } else {
+        "HttpResponse.json"
+    };
     let mut out = String::new();
     for (index, names) in operation_types.iter().enumerate() {
         let op = names.operation();
@@ -294,7 +301,7 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
         handler_names.push(handler.clone());
         let method = op.method.to_ascii_lowercase();
         let http_method = msw_http_method(&method);
-        let url = HandlerUrl::new(base_url, &op.code_path());
+        let url = HandlerUrl::new(&base_url, &op.code_path());
         let runtime_url = url.runtime_template();
         let configured_url = url.configured_literal();
         let primary = names
@@ -372,7 +379,7 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
                 } else if matches!(schema, SchemaNode::Unknown { .. }) {
                     let _ = writeln!(
                         out,
-                        "        return HttpResponse.json(normalized.data ?? null, {{ status: {status_num} }});"
+                        "        return {json}(normalized.data ?? null, {{ status: {status_num} }});"
                     );
                 } else if code == primary_code && use_faker {
                     if let Some(ref factory) = success_factory {
@@ -383,18 +390,18 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
                         );
                         let _ = writeln!(
                             out,
-                            "        return HttpResponse.json(body, {{ status: {status_num} }});"
+                            "        return {json}(body, {{ status: {status_num} }});"
                         );
                     } else {
                         let _ = writeln!(
                             out,
-                            "        return HttpResponse.json(normalized.data, {{ status: {status_num} }});"
+                            "        return {json}(normalized.data, {{ status: {status_num} }});"
                         );
                     }
                 } else {
                     let _ = writeln!(
                         out,
-                        "        return HttpResponse.json(normalized.data as {type_name} | undefined, {{ status: {status_num} }});"
+                        "        return {json}(normalized.data as {type_name} | undefined, {{ status: {status_num} }});"
                     );
                 }
                 let _ = writeln!(out, "      }}");
@@ -402,14 +409,14 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
             let _ = writeln!(out, "      default: {{");
             let _ = writeln!(
                 out,
-                "        return HttpResponse.json(normalized.data ?? null, {{ status: Number(status) }});"
+                "        return {json}(normalized.data ?? null, {{ status: Number(status) }});"
             );
             let _ = writeln!(out, "      }}");
             let _ = writeln!(out, "    }}");
         } else {
             let _ = writeln!(
                 out,
-                "    return HttpResponse.json(normalized.data ?? null, {{ status: normalized.status ?? 200 }});"
+                "    return {json}(normalized.data ?? null, {{ status: normalized.status ?? 200 }});"
             );
         }
 
@@ -426,7 +433,7 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
                 let fallback = range_fallback_status(code);
                 let _ = writeln!(
                     out,
-                    "  {key}: (data: {type_name}, status = {fallback}) => HttpResponse.json(data, {{ status }}),"
+                    "  {key}: (data: {type_name}, status = {fallback}) => {json}(data, {{ status }}),"
                 );
             } else if status_num == 204 {
                 let _ = writeln!(
@@ -436,7 +443,7 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
             } else {
                 let _ = writeln!(
                     out,
-                    "  {code}: (data: {type_name}) => HttpResponse.json(data, {{ status: {status_num} }}),"
+                    "  {code}: (data: {type_name}) => {json}(data, {{ status: {status_num} }}),"
                 );
             }
         }
@@ -517,7 +524,6 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
     if bigint {
         header.push_str(BIGINT_JSON);
         header.push('\n');
-        out = out.replace("HttpResponse.json(", "bigintJson(");
     }
     header.push_str(&out);
     Ok(header)
@@ -526,7 +532,7 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
 const BIGINT_JSON: &str = r#"function bigintJson(body: unknown, init: ResponseInit): Response {
   const rawJSON = (JSON as { rawJSON?: (text: string) => unknown }).rawJSON;
   const text = JSON.stringify(body, (_key, value: unknown) =>
-    typeof value === 'bigint' ? (rawJSON ? rawJSON(value.toString()) : Number(value)) : value,
+    typeof value === 'bigint' ? (rawJSON ? rawJSON(value.toString()) : value.toString()) : value,
   );
   const headers = new Headers(init.headers);
   if (!headers.has('content-type')) headers.set('content-type', 'application/json');

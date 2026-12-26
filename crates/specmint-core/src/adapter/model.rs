@@ -1,5 +1,6 @@
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 
 pub type SchemaMap = IndexMap<String, SchemaNode>;
 
@@ -40,25 +41,52 @@ impl ParsedSpec {
 }
 
 impl SchemaNode {
+    pub fn children(&self) -> Vec<&SchemaNode> {
+        match self {
+            SchemaNode::Object {
+                properties,
+                additional_properties,
+                ..
+            } => properties
+                .values()
+                .chain(additional_properties.as_deref())
+                .collect(),
+            SchemaNode::Array { items, .. } => vec![items],
+            SchemaNode::AllOf { items, .. }
+            | SchemaNode::OneOf { items, .. }
+            | SchemaNode::AnyOf { items, .. } => items.iter().collect(),
+            SchemaNode::Ref { .. }
+            | SchemaNode::Primitive { .. }
+            | SchemaNode::Enum { .. }
+            | SchemaNode::Unknown { .. } => Vec::new(),
+        }
+    }
+
     pub fn any_node(&self, test: &dyn Fn(&SchemaNode) -> bool) -> bool {
         test(self)
-            || match self {
-                SchemaNode::Object {
-                    properties,
-                    additional_properties,
-                    ..
-                } => {
-                    properties.values().any(|p| p.any_node(test))
-                        || additional_properties
-                            .as_ref()
-                            .is_some_and(|a| a.any_node(test))
-                }
-                SchemaNode::Array { items, .. } => items.any_node(test),
-                SchemaNode::AllOf { items, .. }
-                | SchemaNode::OneOf { items, .. }
-                | SchemaNode::AnyOf { items, .. } => items.iter().any(|i| i.any_node(test)),
-                _ => false,
+            || self
+                .children()
+                .into_iter()
+                .any(|child| child.any_node(test))
+    }
+
+    pub fn reaches(&self, schemas: &SchemaMap, test: &dyn Fn(&SchemaNode) -> bool) -> bool {
+        let mut seen = HashSet::new();
+        let mut pending = vec![self];
+        while let Some(schema) = pending.pop() {
+            if test(schema) {
+                return true;
             }
+            match schema {
+                SchemaNode::Ref { name } => {
+                    if seen.insert(name.as_str()) {
+                        pending.extend(schemas.get(name));
+                    }
+                }
+                other => pending.extend(other.children()),
+            }
+        }
+        false
     }
 }
 
@@ -211,6 +239,17 @@ impl MediaType {
         let essence = content_type.split(';').next().unwrap_or_default();
         Self {
             essence: essence.trim().to_ascii_lowercase(),
+        }
+    }
+
+    pub fn covers(&self, other: &MediaType) -> bool {
+        match self.essence().split_once('/') {
+            Some(("*", "*")) => true,
+            Some((kind, "*")) => other
+                .essence()
+                .split_once('/')
+                .is_some_and(|(wanted, _)| wanted == kind),
+            _ => self == other,
         }
     }
 

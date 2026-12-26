@@ -140,10 +140,10 @@ Factories set the tag of the member they pick, and zod schemas check it.
 
 These `adapter` options take kubb v5's OAS adapter names and apply to every plugin, so types, zod schemas, factories, handlers and the client agree:
 
-- `dateType`: `"string"` (default) or `"date"`, which types `date-time` values as `Date`: zod parses them with `z.coerce.date()`, factories return a `Date` and the client turns response strings into `Date`. A `format: date` value stays a `string`.
-- `integerType`: `"number"` (default) or `"bigint"` for `int64` and `uint64`: zod writes `z.coerce.bigint()`, factories `faker.number.bigInt()`, handlers and request bodies send exact JSON numbers and the client turns response numbers into `bigint`.
+- `dateType`: `"string"` (default) or `"date"`, which types `date-time` values as `Date`: zod turns a date-time string into a `Date`, factories return a `Date` and the client turns response strings into `Date`. In a union without a discriminator, a value is converted only when every member agrees, and the run warns otherwise. A `format: date` value stays a `string`.
+- `integerType`: `"number"` (default) or `"bigint"` for `int64` and `uint64`: zod writes `z.bigint()` behind a conversion from integers and digit strings, factories `faker.number.bigInt()`, handlers and request bodies send exact JSON numbers and the client turns response numbers into `bigint`. A response number above 2^53 stays exact where the engine gives `JSON.parse` revivers the source text (`context.source`); older engines round it. A React Query key holds a `bigint` as a string.
 - `unknownType` (open values such as `{}` or `additionalProperties: true`) and `emptySchemaType` (a response or body without a schema, default `unknownType`): `"any"` (default) or `"unknown"`.
-- `contentType`: the one media type to keep when an operation has several; a body without it is left out and a response without it gets `emptySchemaType`, each with a note.
+- `contentType`: the one media type to keep when an operation has several; a media range such as `*/*` that covers it is kept, a body with neither is left out and such a response gets `emptySchemaType`, each with a note.
 - `enums`: `"inline"` (default) or `"root"`, which lifts each inline enum to a named schema such as `PetStatusEnum`, reused where the same values appear under the same name.
 - `pathParamsCasing: "camelcase"` renames path parameters in generated code (`{ petId }`); requests still go to the spec's URL.
 - `server: { index, variables }` picks a top-level server and fills its variables, and the URL becomes the client's and handlers' default base URL. An index or variable the spec does not declare is a config error.

@@ -116,7 +116,10 @@ fn date_type_date_makes_date_times_dates_in_every_plugin() {
     assert_has(
         &files,
         "zod.ts",
-        &["born: z.coerce.date()", "day: z.iso.date()"],
+        &[
+            "born: z.pipe(z.transform((value) => typeof value === 'string' ? new Date(value) : value), z.date())",
+            "day: z.iso.date()",
+        ],
     );
     assert_has(&files, "factories.ts", &["born: faker.date.anytime(),"]);
     assert_has(
@@ -157,7 +160,10 @@ fn integer_type_bigint_makes_int64_a_bigint_in_every_plugin() {
     assert_has(
         &files,
         "zod.ts",
-        &["id: z.coerce.bigint().min(1n)", "count: z.int()"],
+        &[
+            "id: z.pipe(z.transform((value) => (typeof value === 'number' && Number.isInteger(value)) || (typeof value === 'string' && /^-?\\d+$/.test(value)) ? BigInt(value) : value), z.bigint().min(1n))",
+            "count: z.int()",
+        ],
     );
     assert_has(
         &files,

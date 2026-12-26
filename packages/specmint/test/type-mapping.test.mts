@@ -312,3 +312,237 @@ test("a server index or variable the spec does not declare fails the run", () =>
     assert.match(generated.stderr, message);
   }
 });
+
+const load = (project: string, file: string) => import(pathToFileURL(path.join(project, "gen", file)).href);
+
+function specProject(label: string, spec: string): string {
+  const project = runtimeProject(label, 1);
+  writeFileSync(path.join(project, "spec.yaml"), spec);
+  return project;
+}
+
+const unionSpec = (port: number) => `
+openapi: 3.0.3
+info: { title: unions, version: "1" }
+servers: [{ url: "http://127.0.0.1:${port}" }]
+paths:
+  /pet:
+    get:
+      operationId: getPet
+      responses:
+        "200": { description: ok, content: { application/json: { schema: { $ref: "#/components/schemas/Home" } } } }
+  /plain:
+    get:
+      operationId: getPlain
+      responses:
+        "200": { description: ok, content: { application/json: { schema: { $ref: "#/components/schemas/Plain" } } } }
+components:
+  schemas:
+    Cat:
+      type: object
+      required: [kind]
+      properties:
+        kind: { type: string, enum: [cat, lion] }
+        at: { type: string, format: date-time }
+    Dog:
+      type: object
+      required: [kind]
+      properties:
+        kind: { type: string, enum: [dog, wolf] }
+        at: { type: string }
+    Home:
+      type: object
+      required: [pets]
+      properties:
+        pets:
+          type: array
+          items:
+            oneOf: [{ $ref: "#/components/schemas/Cat" }, { $ref: "#/components/schemas/Dog" }]
+            discriminator: { propertyName: kind }
+    Left:
+      type: object
+      properties:
+        at: { type: string, format: date-time }
+        both: { type: string, format: date-time }
+        left: { type: integer, format: int64 }
+        next: { $ref: "#/components/schemas/Plain" }
+    Right:
+      type: object
+      properties:
+        at: { type: string }
+        both: { type: string, format: date-time }
+        next: { $ref: "#/components/schemas/Plain" }
+    Plain:
+      anyOf: [{ $ref: "#/components/schemas/Left" }, { $ref: "#/components/schemas/Right" }]
+`;
+
+const everyPlugin = { ts: true, zod: true, client: true };
+
+test("enums root keeps a multi-value discriminator tag parseable by zod", async () => {
+  const project = specProject("tag-enums", unionSpec(1));
+  generate(project, { enums: "root", dateType: "date" }, everyPlugin);
+  typecheck(tsFiles(path.join(project, "gen")));
+  const zod = await load(project, "zod.ts");
+  const parsed = zod.homeSchema.parse({ pets: [{ kind: "lion", at: "2024-01-02T03:04:05Z" }, { kind: "wolf", at: "2024" }] });
+  assert.ok(parsed.pets[0].at instanceof Date);
+  assert.equal(parsed.pets[1].at, "2024");
+  assert.equal(zod.homeSchema.safeParse({ pets: [{ kind: "cow" }] }).success, false);
+});
+
+test("revivers follow the discriminator, and only convert what every member of another union agrees on", async () => {
+  const { server, port } = await listen((request) => ({
+    status: 200,
+    body: request.url === "/pet"
+      ? `{"pets":[{"kind":"lion","at":"2024-01-02T03:04:05Z"},{"kind":"dog","at":"2024"}]}`
+      : `{"at":"2024","both":"2024-01-02T03:04:05Z","left":5,"next":{"both":"2024-01-02T03:04:05Z","at":"2024"}}`,
+  }));
+  try {
+    const project = specProject("unions", unionSpec(port));
+    const output = generate(project, { dateType: "date", integerType: "bigint", server: {} }, everyPlugin);
+    assert.match(output, /`\(Left \| Right\)\.at`/);
+    typecheck(tsFiles(path.join(project, "gen")));
+    const clients = await load(project, "clients/index.ts");
+    const pets = (await clients.getPet()).data.pets;
+    assert.ok(pets[0].at instanceof Date);
+    assert.equal(pets[1].at, "2024");
+    const plain = (await clients.getPlain()).data;
+    assert.equal(plain.at, "2024");
+    assert.ok(plain.both instanceof Date);
+    assert.equal(plain.left, 5n);
+    assert.ok(plain.next.both instanceof Date);
+    assert.equal(plain.next.at, "2024");
+  } finally {
+    server.close();
+  }
+});
+
+const keysSpec = (port: number) => `
+openapi: 3.0.3
+info: { title: keys, version: "1" }
+servers: [{ url: "http://127.0.0.1:${port}" }]
+paths:
+  /pets/{pet_id}:
+    get:
+      operationId: getPet
+      parameters:
+        - { name: pet_id, in: path, required: true, schema: { type: integer, format: int64 } }
+        - { name: ids, in: query, schema: { type: array, items: { $ref: "#/components/schemas/Id" } } }
+      responses:
+        "200": { description: ok, content: { application/json: { schema: { type: object, properties: { big: { type: integer, format: int64 }, count: { type: integer }, extra: {} } } } } }
+components:
+  schemas:
+    Id: { type: integer, format: int64 }
+`;
+
+const hasSource = (() => {
+  let seen = false;
+  JSON.parse("1", (_key, value: unknown, context?: { source?: string }) => {
+    seen = context?.source === "1";
+    return value;
+  });
+  return seen;
+})();
+
+test("bigint parameters make serializable query keys, camelCase like the url, and large responses stay exact", async () => {
+  const body = `{"big":9007199254740993,"count":9007199254740993,"extra":[9007199254740993]}`;
+  const { server, port, seen } = await listen(() => ({ status: 200, body }));
+  try {
+    const project = specProject("keys", keysSpec(port));
+    generate(project, { integerType: "bigint", pathParamsCasing: "camelcase", server: {} }, { ts: true, client: true, reactQuery: { hooks: false } });
+    typecheck(tsFiles(path.join(project, "gen")));
+    const hooks = await load(project, "hooks/index.ts");
+    const options = { path: { petId: 9007199254740993n }, query: { ids: [1n] } };
+    assert.deepEqual(hooks.getPetQueryKey(options), [{ url: "/pets/:petId", params: { petId: "9007199254740993" } }, { ids: ["1"] }]);
+    const { QueryClient } = await import("@tanstack/react-query");
+    const queries = new QueryClient();
+    const data = (await queries.fetchQuery(hooks.getPetQueryOptions(options))) as { big: bigint; count: number; extra: number[] };
+    assert.equal(seen[0].url, "/pets/9007199254740993?ids=1");
+    assert.deepEqual(queries.getQueryData(hooks.getPetQueryKey(options)), data);
+    assert.equal(data.big, hasSource ? 9007199254740993n : 9007199254740992n);
+    assert.equal(data.count, 9007199254740992);
+    assert.deepEqual(data.extra, [9007199254740992]);
+  } finally {
+    server.close();
+  }
+});
+
+const strictSpec = `
+openapi: 3.0.3
+info: { title: strict, version: "1" }
+paths:
+  /a:
+    get:
+      operationId: getA
+      responses:
+        "200": { description: ok, content: { application/json: { schema: { $ref: "#/components/schemas/A" } } } }
+components:
+  schemas:
+    A:
+      type: object
+      required: [at, id]
+      properties:
+        at: { type: string, format: date-time }
+        id: { type: integer, format: int64, minimum: 1 }
+        maybe: { type: string, format: date-time, nullable: true }
+`;
+
+test("zod reads a date only from a string and a bigint only from a string or number", async () => {
+  for (const mini of [false, true]) {
+    const project = specProject(`strict-${mini}`, strictSpec);
+    generate(project, { dateType: "date", integerType: "bigint" }, { ts: true, zod: { importPath: mini ? "zod/mini" : "zod" } });
+    typecheck(tsFiles(path.join(project, "gen")));
+    const { aSchema } = await load(project, "zod.ts");
+    const at = "2024-01-02T03:04:05Z";
+    for (const value of [{ at, id: 1 }, { at: new Date(0), id: "2", maybe: null }, { at, id: 3n }]) {
+      const parsed = aSchema.safeParse(value);
+      assert.equal(parsed.success, true, `mini=${mini} ${String(value.id)}`);
+      assert.ok(parsed.data.at instanceof Date);
+      assert.equal(typeof parsed.data.id, "bigint");
+    }
+    for (const value of [{ at: null, id: 1 }, { at: true, id: 1 }, { at: 0, id: 1 }, { at: "no", id: 1 }, { at, id: true }, { at, id: null }, { at, id: "" }, { at, id: 1.5 }, { at, id: 0 }, { id: 1 }]) {
+      assert.equal(aSchema.safeParse(value).success, false, `mini=${mini} ${JSON.stringify(value)}`);
+    }
+  }
+});
+
+test("a server variable giving the default port leaves it out of the client and handler URLs", async () => {
+  const project = specProject(
+    "default-port",
+    `
+openapi: 3.0.3
+info: { title: ports, version: "1" }
+servers:
+  - url: https://api.example.test:{port}/v1
+    variables: { port: { default: "443" } }
+paths:
+  /a: { get: { operationId: getA, responses: { "200": { description: ok } } } }
+`,
+  );
+  generate(project, { server: {} }, { ts: true, faker: true, client: true, msw: { parser: "faker" } });
+  const handlers = await load(project, "handlers.ts");
+  assert.equal(handlers.getAHandler.path, "https://api.example.test/v1/a");
+  const clients = await load(project, "clients/index.ts");
+  assert.equal(clients.client.getConfig().baseURL, "https://api.example.test/v1");
+});
+
+test("what generate changes is reported with validate false too", () => {
+  const project = specProject(
+    "unvalidated",
+    `
+openapi: 3.0.3
+info: { title: quiet, version: "1" }
+paths:
+  /a/{a_b}/{aB}:
+    post:
+      operationId: getA
+      parameters:
+        - { name: a_b, in: path, required: true, schema: { type: string } }
+        - { name: aB, in: path, required: true, schema: { type: string } }
+      requestBody: { content: { application/xml: { schema: { type: string } } } }
+      responses: { "204": { description: ok } }
+`,
+  );
+  const output = generate(project, { validate: false, contentType: "application/json", pathParamsCasing: "camelcase" }, { ts: true });
+  assert.match(output, /a_b/);
+  assert.match(output, /adapter\.contentType/);
+});

@@ -120,14 +120,12 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
         DiscriminatorMode::Propagate => propagate_discriminators(spec),
     };
     let spec = spec_filter.apply(spec);
-    let (spec, adapted) = apply_adapter_options(spec, &config.adapter)?;
-    if config.adapter.validate != Validation::Off {
-        if config.adapter.validate == Validation::Strict && !adapted.problems.is_empty() {
-            return Err(Error::adapter(problems_message(&adapted.problems)));
-        }
-        findings.problems.extend(adapted.problems);
-        findings.notes.extend(adapted.notes);
+    let (spec, mut adapted) = apply_adapter_options(spec, &config.adapter)?;
+    findings.origins.locate(&mut adapted);
+    if config.adapter.validate == Validation::Strict && !adapted.problems.is_empty() {
+        return Err(Error::adapter(problems_message(&adapted.problems)));
     }
+    findings.merge(adapted);
     let naming = registry.naming(&config, &spec, &selection)?;
     if config.adapter.validate != Validation::Off {
         let mut collisions = naming_problems(&naming);

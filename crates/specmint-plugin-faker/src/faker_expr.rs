@@ -5,6 +5,7 @@ use specmint::adapter::{
     Constraints, Discriminator, EnumValue, MemberTag, NumberBounds, PrimitiveKind, SchemaMap,
     SchemaNode, fixed_values,
 };
+use specmint::config::Mapped;
 use specmint::cycles::{CycleKind, Cycles, resolve_ref_name, schema_is_array};
 use specmint::naming::{Naming, object_key, property_key, quote, regex_literal};
 use specmint_plugin_ts::{SchemaTypeNames, TagType};
@@ -447,12 +448,8 @@ fn mapped_faker(
     constraints: &Constraints,
     ctx: FakerCtx<'_>,
 ) -> Option<String> {
-    let mapping = ctx.schema_types.mapping();
-    if mapping.is_date(primitive, format) {
+    if ctx.schema_types.mapping().mapped(primitive, format)? == Mapped::Date {
         return Some("faker.date.anytime()".into());
-    }
-    if !mapping.is_bigint(primitive, format) {
-        return None;
     }
     let bounds = &constraints.number;
     let min = match (bounds.minimum, bounds.exclusive_minimum) {

@@ -23,7 +23,7 @@ use specmint::naming::{
 use specmint::plugin::{OutputFile, Plugin, PluginContext};
 use specmint::write::{file_in, import_between, import_specifier};
 
-use revive::{REVIVERS_FILE, REVIVERS_IMPORT, Revivers};
+use revive::{OperationReviver, REVIVERS_FILE, REVIVERS_IMPORT, Revivers};
 use specmint_plugin_ts::{
     LocalOperationTypes, OperationTypeNames, OperationTypes, TsOptions, blob_schema_names,
     shared_binary_types,
@@ -457,6 +457,17 @@ impl Plugin for ClientPlugin {
                 )
             })
             .collect();
+        let mapping = ctx.config.adapter.type_mapping();
+        if mapping.revives() {
+            let revivers = Revivers::new(&ctx.spec.schemas, ctx.naming, mapping);
+            for operation in &ctx.spec.operations {
+                if !cannot_be_fetched(operation) {
+                    revivers.operation_reviver(operation, "");
+                }
+            }
+            revivers.render();
+            warnings.extend(revivers.ambiguities());
+        }
         let blobs = blob_schema_names(ctx.spec);
         let operations: Vec<&OperationNode> = ctx
             .spec
@@ -562,12 +573,12 @@ impl Plugin for ClientPlugin {
                     schemes: &ctx.spec.security_schemes,
                     local: &local,
                     revive: revivers.as_ref().and_then(|revivers| {
-                        let reviver = revivers
+                        let revive = revivers
                             .operation_reviver(types.operation(), &format!("{REVIVERS_IMPORT}."))?;
-                        Some((
-                            import_between(output, &file, &runtime_file(REVIVERS_FILE)),
-                            reviver,
-                        ))
+                        Some(ReviveImport {
+                            module: import_between(output, &file, &runtime_file(REVIVERS_FILE)),
+                            revive,
+                        })
                     }),
                 },
             );
@@ -949,7 +960,12 @@ struct OperationRender<'a> {
     throw_on_error_default: bool,
     schemes: &'a SecuritySchemes,
     local: &'a LocalOperationTypes,
-    revive: Option<(String, String)>,
+    revive: Option<ReviveImport>,
+}
+
+struct ReviveImport {
+    module: String,
+    revive: OperationReviver,
 }
 
 fn render_operation(types: &OperationTypeNames<'_>, render: &OperationRender<'_>) -> String {
@@ -1037,7 +1053,7 @@ fn render_operation(types: &OperationTypeNames<'_>, render: &OperationRender<'_>
         variant.value_imports.join(", "),
         quote(render.runtime)
     );
-    if let Some((module, _)) = &render.revive {
+    if let Some(ReviveImport { module, .. }) = &render.revive {
         let _ = writeln!(out, "import * as {REVIVERS_IMPORT} from {};", quote(module));
     }
     out.push('\n');
@@ -1084,8 +1100,11 @@ fn render_operation(types: &OperationTypeNames<'_>, render: &OperationRender<'_>
     if let Some(styles) = styles(&operation.parameters, &encodings) {
         fields.push(format!("styles: {styles}"));
     }
-    if let Some((_, reviver)) = &render.revive {
-        fields.push(format!("revive: {reviver}"));
+    if let Some(ReviveImport { revive, .. }) = &render.revive {
+        fields.push(format!("revive: {}", revive.reviver));
+        if revive.exact {
+            fields.push(format!("parseJson: {REVIVERS_IMPORT}.parseExact"));
+        }
     }
     fields.push(variant.throw_on_error);
     for field in fields {

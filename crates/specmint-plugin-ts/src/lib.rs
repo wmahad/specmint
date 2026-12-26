@@ -14,7 +14,7 @@ use specmint::adapter::{
 };
 
 use specmint::config::{
-    CaseStyle, Config, OutputConfig, OverrideKind, OverrideMatch, PluginOutput, TypeMapping,
+    CaseStyle, Config, Mapped, OutputConfig, OverrideKind, OverrideMatch, PluginOutput, TypeMapping,
 };
 use specmint::cycles::{build_ref_graph, find_circular_names};
 use specmint::error::Result;
@@ -2655,8 +2655,10 @@ fn schema_to_ts(
         } => {
             let mapping = schema_types.styles.mapping;
             let base = match primitive {
-                _ if mapping.is_date(*primitive, format.as_deref()) => "Date",
-                _ if mapping.is_bigint(*primitive, format.as_deref()) => "bigint",
+                _ if mapping.mapped(*primitive, format.as_deref()) == Some(Mapped::Date) => "Date",
+                _ if mapping.mapped(*primitive, format.as_deref()) == Some(Mapped::Bigint) => {
+                    "bigint"
+                }
                 PrimitiveKind::String => "string",
                 PrimitiveKind::Number | PrimitiveKind::Integer => "number",
                 PrimitiveKind::Boolean => "boolean",

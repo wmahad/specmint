@@ -62,9 +62,9 @@ pub fn validate(opts: ValidateOptions) -> Result<ValidateReport> {
     let warnings = match &config {
         Some(config) => {
             let spec = config.spec_filter()?.apply(spec);
-            let (spec, adapted) = apply_adapter_options(spec, &config.adapter)?;
-            findings.problems.extend(adapted.problems);
-            findings.notes.extend(adapted.notes);
+            let (spec, mut adapted) = apply_adapter_options(spec, &config.adapter)?;
+            findings.origins.locate(&mut adapted);
+            findings.merge(adapted);
             let registry = PluginRegistry::new(opts.plugins)?;
             let selection = registry.select(config, None, None)?;
             let naming = registry.naming(config, &spec, &selection)?;
