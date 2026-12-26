@@ -561,10 +561,8 @@ impl Plugin for ClientPlugin {
                     schemes: &ctx.spec.security_schemes,
                     local: &local,
                     revive: revivers.as_ref().and_then(|revivers| {
-                        let reviver = revivers.operation_reviver(
-                            types.operation(),
-                            &format!("{REVIVERS_IMPORT}."),
-                        )?;
+                        let reviver = revivers
+                            .operation_reviver(types.operation(), &format!("{REVIVERS_IMPORT}."))?;
                         Some((
                             import_between(output, &file, &runtime_file(REVIVERS_FILE)),
                             reviver,
@@ -1032,11 +1030,7 @@ fn render_operation(types: &OperationTypeNames<'_>, render: &OperationRender<'_>
         quote(render.runtime)
     );
     if let Some((module, _)) = &render.revive {
-        let _ = writeln!(
-            out,
-            "import * as {REVIVERS_IMPORT} from {};",
-            quote(module)
-        );
+        let _ = writeln!(out, "import * as {REVIVERS_IMPORT} from {};", quote(module));
     }
     out.push('\n');
     out.push_str(&render.local.source);

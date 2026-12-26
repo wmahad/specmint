@@ -135,6 +135,18 @@ A `oneOf` or `anyOf` with a discriminator narrows on its tag in every plugin: ea
 
 Factories set the tag of the member they pick, and zod schemas check it.
 
+### Type mapping
+
+These `adapter` options take kubb v5's OAS adapter names and apply to every plugin, so types, zod schemas, factories, handlers and the client agree:
+
+- `dateType`: `"string"` (default) or `"date"`, which types `date-time` values as `Date`: zod parses them with `z.coerce.date()`, factories return a `Date` and the client turns response strings into `Date`. A `format: date` value stays a `string`.
+- `integerType`: `"number"` (default) or `"bigint"` for `int64` and `uint64`: zod writes `z.coerce.bigint()`, factories `faker.number.bigInt()`, handlers and request bodies send exact JSON numbers and the client turns response numbers into `bigint`.
+- `unknownType` (open values such as `{}` or `additionalProperties: true`) and `emptySchemaType` (a response or body without a schema, default `unknownType`): `"any"` (default) or `"unknown"`.
+- `contentType`: the one media type to keep when an operation has several; a body without it is left out and a response without it gets `emptySchemaType`, each with a note.
+- `enums`: `"inline"` (default) or `"root"`, which lifts each inline enum to a named schema such as `PetStatusEnum`, reused where the same values appear under the same name.
+- `pathParamsCasing: "camelcase"` renames path parameters in generated code (`{ petId }`); requests still go to the spec's URL.
+- `server: { index, variables }` picks a top-level server and fills its variables, and the URL becomes the client's and handlers' default base URL. An index or variable the spec does not declare is a config error.
+
 ### MSW handlers
 
 The msw plugin's `parser` picks where a handler's response body comes from:

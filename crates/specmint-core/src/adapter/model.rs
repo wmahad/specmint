@@ -49,7 +49,9 @@ impl SchemaNode {
                     ..
                 } => {
                     properties.values().any(|p| p.any_node(test))
-                        || additional_properties.as_ref().is_some_and(|a| a.any_node(test))
+                        || additional_properties
+                            .as_ref()
+                            .is_some_and(|a| a.any_node(test))
                 }
                 SchemaNode::Array { items, .. } => items.any_node(test),
                 SchemaNode::AllOf { items, .. }

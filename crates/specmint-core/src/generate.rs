@@ -5,9 +5,8 @@ use sha2::{Digest, Sha256};
 use tracing::info;
 
 use crate::adapter::{
-    apply_adapter_options,
-    SpecNote, SpecProblem, naming_problems, parse_and_validate, problems_message,
-    propagate_discriminators,
+    SpecNote, SpecProblem, apply_adapter_options, naming_problems, parse_and_validate,
+    problems_message, propagate_discriminators,
 };
 use crate::config::{Config, DiscriminatorMode, GenerateMode, Validation};
 use crate::error::{Error, Result};

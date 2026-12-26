@@ -140,11 +140,11 @@ impl<'a> Revivers<'a> {
             }
             SchemaNode::AllOf { items, .. }
             | SchemaNode::OneOf { items, .. }
-            | SchemaNode::AnyOf { items, .. } => items
-                .iter()
-                .fold(value.to_string(), |current, item| {
+            | SchemaNode::AnyOf { items, .. } => {
+                items.iter().fold(value.to_string(), |current, item| {
                     self.expr(item, &current, prefix).unwrap_or(current)
-                }),
+                })
+            }
             SchemaNode::Enum { .. } | SchemaNode::Unknown { .. } => return None,
         })
     }

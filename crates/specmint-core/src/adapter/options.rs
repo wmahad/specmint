@@ -267,7 +267,10 @@ fn lift_enums(spec: &mut ParsedSpec) {
         }
         for (status, headers) in op.response_headers.iter_mut() {
             for header in headers {
-                lifter.lift(&mut header.schema, &format!("{id} {status} {}", header.name));
+                lifter.lift(
+                    &mut header.schema,
+                    &format!("{id} {status} {}", header.name),
+                );
             }
         }
     }

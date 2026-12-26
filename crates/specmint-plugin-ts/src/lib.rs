@@ -2102,7 +2102,12 @@ fn write_content_variants(
             BodyShape::Form(schema) => {
                 schema_to_ts(schema, &schema_types.with_binary_as_blob(), strip_readonly)?
             }
-            BodyShape::Unknown => schema_types.styles.mapping.empty_schema.as_str().to_string(),
+            BodyShape::Unknown => schema_types
+                .styles
+                .mapping
+                .empty_schema
+                .as_str()
+                .to_string(),
             BodyShape::Text => "string".to_string(),
             BodyShape::Blob => "Blob".to_string(),
         };

@@ -249,6 +249,13 @@ impl Plugin for ZodPlugin {
                 ),
             })
             .collect();
+        if options.coercion.pick().dates
+            && ctx.config.adapter.date_type == specmint::config::DateType::String
+        {
+            warnings.push(format!(
+                "zod.coercion.dates coerces only values typed Date, so with adapter.dateType `string` {path} keeps checking date-times as ISO strings; set adapter.dateType to `date` to parse them into Date"
+            ));
+        }
         warnings.extend(
             ctx.spec
                 .schemas

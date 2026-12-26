@@ -276,8 +276,8 @@ pub enum IntegerType {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum UnknownType {
-    #[default]
     Unknown,
+    #[default]
     Any,
 }
 
