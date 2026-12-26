@@ -45,6 +45,10 @@ test("pull requests skip the macOS jobs, which only a release runs", () => {
     assert.ok(found, `${name} has no pull-request-only exclude`);
     assert.deepEqual(JSON.parse(found[1]), macos.map((entry) => ({ settings: entry })));
   }
+  const steps = job("pack").steps;
+  const leaveOut = steps.findIndex((step) => step.if === "github.event_name == 'pull_request'" && step.run?.includes("-apple-darwin"));
+  const layOut = steps.findIndex((step) => step.run?.includes("napi artifacts"));
+  assert.ok(leaveOut !== -1 && leaveOut < layOut, "a pull request's pack leaves out the macOS targets before napi artifacts");
 });
 
 test("napi builds exactly the supported platforms", () => {
