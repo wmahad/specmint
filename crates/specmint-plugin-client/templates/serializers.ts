@@ -30,7 +30,8 @@ export function notNullish(value: unknown): boolean {
 }
 
 export function toValue(value: unknown): string {
-  return value instanceof Date ? value.toISOString() : String(value);
+  if (value instanceof Date) return value.toISOString();
+  return isStructured(value) ? JSON.stringify(value, jsonReplacer) : String(value);
 }
 
 export function encodeComponent(value: unknown): string {
@@ -47,7 +48,12 @@ export function isJsonMediaType(contentType: string | null | undefined): boolean
   return type === 'application/json' || type === 'text/json' || type.endsWith('+json');
 }
 
-export function jsonReplacer(_key: string, value: unknown): unknown {
+export function isBinaryData(value: unknown): boolean {
+  return value instanceof Blob || value instanceof ArrayBuffer || ArrayBuffer.isView(value);
+}
+
+export function jsonReplacer(key: string, value: unknown): unknown {
+  if (isBinaryData(value)) throw new TypeError(`Cannot send ${key || 'the body'} as JSON, it is binary data.`);
   return typeof value === 'bigint' ? value.toString() : value;
 }
 
@@ -152,16 +158,15 @@ export function serializeQueryParam(key: string, value: unknown, options: QueryP
   if (style === 'deepObject' && (isRecord(value) || (Array.isArray(value) && value.some(isRecord)))) {
     return serializeDeepObject(key, value, encode);
   }
-  const encodeItem = (item: unknown): string => encode(isStructured(item) ? JSON.stringify(item, jsonReplacer) : item);
   if (Array.isArray(value)) {
     const items = value.filter(notNullish);
-    if (explode) return items.map((item) => `${encode(key)}=${encodeItem(item)}`);
-    return [`${encode(key)}=${items.map(encodeItem).join(queryDelimiters[style])}`];
+    if (explode) return items.map((item) => `${encode(key)}=${encode(item)}`);
+    return [`${encode(key)}=${items.map(encode).join(queryDelimiters[style])}`];
   }
   if (isRecord(value)) {
     const entries = entriesOf(value);
-    if (explode) return entries.map(([prop, item]) => `${encode(prop)}=${encodeItem(item)}`);
-    return [`${encode(key)}=${entries.flatMap(([prop, item]) => [prop, item]).map(encodeItem).join(queryDelimiters[style])}`];
+    if (explode) return entries.map(([prop, item]) => `${encode(prop)}=${encode(item)}`);
+    return [`${encode(key)}=${entries.flatMap(([prop, item]) => [prop, item]).map(encode).join(queryDelimiters[style])}`];
   }
   return [`${encode(key)}=${encode(value)}`];
 }

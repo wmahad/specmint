@@ -43,10 +43,13 @@ impl OperationNode {
 }
 
 pub(crate) fn default_content(contents: &[MediaContent]) -> Option<&MediaContent> {
+    let json = |content: &&MediaContent| content.media_type().is_json();
+    let typed = |content: &&MediaContent| content.schema.is_some();
     contents
         .iter()
-        .find(|content| content.media_type().is_json())
-        .or_else(|| contents.iter().find(|content| content.schema.is_some()))
+        .find(|content| json(content) && typed(content))
+        .or_else(|| contents.iter().find(typed))
+        .or_else(|| contents.iter().find(json))
         .or_else(|| contents.first())
 }
 

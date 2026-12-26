@@ -14,6 +14,7 @@ use specmint::adapter::{
 use specmint::config::{
     CaseStyle, Config, OutputConfig, OverrideKind, OverrideMatch, PluginOutput,
 };
+use specmint::cycles::{build_ref_graph, find_circular_names};
 use specmint::error::Result;
 use specmint::naming::{Naming, Override, OverrideSet, property_key, quote, to_case};
 use specmint::plugin::{OutputFile, Plugin, PluginContext};
@@ -250,12 +251,19 @@ pub enum EnumShape {
 const AS_CONST_TYPE_SUFFIX: &str = "Key";
 
 #[derive(Clone, Copy)]
+struct Expanding<'a> {
+    name: &'a str,
+    outer: Option<&'a Expanding<'a>>,
+}
+
+#[derive(Clone, Copy)]
 pub struct SchemaTypeNames<'a> {
     pub naming: &'a Naming,
     styles: &'a TypeStyles,
     schemas: &'a IndexMap<String, SchemaNode>,
     ref_renderer: Option<&'a dyn Fn(&str) -> String>,
     binary_as_blob: bool,
+    expanding: Option<&'a Expanding<'a>>,
 }
 
 impl<'a> SchemaTypeNames<'a> {
@@ -270,7 +278,19 @@ impl<'a> SchemaTypeNames<'a> {
             schemas,
             ref_renderer: None,
             binary_as_blob: false,
+            expanding: None,
         }
+    }
+
+    fn is_expanding(&self, name: &str) -> bool {
+        let mut frame = self.expanding;
+        while let Some(current) = frame {
+            if current.name == name {
+                return true;
+            }
+            frame = current.outer;
+        }
+        false
     }
 
     pub fn with_binary_as_blob(mut self) -> Self {
@@ -989,6 +1009,13 @@ pub fn blob_schema_names(spec: &ParsedSpec) -> IndexSet<String> {
         .collect()
 }
 
+fn keeps_binary_as_string(name: &str, schemas: &SchemaMap, blobs: &IndexSet<String>) -> bool {
+    !blobs.contains(name)
+        && schemas
+            .get(name)
+            .is_some_and(|schema| contains_binary(schema, schemas, &mut HashSet::new()))
+}
+
 pub fn shared_binary_types(
     operation: &OperationNode,
     schemas: &SchemaMap,
@@ -1005,7 +1032,8 @@ pub fn shared_binary_types(
         })
         .filter_map(|content| content.schema.as_ref())
         .collect();
-    let mut expanded = HashSet::new();
+    let circular = find_circular_names(&build_ref_graph(schemas));
+    let mut seen = HashSet::new();
     while let Some(schema) = pending.pop() {
         let SchemaNode::Ref { name } = schema else {
             pending.extend(child_schemas(schema));
@@ -1014,26 +1042,62 @@ pub fn shared_binary_types(
         let Some(resolved) = schemas.get(name) else {
             continue;
         };
-        if strip_readonly && ref_should_expand_for_strip_readonly(resolved) {
-            if expanded.insert(name) {
-                pending.push(resolved);
-            }
-        } else if !blobs.contains(name) && contains_binary(resolved, schemas, &mut HashSet::new()) {
+        if !seen.insert(name) {
+            continue;
+        }
+        let inlined = strip_readonly && ref_should_expand_for_strip_readonly(resolved);
+        let named = !inlined || circular.contains(name);
+        if named && keeps_binary_as_string(name, schemas, blobs) {
             found.insert(name.clone());
+        }
+        if inlined || !keeps_binary_as_string(name, schemas, blobs) {
+            pending.push(resolved);
         }
     }
     found.into_iter().collect()
 }
 
-pub fn inline_shared_binary_types(
+fn recursive_read_only_types(operation: &OperationNode, schemas: &SchemaMap) -> Vec<String> {
+    let circular = find_circular_names(&build_ref_graph(schemas));
+    let roots = operation
+        .request_content
+        .iter()
+        .filter_map(|content| content.schema.as_ref())
+        .collect();
+    reachable(roots, schemas)
+        .into_iter()
+        .filter(|name| {
+            circular.contains(name)
+                && schemas
+                    .get(name)
+                    .is_some_and(ref_should_expand_for_strip_readonly)
+                && reachable(vec![&SchemaNode::Ref { name: name.clone() }], schemas)
+                    .iter()
+                    .filter_map(|reached| schemas.get(reached))
+                    .any(has_read_only)
+        })
+        .collect()
+}
+
+fn has_read_only(schema: &SchemaNode) -> bool {
+    matches!(
+        schema,
+        SchemaNode::Object {
+            readonly_properties,
+            ..
+        } if !readonly_properties.is_empty()
+    ) || child_schemas(schema).into_iter().any(has_read_only)
+}
+
+pub fn request_body_as_typed(
     schema: &SchemaNode,
     schemas: &SchemaMap,
-    blobs: &IndexSet<String>,
+    blobs: Option<&IndexSet<String>>,
 ) -> SchemaNode {
-    fn inline<'s>(
+    fn rewrite<'s>(
         schema: &mut SchemaNode,
         schemas: &'s SchemaMap,
-        blobs: &IndexSet<String>,
+        blobs: Option<&IndexSet<String>>,
         open: &mut Vec<&'s str>,
     ) {
         match schema {
@@ -1041,37 +1105,49 @@ pub fn inline_shared_binary_types(
                 let Some((name, resolved)) = schemas.get_key_value(name) else {
                     return;
                 };
-                if !blobs.contains(name)
-                    && !open.contains(&name.as_str())
+                let differs = || {
+                    blobs.is_some_and(|blobs| {
+                        reachable(vec![&SchemaNode::Ref { name: name.clone() }], schemas)
+                            .iter()
+                            .any(|reached| keeps_binary_as_string(reached, schemas, blobs))
+                    })
+                };
+                if !open.contains(&name.as_str())
                     && ref_should_expand_for_strip_readonly(resolved)
-                    && contains_binary(resolved, schemas, &mut HashSet::new())
+                    && differs()
                 {
                     *schema = resolved.clone();
                     open.push(name);
-                    inline(schema, schemas, blobs, open);
+                    rewrite(schema, schemas, blobs, open);
                     open.pop();
                 }
             }
             SchemaNode::Object {
                 properties,
+                required,
+                readonly_properties,
                 additional_properties,
                 ..
-            } => properties
-                .values_mut()
-                .chain(additional_properties.as_deref_mut())
-                .for_each(|child| inline(child, schemas, blobs, open)),
-            SchemaNode::Array { items, .. } => inline(items, schemas, blobs, open),
+            } => {
+                properties.retain(|name, _| !readonly_properties.contains(name));
+                required.retain(|name| !readonly_properties.contains(name));
+                properties
+                    .values_mut()
+                    .chain(additional_properties.as_deref_mut())
+                    .for_each(|child| rewrite(child, schemas, blobs, open));
+            }
+            SchemaNode::Array { items, .. } => rewrite(items, schemas, blobs, open),
             SchemaNode::AllOf { items, .. }
             | SchemaNode::OneOf { items, .. }
             | SchemaNode::AnyOf { items, .. } => items
                 .iter_mut()
-                .for_each(|child| inline(child, schemas, blobs, open)),
+                .for_each(|child| rewrite(child, schemas, blobs, open)),
             _ => {}
         }
     }
-    let mut inlined = schema.clone();
-    inline(&mut inlined, schemas, blobs, &mut Vec::new());
-    inlined
+    let mut typed = schema.clone();
+    rewrite(&mut typed, schemas, blobs, &mut Vec::new());
+    typed
 }
 
 pub fn body_types_binary_as_blob(operation: &OperationNode) -> bool {
@@ -1156,6 +1232,22 @@ impl Plugin for TsPlugin {
     fn warnings(&self, ctx: &PluginContext<'_>, _selected: &[&str]) -> Result<Vec<String>> {
         let options = TsOptions::from_config(ctx.config)?;
         let path = &options.output.path;
+        let mut recursive = Vec::new();
+        if options.strip_readonly {
+            for operation in &ctx.spec.operations {
+                recursive.extend(
+                    recursive_read_only_types(operation, &ctx.spec.schemas)
+                        .into_iter()
+                        .map(|name| {
+                            let id = &operation.operation_id;
+                            let name = ctx.naming.schema_type_name(&name);
+                            format!(
+                                "the request body of {id} is recursive through {name}, so {name} keeps its read-only properties below the first level"
+                            )
+                        }),
+                );
+            }
+        }
         Ok(options
             .styles()?
             .enum_fallbacks(ctx.spec, ctx.naming)
@@ -1169,6 +1261,7 @@ impl Plugin for TsPlugin {
                     "{subject} has a boolean value, which a TypeScript `enum` member cannot hold, so {path} writes it as {form}"
                 )
             })
+            .chain(recursive)
             .collect())
     }
 
@@ -1219,7 +1312,7 @@ fn render_types(
 
         for status in &op_names.statuses {
             write_response_type(&mut out, status, schema_types)?;
-            write_content_variants(&mut out, &status.variants, schema_types, false)?;
+            write_content_variants(&mut out, &status.variants, schema_types, None)?;
         }
 
         for headers in op_names.statuses.iter().filter_map(|s| s.headers.as_ref()) {
@@ -1264,7 +1357,7 @@ fn render_types(
             &mut out,
             &op_names.body_variants,
             schema_types,
-            types_cfg.strip_readonly,
+            Some(types_cfg.strip_readonly),
         )?;
 
         write_options_type(&mut out, op_names);
@@ -1278,22 +1371,20 @@ fn write_content_variants(
     out: &mut String,
     variants: &[ContentVariant<'_>],
     schema_types: &SchemaTypeNames<'_>,
-    strip_readonly: bool,
+    request_strip_readonly: Option<bool>,
 ) -> Result<()> {
+    let strip_readonly = request_strip_readonly.unwrap_or(false);
     for variant in variants {
         let ts = match variant.shape {
-            BodyShape::Schema(schema) if strip_readonly => slot_type(schema, schema_types, true)?,
+            BodyShape::Schema(schema) if request_strip_readonly.is_some() => {
+                slot_type(schema, schema_types, strip_readonly)?
+            }
             BodyShape::Schema(schema) => {
                 slot_type(&schema.without_write_only(), schema_types, false)?
             }
-            BodyShape::Form(schema) if strip_readonly => {
-                slot_type(schema, &schema_types.with_binary_as_blob(), true)?
+            BodyShape::Form(schema) => {
+                slot_type(schema, &schema_types.with_binary_as_blob(), strip_readonly)?
             }
-            BodyShape::Form(schema) => slot_type(
-                &schema.without_write_only(),
-                &schema_types.with_binary_as_blob(),
-                false,
-            )?,
             BodyShape::Unknown => "any".to_string(),
             BodyShape::Text => "string".to_string(),
             BodyShape::Blob => "Blob".to_string(),
@@ -1741,10 +1832,19 @@ fn schema_to_ts(
     match schema {
         SchemaNode::Ref { name } => {
             if strip_readonly
-                && let Some(resolved) = schemas.get(name)
+                && let Some((name, resolved)) = schemas.get_key_value(name)
                 && ref_should_expand_for_strip_readonly(resolved)
+                && !schema_types.is_expanding(name)
             {
-                return schema_to_ts(resolved, schema_types, true);
+                let frame = Expanding {
+                    name,
+                    outer: schema_types.expanding,
+                };
+                let inner = SchemaTypeNames {
+                    expanding: Some(&frame),
+                    ..*schema_types
+                };
+                return schema_to_ts(resolved, &inner, true);
             }
             Ok(schema_types.render_ref(name))
         }

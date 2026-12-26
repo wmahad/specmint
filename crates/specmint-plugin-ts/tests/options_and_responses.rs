@@ -515,3 +515,86 @@ fn the_body_type_follows_the_default_content_type() {
         "{types}"
     );
 }
+
+#[test]
+fn a_json_request_content_type_without_a_schema_does_not_hide_a_later_schema() {
+    let types = types_for_request_body(
+        "          application/vnd.a+json: {}\n          application/json: { schema: { type: integer } }",
+    );
+    assert!(
+        types.contains("export type SendThingBody = number;"),
+        "{types}"
+    );
+}
+
+#[test]
+fn a_request_body_variant_keeps_write_only_properties_without_strip_readonly() {
+    let types = one_file(
+        &TsPlugin,
+        &spec(
+            r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths:
+  /a:
+    post:
+      operationId: send
+      requestBody:
+        content:
+          application/json: { schema: { type: object, properties: { secret: { type: string, writeOnly: true } } } }
+          multipart/form-data: { schema: { type: object, properties: { token: { type: string, writeOnly: true } } } }
+      responses: { "204": { description: none } }
+"##,
+        ),
+        &config(json!({ "plugins": { "ts": { "stripReadonly": false } } })),
+    );
+    assert!(
+        types.contains("export type SendBodyJson = {\n  secret?: string;\n};"),
+        "{types}"
+    );
+    assert!(
+        types.contains("export type SendBodyFormData = {\n  token?: string;\n};"),
+        "{types}"
+    );
+}
+
+#[test]
+fn a_recursive_request_body_names_the_type_where_it_repeats_and_is_reported() {
+    let yaml = r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths:
+  /a:
+    post:
+      operationId: send
+      requestBody: { content: { application/json: { schema: { $ref: "#/components/schemas/Node" } } } }
+      responses: { "204": { description: none } }
+components:
+  schemas:
+    Node:
+      type: object
+      properties:
+        id: { type: string, readOnly: true }
+        child: { $ref: "#/components/schemas/Node" }
+"##;
+    let types = one_file_with_defaults(&TsPlugin, yaml);
+    assert!(
+        types.contains("export type SendBody = {\n  child?: Node;\n};"),
+        "{types}"
+    );
+
+    let parsed = spec(yaml);
+    let cfg = config(json!({ "plugins": { "ts": true } }));
+    let naming = Naming::new(cfg.naming.clone()).unwrap();
+    let ctx = specmint::plugin::PluginContext {
+        config: &cfg,
+        naming: &naming,
+        spec: &parsed,
+    };
+    assert_eq!(
+        specmint::plugin::Plugin::warnings(&TsPlugin, &ctx, &["ts"]).unwrap(),
+        [
+            "the request body of send is recursive through Node, so Node keeps its read-only properties below the first level"
+        ]
+    );
+}

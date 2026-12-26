@@ -223,6 +223,25 @@ paths:
         content:
           "*/*": { schema: { $ref: "#/components/schemas/Thing" } }
       responses: { "204": { description: none } }
+  /bag:
+    post:
+      operationId: sendBag
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema: { type: object, additionalProperties: true }
+            encoding:
+              deep: { style: deepObject, explode: true }
+      responses: { "204": { description: none } }
+  /echo/{id}:
+    get:
+      operationId: echo
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: object } }
+        - { name: X-Filter, in: header, schema: { type: object } }
+        - { name: pick, in: cookie, schema: { type: array, items: { type: object } } }
+      responses: { "204": { description: none } }
   /vendor:
     post:
       operationId: sendVendor
@@ -622,4 +641,25 @@ test("no function is written for TRACE, which fetch cannot send", async () => {
   const { api } = await server();
 
   assert.equal(api.traceThing, undefined);
+});
+
+test("a Blob in a urlencoded or JSON value is refused instead of being sent as {}", async () => {
+  const { api, received } = await server();
+  const blob = new Blob(["x"]);
+
+  for (const body of [{ a: blob }, { a: [blob] }, { a: { b: blob } }, { deep: { b: blob } }, { a: new Uint8Array([1]) }]) {
+    await assert.rejects(api.sendBag({ body }), /binary data/);
+  }
+  await assert.rejects(api.createThing({ body: { name: "a", extra: blob } }), /binary data/);
+  assert.equal(received.length, 0);
+});
+
+test("objects nested in path, header and cookie values are sent as JSON", async () => {
+  const { api, received } = await server();
+
+  await api.echo({ path: { id: { a: { b: 1 } } }, headers: { "X-Filter": { c: [1] } }, cookies: { pick: [{ d: 1 }] } });
+
+  assert.equal(decodeURIComponent(received[0]!.url), '/echo/a,{"b":1}');
+  assert.equal(received[0]!.headers["x-filter"], "c,[1]");
+  assert.equal(decodeURIComponent(String(received[0]!.headers["cookie"])), 'pick={"d":1}');
 });

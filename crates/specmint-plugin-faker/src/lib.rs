@@ -23,7 +23,7 @@ use specmint::naming::{AffixNames, AffixOverride, Naming, quote};
 use specmint::plugin::{OutputFile, Plugin, PluginContext};
 use specmint_plugin_ts::{
     EnumShape, OperationTypes, SchemaTypeNames, TsOptions, blob_schema_names,
-    body_types_binary_as_blob, inline_shared_binary_types, shared_binary_types,
+    body_types_binary_as_blob, request_body_as_typed, shared_binary_types,
 };
 
 pub struct FakerPlugin;
@@ -266,9 +266,11 @@ fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<Strin
             } else {
                 &write_ctx
             };
-            let inlined = (types.strip_readonly && body_types_binary_as_blob(operation))
-                .then(|| inline_shared_binary_types(request_body, schemas, &blobs));
-            let schema = inlined.as_ref().unwrap_or(request_body);
+            let typed = types.strip_readonly.then(|| {
+                let binary = body_types_binary_as_blob(operation).then_some(&blobs);
+                request_body_as_typed(request_body, schemas, binary)
+            });
+            let schema = typed.as_ref().unwrap_or(request_body);
             write_schema_factory(&mut out, &factory, type_name, None, schema, body_ctx)?;
             out.push('\n');
         }

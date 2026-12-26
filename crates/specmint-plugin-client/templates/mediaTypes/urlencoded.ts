@@ -1,8 +1,15 @@
 import type { MediaType, MediaTypeContext } from '../mediaTypes{{ext}}';
 import { encodeAs, isEncodedBody, partContentType } from '../mediaTypes{{ext}}';
-import { baseContentType, isJsonMediaType, isRecord, isStructured, notNullish, serializeQueryParam } from '../serializers{{ext}}';
+import { baseContentType, isBinaryData, isJsonMediaType, isRecord, isStructured, notNullish, serializeQueryParam } from '../serializers{{ext}}';
+
+function holdsBinaryData(value: unknown): boolean {
+  return isBinaryData(value) || (isStructured(value) && Object.values(value as object).some(holdsBinaryData));
+}
 
 function serializeProperty(key: string, value: unknown, context: MediaTypeContext): Array<string> {
+  if (holdsBinaryData(value)) {
+    throw new TypeError(`Cannot send the ${key} property of a urlencoded body, it holds binary data.`);
+  }
   const { contentType: declared, ...style } = context.encoding[key] ?? {};
   if (style.style !== undefined || style.explode !== undefined || style.allowReserved !== undefined) {
     return serializeQueryParam(key, value, style);
