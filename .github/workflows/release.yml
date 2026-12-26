@@ -8,6 +8,7 @@ on:
       - .github/workflows/release.yml
       - .cargo/config.toml
       - packages/specmint/package.json
+      - packages/specmint/scripts/scope-platform-packages.mts
       - packages/specmint/src/cli.mts
       - packages/specmint/src/platform.mts
   workflow_dispatch:
@@ -150,7 +151,9 @@ jobs:
           if-no-files-found: error
       - name: Build the JavaScript files
         if: matrix.settings.target == 'x86_64-unknown-linux-gnu'
-        run: pnpm --filter specmint exec tsdown
+        run: |
+          pnpm --filter specmint exec node scripts/scope-platform-packages.mts index.js
+          pnpm --filter specmint exec tsdown
       - uses: actions/upload-artifact@v7.0.2
         if: matrix.settings.target == 'x86_64-unknown-linux-gnu'
         with:
@@ -188,6 +191,7 @@ jobs:
           pnpm exec napi create-npm-dirs
           pnpm exec napi artifacts
           pnpm exec napi pre-publish -t npm --skip-optional-publish --no-gh-release
+          node scripts/scope-platform-packages.mts package.json npm/*/package.json npm/*/README.md
           mkdir "$RUNNER_TEMP/tarballs"
           for dir in npm/*/; do
             (cd "$dir" && npm pack --pack-destination "$RUNNER_TEMP/tarballs")
@@ -239,8 +243,8 @@ jobs:
         cd smoke
         echo '{"private":true}' > package.json
         npm install --no-audit --no-fund ../tarballs/specmint-$PLATFORM-[0-9]*.tgz ../tarballs/specmint-[0-9]*.tgz
-        ls node_modules
-        test "$(ls node_modules | grep -c '^specmint-')" = 1
+        ls node_modules node_modules/@specmint
+        test "$(ls node_modules/@specmint)" = "$PLATFORM"
         node node_modules/specmint/dist/cli.mjs validate ../crates/specmint-core/tests/fixtures/tiny.openapi.yaml
     steps:
       - uses: actions/checkout@v7.0.1

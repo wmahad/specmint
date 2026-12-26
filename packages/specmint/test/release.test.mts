@@ -13,7 +13,7 @@ import { SUPPORTED_TARGETS, platformPackageName } from "../src/platform.mts";
 
 const packageDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const manifest = JSON.parse(readFileSync(path.join(packageDir, "package.json"), "utf8")) as {
-  napi: { packageName: string; targets: string[] };
+  napi: { targets: string[] };
 };
 type Step = { id?: string; uses?: string; with?: Record<string, unknown>; env?: Record<string, string>; run?: string };
 type Job = { strategy?: { matrix: { settings: Record<string, string>[] } }; steps: Step[] };
@@ -57,15 +57,22 @@ test("the publish gate reads the has-changesets output and needs it to be false"
   assert.match(step?.run ?? "", /\[ "\$HAS_CHANGESETS" != "false" \]/);
 });
 
-test("the loader requires the package napi creates for each platform", () => {
+test("every platform package is scoped, public and the one the loader requires", () => {
   const dir = mkdtempSync(path.join(tmpdir(), "specmint-npm-dirs-"));
   try {
     copyFileSync(path.join(packageDir, "package.json"), path.join(dir, "package.json"));
-    const result = spawnSync(napi, ["create-npm-dirs", "--cwd", dir], { encoding: "utf8", shell: process.platform === "win32" });
-    assert.equal(result.status, 0, result.stderr);
-    for (const target of SUPPORTED_TARGETS) {
-      const created = JSON.parse(readFileSync(path.join(dir, "npm", target, "package.json"), "utf8")) as { name: string };
-      assert.equal(platformPackageName(manifest.napi.packageName, target), created.name);
+    const created = spawnSync(napi, ["create-npm-dirs", "--cwd", dir], { encoding: "utf8", shell: process.platform === "win32" });
+    assert.equal(created.status, 0, created.stderr);
+    const files = SUPPORTED_TARGETS.map((target) => path.join(dir, "npm", target, "package.json"));
+    const scoped = spawnSync(process.execPath, [path.join(packageDir, "scripts", "scope-platform-packages.mts"), ...files], {
+      encoding: "utf8",
+    });
+    assert.equal(scoped.status, 0, scoped.stderr);
+    for (const [index, target] of SUPPORTED_TARGETS.entries()) {
+      const platformPackage = JSON.parse(readFileSync(files[index], "utf8")) as { name: string; publishConfig?: { access?: string } };
+      assert.equal(platformPackage.name, `@specmint/${target}`);
+      assert.equal(platformPackage.name, platformPackageName(target));
+      assert.equal(platformPackage.publishConfig?.access, "public");
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });

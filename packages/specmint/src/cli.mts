@@ -73,10 +73,10 @@ function parseFlags() {
 function loadBinding(): typeof Binding {
   const target = platformArchString();
   if (!target) fail(`unsupported platform ${process.platform}-${process.arch}`);
-  const { napi } = require("../package.json") as { napi: { binaryName: string; packageName: string } };
+  const { napi } = require("../package.json") as { napi: { binaryName: string } };
   const nodePath = path.join(rootDir, nodeFileName(napi.binaryName, target));
   if (existsSync(nodePath)) return require(nodePath) as typeof Binding;
-  const packageName = platformPackageName(napi.packageName, target);
+  const packageName = platformPackageName(target);
   try {
     return require(packageName) as typeof Binding;
   } catch (err) {

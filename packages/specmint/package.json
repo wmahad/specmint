@@ -35,9 +35,9 @@
     }
   },
   "scripts": {
-    "build": "pnpm run build:native && tsdown",
+    "build": "pnpm run build:native && node scripts/scope-platform-packages.mts index.js && tsdown",
     "build:native": "napi build --manifest-path ../../crates/specmint-napi/Cargo.toml --platform --release --output-dir .",
-    "build:debug": "napi build --manifest-path ../../crates/specmint-napi/Cargo.toml --platform --output-dir . && tsdown",
+    "build:debug": "napi build --manifest-path ../../crates/specmint-napi/Cargo.toml --platform --output-dir . && node scripts/scope-platform-packages.mts index.js && tsdown",
     "lint": "oxlint src test scripts tsdown.config.mts",
     "prepack": "node -e \"for (const f of ['README.md', 'LICENSE']) require('node:fs').copyFileSync('../../' + f, f)\"",
     "clean": "rm -rf *.node index.js index.d.ts dist node_modules .turbo",
@@ -59,7 +59,7 @@
   },
   "napi": {
     "binaryName": "specmint",
-    "packageName": "specmint",
+    "packageName": "@specmint/platform",
     "targets": [
       "aarch64-apple-darwin",
       "x86_64-apple-darwin",

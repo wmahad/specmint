@@ -65,7 +65,7 @@ A file whose save makes `--watch` generate again: the config file, and the spec 
 _Avoid_: watch target, dependency
 
 **Platform package**:
-The npm package that holds the native binary for one platform, such as `specmint-linux-x64-musl`. `specmint` lists every platform package as an optional dependency, so npm installs only the one that matches.
+The npm package that holds the native binary for one platform, such as `@specmint/linux-x64-musl`. `specmint` lists every platform package as an optional dependency, so npm installs only the one that matches.
 _Avoid_: binary package, native package, prebuild
 
 **Changeset**:

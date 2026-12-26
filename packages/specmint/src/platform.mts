@@ -92,6 +92,6 @@ export function nodeFileName(binaryName: string, target: string): string {
   return `${binaryName}.${target}.node`;
 }
 
-export function platformPackageName(packageName: string, target: string): string {
-  return `${packageName}-${target}`;
+export function platformPackageName(target: string): string {
+  return `@specmint/${target}`;
 }

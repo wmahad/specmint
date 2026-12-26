@@ -22,7 +22,7 @@ yarn specmint
 npx specmint
 ```
 
-The native binary comes from a platform package such as `specmint-darwin-arm64`,
+The native binary comes from a platform package such as `@specmint/darwin-arm64`,
 which `specmint` lists as an optional dependency, so npm installs only the one for
 your platform and runs no install script. Don't install with `--no-optional` or
 `--omit=optional`. In a source checkout, run `pnpm build` instead.
@@ -234,6 +234,6 @@ Generated and not committed: `target/`, and in `packages/specmint` the addon fil
 ## Packaging
 
 - npm package: `specmint` (JS stubs + bin; no `.node`)
-- Native binaries: one platform package per platform, `specmint-<platform>`, listed as optional dependencies (ADR 0021)
+- Native binaries: one platform package per platform, `@specmint/<platform>`, listed as optional dependencies (ADR 0021)
 - Platforms: `darwin-arm64`, `darwin-x64`, `linux-x64-gnu`, `linux-arm64-gnu`, `linux-x64-musl`, `linux-arm64-musl`, `win32-x64-msvc`
 - Releases: Changesets and `.github/workflows/release.yml`; the changelog is `packages/specmint/CHANGELOG.md`
