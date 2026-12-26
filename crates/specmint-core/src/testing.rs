@@ -8,6 +8,7 @@ pub const TINY: &str = include_str!("../tests/fixtures/tiny.openapi.yaml");
 pub const PARITY: &str = include_str!("../tests/fixtures/parity.openapi.yaml");
 pub const FORMATS: &str = include_str!("../tests/fixtures/formats.openapi.yaml");
 pub const FILTERS: &str = include_str!("../tests/fixtures/filters.openapi.yaml");
+pub const PETSTORE: &str = include_str!("../tests/fixtures/petstore.openapi.yaml");
 pub const AWKWARD_NAMES: &str = include_str!("../tests/fixtures/awkward-names.openapi.yaml");
 pub const DISCRIMINATORS: &str = include_str!("../tests/fixtures/discriminators.openapi.yaml");
 pub const DISCRIMINATOR_EDGES: &str =

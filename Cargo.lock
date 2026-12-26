@@ -1600,6 +1600,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "specmint-plugin-client"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "schemars",
+ "serde",
+ "serde_json",
+ "specmint",
+ "specmint-plugin-ts",
+]
+
+[[package]]
 name = "specmint-plugin-faker"
 version = "0.1.0"
 dependencies = [
@@ -1656,6 +1668,7 @@ dependencies = [
  "serde_json",
  "serde_yaml",
  "specmint",
+ "specmint-plugin-client",
  "specmint-plugin-faker",
  "specmint-plugin-msw",
  "specmint-plugin-ts",

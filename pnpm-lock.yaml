@@ -218,6 +218,15 @@ importers:
         specifier: workspace:*
         version: link:../specmint-plugins
 
+  crates/specmint-plugin-client:
+    dependencies:
+      crate-specmint-core:
+        specifier: workspace:*
+        version: link:../specmint-core
+      crate-specmint-plugin-ts:
+        specifier: workspace:*
+        version: link:../specmint-plugin-ts
+
   crates/specmint-plugin-faker:
     dependencies:
       crate-specmint-core:
@@ -256,6 +265,9 @@ importers:
       crate-specmint-core:
         specifier: workspace:*
         version: link:../specmint-core
+      crate-specmint-plugin-client:
+        specifier: workspace:*
+        version: link:../specmint-plugin-client
       crate-specmint-plugin-faker:
         specifier: workspace:*
         version: link:../specmint-plugin-faker
