@@ -9,6 +9,7 @@ use tracing_subscriber::EnvFilter;
 use specmint::adapter::{SpecNote, SpecProblem};
 use specmint::config::GenerateMode;
 use specmint::generate::{ConfigSource, GenerateOptions, GenerateReport, LogLevel};
+use specmint::report::{ConfigReport, Reporter, run_json};
 use specmint::validate::{ValidateOptions, ValidateReport};
 use specmint::watch::{DEBOUNCE, WatchEvent, affected_configs, changed_line, watch_targets};
 
@@ -21,6 +22,8 @@ pub struct GenerateOptionsJs {
     pub plugins: Option<Vec<String>>,
     pub force: Option<bool>,
     pub log_level: Option<String>,
+    pub dry_run: Option<bool>,
+    pub report_failures: Option<bool>,
 }
 
 #[napi(object)]
@@ -34,6 +37,12 @@ pub struct GenerateReportJs {
     pub notes: Vec<SpecNoteJs>,
     pub warnings: Vec<String>,
     pub findings: Vec<String>,
+    pub dry_run: bool,
+    pub changes: Vec<String>,
+    pub passes: Vec<String>,
+    pub dry_run_summary: String,
+    pub json: String,
+    pub error: Option<String>,
 }
 
 #[napi(object)]
@@ -93,6 +102,12 @@ fn report_js(report: GenerateReport) -> GenerateReportJs {
     GenerateReportJs {
         summary: report.summary(),
         findings: report.findings(),
+        dry_run: report.dry_run,
+        changes: report.change_lines(),
+        passes: report.pass_lines(),
+        dry_run_summary: report.dry_run_summary(),
+        json: report.config_report().json(),
+        error: report.error.clone(),
         written: report
             .written
             .iter()
@@ -158,7 +173,8 @@ fn start_logging(level: Option<&str>) -> napi::Result<()> {
 #[napi]
 pub fn generate(options: GenerateOptionsJs) -> napi::Result<GenerateReportJs> {
     start_logging(options.log_level.as_deref())?;
-    specmint::generate(GenerateOptions {
+    let report_failures = options.report_failures.unwrap_or(false);
+    let result = specmint::generate(GenerateOptions {
         config: config_source(options.config_path, options.config_json),
         input: options.input,
         mode: parse_mode(options.mode.as_deref())?,
@@ -166,9 +182,30 @@ pub fn generate(options: GenerateOptionsJs) -> napi::Result<GenerateReportJs> {
         plugin_filter: options.plugins,
         force: options.force.unwrap_or(false),
         write_schema: None,
-    })
-    .map(report_js)
-    .map_err(to_napi_err)
+        dry_run: options.dry_run.unwrap_or(false),
+    });
+    match result {
+        Ok(report) => Ok(report_js(report)),
+        Err(specmint::Error::Pass { report, .. }) if report_failures => Ok(report_js(*report)),
+        Err(err) => Err(to_napi_err(err)),
+    }
+}
+
+#[napi(js_name = "isJsonReporter")]
+pub fn is_json_reporter(name: String) -> napi::Result<bool> {
+    Reporter::parse(&name)
+        .map(|reporter| reporter == Reporter::Json)
+        .map_err(napi::Error::from_reason)
+}
+
+#[napi(js_name = "runReport")]
+pub fn run_report(dry_run: bool, errors: Vec<String>, configs: Vec<String>) -> String {
+    run_json(dry_run, &errors, &configs)
+}
+
+#[napi(js_name = "failedConfigReport")]
+pub fn failed_config_report(name: Option<String>, message: String) -> String {
+    ConfigReport::failed(name.as_deref(), &message).json()
 }
 
 #[napi]

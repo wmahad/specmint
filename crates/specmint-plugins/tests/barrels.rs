@@ -274,6 +274,7 @@ fn barrels_are_written_with_the_plugin_files_and_a_skipped_run_needs_them_and_re
             plugin_filter: None,
             force: false,
             write_schema: None,
+            dry_run: false,
         })
         .unwrap()
     };
@@ -400,6 +401,7 @@ fn generate_in(
         plugin_filter: None,
         force: false,
         write_schema: None,
+        dry_run: false,
     })
     .unwrap()
 }

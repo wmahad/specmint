@@ -8,7 +8,9 @@ pub mod generate;
 pub mod input;
 mod location;
 pub mod naming;
+pub mod passes;
 pub mod plugin;
+pub mod report;
 pub mod source;
 #[cfg(feature = "testing")]
 pub mod testing;

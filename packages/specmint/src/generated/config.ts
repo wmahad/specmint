@@ -5,6 +5,9 @@ export type Input =
     };
 export type DefaultBanner = "simple" | "full" | false;
 export type ImportExtension = "" | ".js" | ".ts";
+export type FormatSetting = "auto" | "prettier" | "biome" | "oxfmt" | "bun" | false;
+export type LintSetting = "auto" | "eslint" | "biome" | "oxlint" | "bun" | false;
+export type PostGenerateCommand = string | NamedCommand;
 export type RootBarrel = false | RootBarrelOptions;
 export type BarrelType = "named" | "all";
 export type Validation = boolean | "strict";
@@ -149,10 +152,17 @@ export interface OutputConfig {
   footer?: string;
   defaultBanner?: DefaultBanner;
   extension?: ExtensionMap;
+  format?: FormatSetting;
+  lint?: LintSetting;
+  postGenerate?: PostGenerateCommand[];
   barrel?: RootBarrel;
 }
 export interface ExtensionMap {
   ".ts"?: ImportExtension;
+}
+export interface NamedCommand {
+  name?: string;
+  command: string;
 }
 export interface RootBarrelOptions {
   type: BarrelType;
