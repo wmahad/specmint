@@ -113,7 +113,7 @@ Handler helpers use the same status names (`listPetsHandlerResponse4xx`, `listPe
 
 The zod plugin names each operation's schemas after these types (`listPetsStatus200Schema`, `listPetsBodySchema`, `listPetsQuerySchema`), plus kubb's `listPetsQueryLimitSchema` per parameter and `listPetsErrorSchema` for the non-2xx responses.
 
-When an operation type's name is already taken by a schema or an earlier operation type, it gets the next free `_N` suffix (`ListPetsBody_2`). `ListPetsResponse` is left out when any of the operation's responses, at any status, references the schema of that name; handlers then use the success status type.
+When an operation type's name is already taken by a schema or an earlier operation type, it gets the next free `_N` suffix (`ListPetsBody_2`). Every such rename is printed as a note, whatever `adapter.validate` says; it never fails `"strict"` or `specmint validate`. `ListPetsResponse` is left out when any of the operation's responses, at any status, references the schema of that name; handlers then use the success status type.
 
 The ts plugin also writes kubb v5's `<Op>Options` and `<Op>Responses` types and the per-content-type types (`<Op>Body<Type>`, `<Op>Status<code><Type>`) for a body with several content types, or a response with several that have a schema, so factories, handlers and your own client code can name them.
 

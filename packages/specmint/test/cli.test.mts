@@ -173,6 +173,13 @@ test("validate exits 1 and names each problem with its location", () => {
   assert.deepEqual(stderr.trim().split("\n"), [
     'error: duplicate operationId `listPets` (at paths["/owners"].get.operationId)',
     'error: unresolved $ref `#/components/schemas/Owner` (no components/schemas/Owner) (at paths["/owners"].get.responses["200"].content["application/json"].schema)',
+    'note: the status 200 response type of operation `listPets` and the status 200 response type of operation `listPets` both name the identifier `ListPetsStatus200`; the latter is emitted as `ListPetsStatus200_2` (at paths["/owners"].get)',
+    'note: the success response type of operation `listPets` and the success response type of operation `listPets` both name the identifier `ListPetsResponse`; the latter is emitted as `ListPetsResponse_2` (at paths["/owners"].get)',
+    'note: the options type of operation `listPets` and the options type of operation `listPets` both name the identifier `ListPetsOptions`; the latter is emitted as `ListPetsOptions_2` (at paths["/owners"].get)',
+    'note: the responses type of operation `listPets` and the responses type of operation `listPets` both name the identifier `ListPetsResponses`; the latter is emitted as `ListPetsResponses_2` (at paths["/owners"].get)',
+    'note: the msw handler of operation `listPets` and the msw handler of operation `listPets` both name the identifier `listPetsHandler`; the latter is emitted as `listPets_2Handler` (at paths["/owners"].get)',
+    'note: the client function of operation `listPets` and the client function of operation `listPets` both name the identifier `listPets`; the latter is emitted as `listPets_2` (at paths["/owners"].get)',
+    'note: the reactQuery of operation `listPets` and the reactQuery of operation `listPets` both name the identifier `listPets`; the latter is emitted as `listPets_2` (at paths["/owners"].get)',
     `specmint: ${spec} has 2 problem(s)`,
   ]);
 });
@@ -269,6 +276,10 @@ test("generate prints spec problems, then plugin warnings, then notes", () => {
     'warning: duplicate operationId `listPets` (at paths["/owners"].get.operationId)',
     "warning: zod.ts imports its cycle types from types.ts, which the `ts` plugin writes, but `ts` is not in this run. Generate types.ts too or the import will not resolve",
     "note: $ref `#/components/schemas/Pet` inside example data is literal; OpenAPI doesn't follow it (at components.schemas.Pet.example)",
+    'note: the status 200 response type of operation `listPets` and the status 200 response type of operation `listPets` both name the identifier `ListPetsStatus200`; the latter is emitted as `ListPetsStatus200_2` (at paths["/owners"].get)',
+    'note: the success response type of operation `listPets` and the success response type of operation `listPets` both name the identifier `ListPetsResponse`; the latter is emitted as `ListPetsResponse_2` (at paths["/owners"].get)',
+    'note: the options type of operation `listPets` and the options type of operation `listPets` both name the identifier `ListPetsOptions`; the latter is emitted as `ListPetsOptions_2` (at paths["/owners"].get)',
+    'note: the responses type of operation `listPets` and the responses type of operation `listPets` both name the identifier `ListPetsResponses`; the latter is emitted as `ListPetsResponses_2` (at paths["/owners"].get)',
   ]);
 });
 
@@ -297,6 +308,10 @@ test("validate prints plugin warnings between spec problems and notes without ch
     'error: duplicate operationId `listFlags` (at paths["/others"].get.operationId)',
     flagWarning,
     flagNote,
+    'note: the status 200 response type of operation `listFlags` and the status 200 response type of operation `listFlags` both name the identifier `ListFlagsStatus200`; the latter is emitted as `ListFlagsStatus200_2` (at paths["/others"].get)',
+    'note: the success response type of operation `listFlags` and the success response type of operation `listFlags` both name the identifier `ListFlagsResponse`; the latter is emitted as `ListFlagsResponse_2` (at paths["/others"].get)',
+    'note: the options type of operation `listFlags` and the options type of operation `listFlags` both name the identifier `ListFlagsOptions`; the latter is emitted as `ListFlagsOptions_2` (at paths["/others"].get)',
+    'note: the responses type of operation `listFlags` and the responses type of operation `listFlags` both name the identifier `ListFlagsResponses`; the latter is emitted as `ListFlagsResponses_2` (at paths["/others"].get)',
     `specmint: ${path.join(brokenDir, "settings", "spec.yaml")} has 1 problem(s)`,
   ]);
 });
@@ -307,23 +322,19 @@ test("validate without a config has no plugin warnings", () => {
   assert.deepEqual([code, stderr.trim()], [0, flagNote]);
 });
 
-test("validate reports schema names that collide as spec problems, as generate warns about them", () => {
+test("validate and generate note schema names that collide", () => {
   const dir = project();
   copyFileSync(path.join(fixtures, "colliding-names.openapi.yaml"), path.join(dir, "settings", "spec.yaml"));
   const collision = 'schemas `Date` and `_Date` both name the identifier `_Date`; `_Date` is emitted as `_Date_2` (at components.schemas["_Date"])';
 
   const checked = run(dir, "validate", "-c", "settings/specmint.config.json");
-  assert.equal(checked.code, 1);
-  assert.deepEqual(checked.stderr.trim().split("\n"), [
-    `error: ${collision}`,
-    `specmint: ${path.join(dir, "settings", "spec.yaml")} has 1 problem(s)`,
-  ]);
+  assert.deepEqual([checked.code, checked.stderr.trim()], [0, `note: ${collision}`]);
 
   const alone = run(dir, "validate", path.join(dir, "settings", "spec.yaml"));
-  assert.equal(alone.code, 1);
-  assert.equal(alone.stderr.trim().split("\n")[0], `error: ${collision}`);
+  assert.equal(alone.code, 0);
+  assert.equal(alone.stderr.trim().split("\n")[0], `note: ${collision}`);
 
   const generated = run(dir, "-c", "settings/specmint.config.json", "--force");
   assert.equal(generated.code, 0, generated.stderr);
-  assert.equal(generated.stderr.trim(), `warning: ${collision}`);
+  assert.equal(generated.stderr.trim(), `note: ${collision}`);
 });

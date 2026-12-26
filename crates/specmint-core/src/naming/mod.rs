@@ -282,7 +282,6 @@ impl Naming {
                 distinct_within_each_slot(&slots, operations)?;
                 self.collisions = clashes
                     .iter()
-                    .filter(|clash| !between_duplicate_operation_ids(clash, operations))
                     .map(|clash| self.collision(clash, &slots, operations))
                     .collect();
                 return Ok(());
@@ -540,16 +539,6 @@ fn distinct_within_each_slot(
         }
     }
     Ok(())
-}
-
-fn between_duplicate_operation_ids(clash: &Clash, operations: &[OperationNode]) -> bool {
-    let (Slot::Operation { index: kept, .. }, Slot::Operation { index: renamed, .. }) =
-        (&clash.kept, &clash.renamed)
-    else {
-        return false;
-    };
-    let id = |index: &usize| operations.get(*index).map(|op| &op.operation_id);
-    kept != renamed && id(kept) == id(renamed)
 }
 
 fn origin(slot: &Slot, identifier: &str, operations: &[OperationNode]) -> String {

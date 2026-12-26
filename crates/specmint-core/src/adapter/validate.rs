@@ -158,11 +158,11 @@ pub(crate) fn validate_located(spec: &OpenAPI, doc: &Value, origins: &Origins) -
     findings
 }
 
-pub fn naming_problems(naming: &Naming) -> Vec<SpecProblem> {
+pub fn naming_notes(naming: &Naming) -> Vec<SpecNote> {
     naming
         .collisions()
         .iter()
-        .map(|collision| SpecProblem::new(collision.message(), collision.location()))
+        .map(|collision| SpecNote::new(collision.message(), collision.location()))
         .collect()
 }
 

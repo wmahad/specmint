@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 use tracing::info;
 
 use crate::adapter::{
-    SpecNote, SpecProblem, apply_adapter_options, naming_problems, parse_and_validate,
+    SpecFindings, SpecNote, SpecProblem, apply_adapter_options, naming_notes, parse_and_validate,
     problems_message, propagate_discriminators,
 };
 use crate::config::{Config, DiscriminatorMode, GenerateMode, Validation};
@@ -127,14 +127,12 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
     }
     findings.merge(adapted);
     let naming = registry.naming(&config, &spec, &selection)?;
-    if config.adapter.validate != Validation::Off {
-        let mut collisions = naming_problems(&naming);
-        findings.origins.locate_problems(&mut collisions);
-        if config.adapter.validate == Validation::Strict && !collisions.is_empty() {
-            return Err(Error::adapter(problems_message(&collisions)));
-        }
-        findings.problems.extend(collisions);
-    }
+    let mut renames = SpecFindings {
+        notes: naming_notes(&naming),
+        ..SpecFindings::default()
+    };
+    findings.origins.locate(&mut renames);
+    findings.merge(renames);
     timings.parse = t1.elapsed();
     let spec_hash = spec.content_hash();
     info!(

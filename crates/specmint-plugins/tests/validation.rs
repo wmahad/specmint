@@ -212,15 +212,15 @@ fn a_spec_with_only_notes_is_valid() {
     assert_eq!(report.notes, notes_spec_notes());
 }
 
-fn collision_problem() -> SpecProblem {
-    SpecProblem {
+fn collision_note() -> SpecNote {
+    SpecNote {
         message: "schemas `Date` and `_Date` both name the identifier `_Date`; `_Date` is emitted as `_Date_2`".into(),
         location: r#"components.schemas["_Date"]"#.into(),
     }
 }
 
 #[test]
-fn validate_reports_schema_names_that_collide_as_spec_problems() {
+fn validate_notes_schema_names_that_collide() {
     let (_dir, config_path) = project("colliding-names.openapi.yaml", serde_json::json!({}));
     let with_config = validate(ValidateOptions {
         config: Some(ConfigSource::Path(config_path.clone())),
@@ -229,8 +229,8 @@ fn validate_reports_schema_names_that_collide_as_spec_problems() {
         plugins: specmint_plugins::builtin(),
     })
     .unwrap();
-    assert!(!with_config.is_valid());
-    assert_eq!(with_config.problems, vec![collision_problem()]);
+    assert!(with_config.is_valid());
+    assert_eq!(with_config.notes, vec![collision_note()]);
 
     let cache = tempdir().unwrap();
     let without_config = validate(ValidateOptions {
@@ -244,12 +244,9 @@ fn validate_reports_schema_names_that_collide_as_spec_problems() {
         plugins: specmint_plugins::builtin(),
     })
     .unwrap();
-    assert_eq!(without_config.problems, vec![collision_problem()]);
+    assert_eq!(without_config.notes, vec![collision_note()]);
 
-    assert_eq!(
-        run(&config_path).unwrap().problems,
-        vec![collision_problem()]
-    );
+    assert_eq!(run(&config_path).unwrap().notes, vec![collision_note()]);
 }
 
 #[test]
@@ -292,13 +289,13 @@ components:
     })
     .unwrap();
     assert_eq!(
-        report.problems,
-        vec![SpecProblem {
+        report.notes,
+        vec![SpecNote {
             message: "schemas `Pet` and `APet` both name the identifier `createAPet`; `APet` is emitted as `APet_2`".into(),
             location: r#"components.schemas["APet"]"#.into(),
         }]
     );
-    assert_eq!(run(&config_path).unwrap().problems, report.problems);
+    assert_eq!(run(&config_path).unwrap().notes, report.notes);
 }
 
 fn validated(yaml: &str, plugins: Option<serde_json::Value>) -> specmint::Result<Vec<String>> {
@@ -326,6 +323,7 @@ fn validated(yaml: &str, plugins: Option<serde_json::Value>) -> specmint::Result
         .problems
         .into_iter()
         .map(|problem| problem.message)
+        .chain(report.notes.into_iter().map(|note| note.message))
         .collect())
 }
 
@@ -339,7 +337,7 @@ paths:
 "##;
 
 #[test]
-fn validate_without_a_config_reports_operation_names_that_collide() {
+fn validate_without_a_config_notes_operation_names_that_collide() {
     let problems = validated(TWIN_OPERATIONS, None).unwrap();
     assert!(
         problems.iter().any(|problem| problem.contains(
@@ -366,5 +364,88 @@ components:
     assert!(
         error.contains("schema `Pet` two declarations named `Pet`"),
         "{error}"
+    );
+}
+
+#[test]
+fn a_rename_is_noted_whatever_validate_says() {
+    for validate in [
+        serde_json::json!(true),
+        serde_json::json!(false),
+        serde_json::json!("strict"),
+    ] {
+        let (_dir, config_path) = project(
+            "colliding-names.openapi.yaml",
+            serde_json::json!({ "validate": validate }),
+        );
+        let report = run(&config_path).unwrap();
+        assert_eq!(report.notes, vec![collision_note()], "validate {validate}");
+        assert!(report.problems.is_empty(), "validate {validate}");
+    }
+}
+
+#[test]
+fn renames_between_duplicate_operation_ids_are_noted_without_validation() {
+    let dir = tempdir().unwrap();
+    let spec = dir.path().join("spec.yaml");
+    std::fs::write(
+        &spec,
+        r#"openapi: 3.0.3
+info: { title: twice, version: "1" }
+paths:
+  /a: { get: { operationId: twice, responses: { "204": { description: ok } } } }
+  /b: { get: { operationId: twice, responses: { "204": { description: ok } } } }
+"#,
+    )
+    .unwrap();
+    let config_path = dir.path().join("specmint.config.json");
+    let config = serde_json::json!({
+        "input": spec,
+        "cache": { "dir": dir.path().join("cache") },
+        "output": { "path": dir.path().join("gen") },
+        "adapter": { "validate": false },
+        "plugins": { "ts": true }
+    });
+    std::fs::write(&config_path, config.to_string()).unwrap();
+    let report = run(&config_path).unwrap();
+    assert!(
+        report.notes.iter().any(|note| note.message.contains("_2")),
+        "{:?}",
+        report.notes
+    );
+}
+
+#[test]
+fn a_lifted_enum_that_takes_a_number_is_noted() {
+    let dir = tempdir().unwrap();
+    let spec = dir.path().join("spec.yaml");
+    std::fs::write(
+        &spec,
+        r#"openapi: 3.0.3
+info: { title: taken, version: "1" }
+paths: {}
+components:
+  schemas:
+    PetStatusEnum: { type: string, enum: [a, b] }
+    Pet: { type: object, properties: { status: { type: string, enum: [c, d] } } }
+"#,
+    )
+    .unwrap();
+    let config_path = dir.path().join("specmint.config.json");
+    let config = serde_json::json!({
+        "input": spec,
+        "cache": { "dir": dir.path().join("cache") },
+        "output": { "path": dir.path().join("gen") },
+        "adapter": { "enums": "root", "validate": false },
+        "plugins": { "ts": true }
+    });
+    std::fs::write(&config_path, config.to_string()).unwrap();
+    let report = run(&config_path).unwrap();
+    assert_eq!(
+        report.notes,
+        vec![SpecNote {
+            message: "`PetStatusEnum` is already a schema with other values, so this enum is named `PetStatusEnum2`".into(),
+            location: "components.schemas.Pet".into(),
+        }]
     );
 }

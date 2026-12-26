@@ -1,11 +1,12 @@
 use std::path::PathBuf;
 
 use crate::adapter::{
-    SpecNote, SpecProblem, apply_adapter_options, naming_problems, parse_and_validate,
+    SpecFindings, SpecNote, SpecProblem, apply_adapter_options, naming_notes, parse_and_validate,
 };
 use crate::config::{CacheConfig, Config, Validation};
 use crate::error::{Error, Result};
 use crate::generate::{ConfigSource, checked_input, findings_lines};
+use crate::naming::Naming;
 use crate::plugin::{Plugin, PluginContext, PluginRegistry};
 use crate::source::SourceLoader;
 
@@ -68,9 +69,7 @@ pub fn validate(opts: ValidateOptions) -> Result<ValidateReport> {
             let registry = PluginRegistry::new(opts.plugins)?;
             let selection = registry.select(config, None, None)?;
             let naming = registry.naming(config, &spec, &selection)?;
-            let mut collisions = naming_problems(&naming);
-            findings.origins.locate_problems(&mut collisions);
-            findings.problems.extend(collisions);
+            note_renames(&mut findings, &naming);
             selection.warnings(&PluginContext {
                 config,
                 naming: &naming,
@@ -86,9 +85,7 @@ pub fn validate(opts: ValidateOptions) -> Result<ValidateReport> {
             let defaults = Config::for_plugins(serde_json::json!({ "plugins": every_plugin }))?;
             let selection = registry.select(&defaults, None, None)?;
             let naming = registry.naming(&defaults, &spec, &selection)?;
-            let mut collisions = naming_problems(&naming);
-            findings.origins.locate_problems(&mut collisions);
-            findings.problems.extend(collisions);
+            note_renames(&mut findings, &naming);
             Vec::new()
         }
     };
@@ -98,4 +95,13 @@ pub fn validate(opts: ValidateOptions) -> Result<ValidateReport> {
         notes: findings.notes,
         warnings,
     })
+}
+
+fn note_renames(findings: &mut SpecFindings, naming: &Naming) {
+    let mut renames = SpecFindings {
+        notes: naming_notes(naming),
+        ..SpecFindings::default()
+    };
+    findings.origins.locate(&mut renames);
+    findings.merge(renames);
 }

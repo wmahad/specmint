@@ -1,6 +1,7 @@
 use indexmap::IndexMap;
 
 use super::model::*;
+use super::validate::{SpecFindings, SpecNote, key, operation_location};
 use crate::config::CaseStyle;
 use crate::naming::to_case;
 
@@ -25,6 +26,8 @@ fn same_enum(left: &SchemaNode, right: &SchemaNode) -> bool {
 const ENUM_SUFFIX: &str = "Enum";
 
 struct Lifter {
+    location: String,
+    notes: Vec<SpecNote>,
     taken: IndexMap<String, Option<SchemaNode>>,
     lifted: IndexMap<String, SchemaNode>,
 }
@@ -32,6 +35,8 @@ struct Lifter {
 impl Lifter {
     fn new(spec: &ParsedSpec) -> Self {
         Self {
+            location: String::new(),
+            notes: Vec::new(),
             taken: spec
                 .schemas
                 .keys()
@@ -50,6 +55,14 @@ impl Lifter {
                 None => {
                     self.taken.insert(candidate.clone(), Some(schema.clone()));
                     self.lifted.insert(candidate.clone(), schema.clone());
+                    if candidate != base {
+                        self.notes.push(SpecNote::new(
+                            format!(
+                                "`{base}` is already a schema with other values, so this enum is named `{candidate}`"
+                            ),
+                            self.location.clone(),
+                        ));
+                    }
                     return candidate;
                 }
                 Some(Some(existing)) if same_enum(existing, schema) => return candidate,
@@ -92,15 +105,17 @@ impl Lifter {
     }
 }
 
-pub(super) fn lift_enums(spec: &mut ParsedSpec) {
+pub(super) fn lift_enums(spec: &mut ParsedSpec, findings: &mut SpecFindings) {
     let mut lifter = Lifter::new(spec);
     for (name, schema) in spec.schemas.iter_mut() {
         if !matches!(schema, SchemaNode::Enum { .. }) {
+            lifter.location = key("components.schemas", name);
             lifter.lift(schema, name);
         }
     }
     for op in &mut spec.operations {
         let id = op.operation_id.clone();
+        lifter.location = operation_location(&op.path, &op.method);
         for param in &mut op.parameters {
             lifter.lift(&mut param.schema, &format!("{id} {}", param.name));
         }
@@ -133,4 +148,5 @@ pub(super) fn lift_enums(spec: &mut ParsedSpec) {
         }
     }
     spec.schemas.extend(lifter.lifted);
+    findings.notes.extend(lifter.notes);
 }

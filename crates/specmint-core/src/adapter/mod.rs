@@ -13,7 +13,7 @@ pub use model::*;
 pub use options::{apply_adapter_options, without_default_port};
 pub use parse::{parse_and_validate, parse_openapi};
 pub use validate::{
-    SpecFindings, SpecNote, SpecProblem, naming_problems, operation_location, problems_message,
+    SpecFindings, SpecNote, SpecProblem, naming_notes, operation_location, problems_message,
     validate_openapi,
 };
 

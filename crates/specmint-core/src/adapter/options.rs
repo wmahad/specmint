@@ -17,7 +17,7 @@ pub fn apply_adapter_options(
         camel_case_path_params(&mut spec, &mut findings);
     }
     if options.enums == EnumPlacement::Root {
-        lift_enums(&mut spec);
+        lift_enums(&mut spec, &mut findings);
     }
     if let Some(server) = &options.server {
         let url = resolve_server(&spec.servers, server)?;
