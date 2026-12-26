@@ -465,11 +465,11 @@ test("randexp generates non-ASCII characters the pattern names", async () => {
   for (let index = 0; index < 30; index++) assert.match(factories.createOdd().umlaut, /^[äöü]{3}é$/);
 });
 
-test("a pattern faker would throw on falls back to a random string and warns", async () => {
+test("faker generates non-ASCII classes it cannot read, without a warning", async () => {
   const { project, stderr } = edgeProjects.get("edge-faker")!;
-  assert.match(stderr, /Odd\.properties\.umlaut has the pattern `[^`]+`, which faker\.helpers\.fromRegExp can't generate \([^)]+\), so its factory values are random strings that don't match it/);
+  assert.doesNotMatch(stderr, /Odd\.properties\.umlaut/);
   const factories = await import(pathToFileURL(path.join(project, "gen", "factories.ts")).href);
-  assert.equal(typeof factories.createOdd().umlaut, "string");
+  for (let index = 0; index < 30; index++) assert.match(factories.createOdd().umlaut, /^[äöü]{3}é$/);
 });
 
 test("edge handlers never crash, send literal bodies, and pick the first usable example", async () => {
@@ -606,5 +606,175 @@ test("text bodies of integer, number and boolean schemas are stringified values 
     assert.deepEqual(await (await fetch("http://api.test/extra")).json(), { id: 1, undeclared: "x", state: "on" });
   } finally {
     server.close();
+  }
+});
+
+const patterns: [name: string, pattern: string, check: RegExp][] = [
+  ["printable", "^[ -~]{4}$", /^[ -~]{4}$/],
+  ["cyrillic", "^[а-я]{3}$", /^[а-я]{3}$/],
+  ["latin", "^[é-ü]{3}$", /^[é-ü]{3}$/],
+  ["greek", "^[α-ω]+$", /^[α-ω]+$/],
+  ["visible", "^[!-~]{6}$", /^[!-~]{6}$/],
+  ["lone", "^[-]{2}x$", /^[-]{2}x$/],
+  ["negated", "^[^._]{8}$", /^[^._]{8}$/],
+  ["repeated", "^é{3}_{2}$", /^é{3}_{2}$/],
+  ["escaped", "^\\\\u{41}{2}$", /^A{2}$/],
+  ["named", "^(?<y>\\\\d{4})-\\\\k<y>$", /^(\d{4})-\1$/],
+  ["lazy", "^a{2,3}?b$", /^a{2,3}b$/],
+  ["insensitive", "(?i)^abc$", /^abc$/i],
+];
+
+const patternSpec = `
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:
+    Patterns:
+      type: object
+      required: [${patterns.map(([name]) => name).join(", ")}, broken]
+      properties:
+${patterns.map(([name, pattern]) => `        ${name}: { type: string, pattern: "${pattern}" }`).join("\n")}
+        broken: { type: string, pattern: "a(?i)b" }
+`;
+
+for (const regexGenerator of ["faker", "randexp"]) {
+  const variant = { name: `patterns-${regexGenerator}`, faker: { regexGenerator }, msw: { parser: "data" } };
+  const generated = generate(variant, patternSpec);
+  test(`${variant.name}: every value matches its pattern, or the run warns`, async () => {
+    const { project, stderr } = generated;
+    typecheck(project, tsFiles(path.join(project, "gen")));
+    const factories = await import(pathToFileURL(path.join(project, "gen", "factories.ts")).href);
+    const warned = (name: string) => stderr.includes(`Patterns.properties.${name} has the pattern`);
+    assert.ok(warned("broken"), stderr);
+    for (let index = 0; index < 50; index++) {
+      const value = factories.createPatterns();
+      for (const [name, , check] of patterns) {
+        if (regexGenerator === "faker" && name === "named") {
+          assert.ok(warned(name), stderr);
+          continue;
+        }
+        assert.match(value[name], check, name);
+        assert.ok(!warned(name), `${name}: ${stderr}`);
+      }
+    }
+  });
+}
+
+const handlerSpec = `
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths:
+  /nested:
+    get:
+      operationId: getNested
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema: { type: array, items: { oneOf: [{ $ref: "#/components/schemas/Cat" }, { $ref: "#/components/schemas/Dog" }] } }
+              example: [{ bark: x, extra: 1 }]
+  /look:
+    get:
+      operationId: getLook
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema: { type: string, pattern: "^(?=.*\\\\d)[a-z0-9]+$" }
+              examples:
+                letters: { value: abc }
+                mixed: { value: abc1 }
+                remote: { externalValue: "https://example.com/x.json" }
+                number: { value: 5 }
+  /empty:
+    delete:
+      operationId: removeIt
+      responses:
+        "204": { description: gone, headers: { X-Cost: { schema: { type: string }, example: "€" } } }
+  /moved:
+    get:
+      operationId: getMoved
+      responses:
+        "302":
+          description: moved
+          headers:
+            Location: { schema: { type: string }, example: /there }
+            X-From-Schema: { schema: { type: string, example: schema } }
+            X-From-Content: { content: { text/plain: { schema: { type: string }, example: content } } }
+  /ranged:
+    get:
+      operationId: getRanged
+      responses:
+        2XX: { description: ok, headers: { X-Range: { schema: { type: string }, example: two } }, content: { application/json: { schema: { type: string } } } }
+  /picture:
+    get:
+      operationId: getPicture
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json: { schema: { $ref: "#/components/schemas/Cat" } }
+            image/png: { schema: { type: string, format: binary } }
+components:
+  schemas:
+    Cat: { type: object, required: [meow], properties: { meow: { type: string } } }
+    Dog: { type: object, required: [bark], properties: { bark: { type: string } } }
+`;
+
+const handlerVariants = ["questionToken", "undefined"].flatMap((optionalType) =>
+  ["asConst", "enum"].map((type) => ({
+    name: `handlers-${optionalType}-${type}`,
+    faker: {},
+    msw: { parser: "data" },
+    ts: { optionalType, enum: { type } },
+  })),
+);
+const handlerProjects = new Map(handlerVariants.map((variant) => [variant.name, generate(variant, handlerSpec)]));
+
+for (const { name } of handlerVariants) {
+  test(`${name}: nested undeclared properties type-check`, () => {
+    const { project } = handlerProjects.get(name)!;
+    typecheck(project, tsFiles(path.join(project, "gen")));
+  });
+}
+
+test("headers are set on every path, untyped blobs get a type, and every unusable example warns", async () => {
+  const { project, stderr } = handlerProjects.get("handlers-questionToken-asConst")!;
+  const handlers = await import(pathToFileURL(path.join(project, "gen", "handlers.ts")).href);
+  const { setupServer } = await import("msw/node");
+  const server = setupServer();
+  server.listen();
+  try {
+    const get = (url: string) => fetch(`http://api.test/${url}`, { redirect: "manual" });
+    for (const input of [undefined, { status: 302 }]) {
+      server.use(handlers.getMovedHandler(input));
+      const moved = await get("moved");
+      assert.equal(moved.headers.get("location"), input ? "/there" : null);
+    }
+    const moved = await get("moved");
+    assert.equal(moved.headers.get("x-from-schema"), "schema");
+    assert.equal(moved.headers.get("x-from-content"), "content");
+
+    server.use(handlers.getRangedHandler());
+    assert.equal((await get("ranged")).headers.get("x-range"), "two");
+    server.use(handlers.getLookHandler());
+    assert.equal(await (await get("look")).json(), "abc1");
+
+    server.use(handlers.getPictureHandler({ data: new Blob(["x"]) }));
+    assert.equal((await get("picture")).headers.get("content-type"), "image/png");
+    assert.equal(handlers.getPictureHandler.response[200](new Blob(["x"], { type: "image/gif" })).headers.get("content-type"), "image/gif");
+  } finally {
+    server.close();
+  }
+  for (const warning of [
+    /the X-Cost header of the 204 response of removeIt has an example that/,
+    /the example `letters` of the 200 response of getLook .*should match/,
+    /the example `remote` of the 200 response of getLook .*only an externalValue/,
+    /the example `number` of the 200 response of getLook .*should be a string/,
+  ]) {
+    assert.match(stderr, warning);
   }
 });

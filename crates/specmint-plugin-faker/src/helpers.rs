@@ -125,11 +125,7 @@ function withSyncedPagination<T>(value: T, paths: PaginationPaths, overrides?: u
 const FROM_PATTERN: &str = r#"function fromPattern(pattern: RegExp): string {
   const generator = new RandExp(pattern);
   generator.randInt = (min, max) => faker.number.int({ min, max });
-  const source = pattern.source.replace(
-    /\\u\{?([0-9a-fA-F]{4,6})\}?|\\x([0-9a-fA-F]{2})/g,
-    (_, unicode, hex) => String.fromCodePoint(parseInt(unicode ?? hex, 16)),
-  );
-  for (const [, from, to, single] of source.matchAll(/([^\x00-\x7e])-([^\x00-\x7e])|([^\x00-\x7e])/gu)) {
+  for (const [, from, to, single] of pattern.source.matchAll(/([^\x00-\x7e])-([^\x00-\x7e])|([^\x00-\x7e])/gu)) {
     const low = (from ?? single)!.codePointAt(0)!;
     const high = (to ?? single)!.codePointAt(0)!;
     if (low <= high) generator.defaultRange.add(low, high);

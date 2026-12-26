@@ -768,13 +768,36 @@ fn response_schema(resolved: Option<&openapiv3::Response>, hint_name: &str) -> R
 fn example_values(
     inline: Option<&Value>,
     examples: &IndexMap<String, ReferenceOr<openapiv3::Example>>,
+    format: &ParameterSchemaOrContent,
     components: &ComponentLookup<'_>,
 ) -> Vec<Value> {
-    let named = examples
-        .values()
-        .filter_map(|example| components.resolve_example(example))
-        .filter_map(|example| example.value.clone());
-    inline.cloned().into_iter().chain(named).collect()
+    let named = |examples: &IndexMap<String, ReferenceOr<openapiv3::Example>>| {
+        examples
+            .values()
+            .filter_map(|example| components.resolve_example(example))
+            .filter_map(|example| example.value.clone())
+            .collect::<Vec<_>>()
+    };
+    let mut values: Vec<Value> = inline.cloned().into_iter().collect();
+    values.extend(named(examples));
+    match format {
+        ParameterSchemaOrContent::Schema(schema) => {
+            values.extend(components.schema_example(schema));
+        }
+        ParameterSchemaOrContent::Content(content) => {
+            for media in content.values() {
+                values.extend(media.example.clone());
+                values.extend(named(&media.examples));
+                values.extend(
+                    media
+                        .schema
+                        .as_ref()
+                        .and_then(|schema| components.schema_example(schema)),
+                );
+            }
+        }
+    }
+    values
 }
 
 fn media_examples(
@@ -853,7 +876,12 @@ fn convert_response_headers(
             explode: None,
             allow_reserved: false,
             content_type: parameter_content_type(&header.format),
-            examples: example_values(header.example.as_ref(), &header.examples, components),
+            examples: example_values(
+                header.example.as_ref(),
+                &header.examples,
+                &header.format,
+                components,
+            ),
         });
     }
     Ok(out)
@@ -928,7 +956,12 @@ fn convert_parameter(
         explode: data.explode,
         allow_reserved,
         content_type: parameter_content_type(&data.format),
-        examples: example_values(data.example.as_ref(), &data.examples, components),
+        examples: example_values(
+            data.example.as_ref(),
+            &data.examples,
+            &data.format,
+            components,
+        ),
     }))
 }
 

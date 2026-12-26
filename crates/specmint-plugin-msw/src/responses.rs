@@ -5,7 +5,7 @@ use specmint::adapter::{
 use specmint::cycles::resolve_ref_name;
 use specmint::naming::quote;
 
-use crate::examples::{Typing, literal, mismatch, needs_assertion};
+use crate::examples::{Literal, Typing, literal, mismatch};
 use specmint_plugin_ts::text_scalar_schema;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +32,7 @@ pub struct ResponsePlan {
     pub example: Option<ExampleBody>,
     text_variant: Option<TextVariant>,
     blob: bool,
+    blob_type: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -87,7 +88,18 @@ pub fn plan(
     }
     let is_range = code != "default" && code.parse::<u16>().is_err();
     let example = if is_range {
-        warn_range_examples(operation, code, &place, &mut warnings);
+        if has_example(operation, code) {
+            warnings.push(format!(
+                "{place} has an example, which is not used, because handlers have no case for a status range"
+            ));
+        }
+        None
+    } else if code == "204" {
+        if has_example(operation, code) {
+            warnings.push(format!(
+                "{place} has an example, which is not used, because a 204 has no body"
+            ));
+        }
         None
     } else {
         content.and_then(|content| {
@@ -116,28 +128,19 @@ pub fn plan(
                 .filter(|_| sender == Sender::Json && !may_be_string(schema, schemas, 0))
                 .and_then(|_| text_variant(operation, code)),
             blob: false,
+            blob_type: binary_type(operation, code),
         },
         warnings,
     }
 }
 
-fn warn_range_examples(
-    operation: &OperationNode,
-    code: &str,
-    place: &str,
-    warnings: &mut Vec<String>,
-) {
-    let has_example = operation
+fn has_example(operation: &OperationNode, code: &str) -> bool {
+    operation
         .response_content
         .get(code)
         .into_iter()
         .flatten()
-        .any(|content| !content.examples.is_empty() || content.schema_example.is_some());
-    if has_example {
-        warnings.push(format!(
-            "{place} has an example, which is not used, because handlers have no case for a status range"
-        ));
-    }
+        .any(|content| !content.examples.is_empty() || content.schema_example.is_some())
 }
 
 fn warn_other_media_examples(
@@ -183,8 +186,7 @@ impl ExampleChoice<'_> {
         for candidate in &candidates {
             match self.accept(candidate.value, &checked) {
                 Ok(body) => {
-                    chosen = Some((candidate, body));
-                    break;
+                    chosen.get_or_insert((candidate, body));
                 }
                 Err(reason) => rejected.push((candidate, reason)),
             }
@@ -199,19 +201,14 @@ impl ExampleChoice<'_> {
                 candidate.description
             ));
         }
-        let has_value = self
-            .content
-            .examples
-            .iter()
-            .any(|example| example.value.is_some());
-        if !has_value {
-            for example in &self.content.examples {
-                if let Some(url) = &example.external_value {
-                    warnings.push(format!(
-                        "{} is only an externalValue ({url}), which handlers can't inline, so its handler {outcome}",
-                        self.describe(&example.name)
-                    ));
-                }
+        for example in &self.content.examples {
+            if example.value.is_none()
+                && let Some(url) = &example.external_value
+            {
+                warnings.push(format!(
+                    "{} is only an externalValue ({url}), which handlers can't inline, so its handler {outcome}",
+                    self.describe(&example.name)
+                ));
             }
         }
         if let (Some((candidate, _)), Some(schema_example)) =
@@ -268,30 +265,30 @@ impl ExampleChoice<'_> {
             return Err(reason);
         }
         let text_body = self.sender != Sender::Json && self.encoding == Encoding::AsIs;
-        Ok(match value {
-            Value::String(_) => ExampleBody::Typed {
-                literal: value.to_string(),
-                asserted: needs_assertion(value, checked, self.schemas, self.typing),
-            },
-            _ if scalar.is_some() || text_body => ExampleBody::Typed {
+        if !matches!(value, Value::String(_)) && (scalar.is_some() || text_body) {
+            return Ok(ExampleBody::Typed {
                 literal: quote(&value.to_string()),
                 asserted: false,
-            },
-            _ => ExampleBody::Typed {
-                literal: literal(value, checked, self.schemas, self.typing),
-                asserted: needs_assertion(value, checked, self.schemas, self.typing),
-            },
+            });
+        }
+        let Literal { text, asserted } = literal(value, checked, self.schemas, self.typing);
+        Ok(ExampleBody::Typed {
+            literal: text,
+            asserted,
         })
     }
 }
 
-fn is_binary(schema: &SchemaNode, schemas: &SchemaMap) -> bool {
-    let resolved = match schema {
+fn resolve<'a>(schema: &'a SchemaNode, schemas: &'a SchemaMap) -> Option<&'a SchemaNode> {
+    match schema {
         SchemaNode::Ref { name } => schemas.get(resolve_ref_name(name, schemas)),
         other => Some(other),
-    };
+    }
+}
+
+fn is_binary(schema: &SchemaNode, schemas: &SchemaMap) -> bool {
     matches!(
-        resolved,
+        resolve(schema, schemas),
         Some(SchemaNode::Primitive { format: Some(format), .. }) if format == "binary"
     )
 }
@@ -329,10 +326,20 @@ impl ResponsePlan {
         }
         let mut raw = self.clone();
         raw.headers.retain(|(name, _)| name != "Content-Type");
-        format!(
-            "{body} instanceof Blob ? new HttpResponse({body}, {}) : {sent}",
-            raw.init(status)
-        )
+        let mut init = raw.init(status);
+        if let Some(blob_type) = &self.blob_type {
+            let content_type = format!("'Content-Type': {body}.type || {}", quote(blob_type));
+            init = match init.strip_suffix(" } }") {
+                Some(headers) if !raw.headers.is_empty() => {
+                    format!("{headers}, {content_type} }} }}")
+                }
+                _ => format!(
+                    "{}, headers: {{ {content_type} }} }}",
+                    init.trim_end_matches(" }")
+                ),
+            };
+        }
+        format!("{body} instanceof Blob ? new HttpResponse({body}, {init}) : {sent}")
     }
 
     fn send_by_type(&self, body: &str, status: &str) -> String {
@@ -362,6 +369,7 @@ impl ResponsePlan {
             example: None,
             text_variant: None,
             blob: false,
+            blob_type: None,
         }
     }
 
@@ -425,11 +433,7 @@ fn sender_for(content_type: &str) -> Sender {
 }
 
 fn encoding_for(schema: &SchemaNode, schemas: &SchemaMap) -> Encoding {
-    let resolved = match schema {
-        SchemaNode::Ref { name } => schemas.get(resolve_ref_name(name, schemas)),
-        other => Some(other),
-    };
-    match resolved {
+    match resolve(schema, schemas) {
         None | Some(SchemaNode::Unknown { .. }) => Encoding::AsIs,
         Some(SchemaNode::Primitive {
             primitive: PrimitiveKind::String,
@@ -458,6 +462,19 @@ fn text_variant(operation: &OperationNode, code: &str) -> Option<TextVariant> {
             content_type: content.content_type.clone(),
         })
         .find(|variant| matches!(variant.sender, Sender::Xml | Sender::Text | Sender::Html))
+}
+
+fn binary_type(operation: &OperationNode, code: &str) -> Option<String> {
+    let content = operation
+        .response_content
+        .get(code)?
+        .iter()
+        .find(|content| sender_for(&content.content_type) == Sender::Raw)?;
+    Some(if content.content_type.contains('*') {
+        "application/octet-stream".to_string()
+    } else {
+        content.content_type.clone()
+    })
 }
 
 fn may_be_string(schema: &SchemaNode, schemas: &SchemaMap, depth: usize) -> bool {
@@ -560,11 +577,7 @@ fn sendable(text: String) -> Result<String, &'static str> {
 }
 
 fn first_enum_value(schema: &SchemaNode, schemas: &SchemaMap) -> Option<String> {
-    let resolved = match schema {
-        SchemaNode::Ref { name } => schemas.get(resolve_ref_name(name, schemas))?,
-        other => other,
-    };
-    let SchemaNode::Enum { values, .. } = resolved else {
+    let SchemaNode::Enum { values, .. } = resolve(schema, schemas)? else {
         return None;
     };
     values.iter().find_map(|value| match value {

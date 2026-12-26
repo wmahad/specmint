@@ -115,74 +115,94 @@ pub struct Typing {
     pub required_keys: bool,
 }
 
-pub fn needs_assertion(
+pub struct Literal {
+    pub text: String,
+    pub asserted: bool,
+}
+
+pub fn literal(
     value: &Value,
     schema: &SchemaNode,
     schemas: &SchemaMap,
     typing: &Typing,
-) -> bool {
-    let members = Members::of(schema, schemas);
-    if members.discriminated || (typing.ts_enums && members.enumerated) {
-        return true;
-    }
-    match value {
-        Value::Array(entries) => members.items.iter().any(|items| {
-            entries
-                .iter()
-                .any(|entry| needs_assertion(entry, items, schemas, typing))
-        }),
-        Value::Object(fields) => fields.iter().any(|(name, field)| {
-            let declared: Vec<&SchemaNode> = members
-                .objects
-                .iter()
-                .filter_map(|(properties, additional)| properties.get(name).or(*additional))
-                .collect();
-            let undeclared = declared.is_empty()
-                && !members.open
-                && members
-                    .objects
-                    .iter()
-                    .any(|(properties, _)| !properties.is_empty());
-            undeclared
-                || declared
-                    .iter()
-                    .any(|schema| needs_assertion(field, schema, schemas, typing))
-        }),
-        _ => false,
+) -> Literal {
+    let mut writer = Writer {
+        schemas,
+        typing,
+        asserted: false,
+    };
+    let text = writer.write(value, schema, 0);
+    Literal {
+        text,
+        asserted: writer.asserted,
     }
 }
 
-pub fn literal(value: &Value, schema: &SchemaNode, schemas: &SchemaMap, typing: &Typing) -> String {
-    if !typing.required_keys {
-        return value.to_string();
-    }
-    let members = Members::of(schema, schemas);
-    match value {
-        Value::Array(entries) => {
-            let entries: Vec<String> = entries
-                .iter()
-                .map(|entry| match members.items.first() {
-                    Some(items) => literal(entry, items, schemas, typing),
-                    None => entry.to_string(),
-                })
-                .collect();
-            format!("[{}]", entries.join(","))
+struct Writer<'a> {
+    schemas: &'a SchemaMap,
+    typing: &'a Typing,
+    asserted: bool,
+}
+
+#[derive(Default)]
+struct Members<'a> {
+    objects: Vec<(&'a IndexMap<String, SchemaNode>, Option<&'a SchemaNode>)>,
+    items: Option<&'a SchemaNode>,
+    tags: Vec<&'a str>,
+    open: bool,
+}
+
+impl<'a> Writer<'a> {
+    fn write(&mut self, value: &Value, schema: &'a SchemaNode, depth: usize) -> String {
+        let mut members = Members::default();
+        self.gather(value, schema, &mut members, depth);
+        match value {
+            Value::Array(entries) => {
+                let entries: Vec<String> = entries
+                    .iter()
+                    .map(|entry| match members.items {
+                        Some(items) => self.write(entry, items, depth + 1),
+                        None => entry.to_string(),
+                    })
+                    .collect();
+                format!("[{}]", entries.join(","))
+            }
+            Value::Object(fields) => self.write_object(fields, &members, depth),
+            _ => value.to_string(),
         }
-        Value::Object(fields) => {
-            let mut entries: Vec<String> = fields
+    }
+
+    fn write_object(
+        &mut self,
+        fields: &serde_json::Map<String, Value>,
+        members: &Members<'a>,
+        depth: usize,
+    ) -> String {
+        let closed = !members.open
+            && members
+                .objects
                 .iter()
-                .map(|(name, field)| {
-                    let schema = members
-                        .objects
-                        .iter()
-                        .find_map(|(properties, additional)| properties.get(name).or(*additional));
-                    let field = match schema {
-                        Some(schema) => literal(field, schema, schemas, typing),
-                        None => field.to_string(),
-                    };
-                    format!("{}:{field}", Value::from(name.as_str()))
-                })
-                .collect();
+                .any(|(properties, _)| !properties.is_empty());
+        let mut entries = Vec::new();
+        let mut undeclared = Vec::new();
+        for (name, field) in fields {
+            let key = Value::from(name.as_str()).to_string();
+            let schema = members
+                .objects
+                .iter()
+                .find_map(|(properties, additional)| properties.get(name).or(*additional));
+            match schema {
+                Some(schema) => {
+                    let field = self.write(field, schema, depth + 1);
+                    entries.push(format!("{key}:{field}"));
+                }
+                None if closed && !members.tags.contains(&name.as_str()) => {
+                    undeclared.push(format!("{key}:{field}"));
+                }
+                None => entries.push(format!("{key}:{field}")),
+            }
+        }
+        if self.typing.required_keys {
             let omitted: IndexSet<&String> = members
                 .objects
                 .iter()
@@ -194,52 +214,48 @@ pub fn literal(value: &Value, schema: &SchemaNode, schemas: &SchemaMap, typing: 
                     .iter()
                     .map(|name| format!("{}:undefined", Value::from(name.as_str()))),
             );
-            format!("{{{}}}", entries.join(","))
         }
-        _ => value.to_string(),
-    }
-}
-
-#[derive(Default)]
-struct Members<'a> {
-    objects: Vec<(&'a IndexMap<String, SchemaNode>, Option<&'a SchemaNode>)>,
-    items: Vec<&'a SchemaNode>,
-    open: bool,
-    enumerated: bool,
-    discriminated: bool,
-}
-
-impl<'a> Members<'a> {
-    fn of(schema: &'a SchemaNode, schemas: &'a SchemaMap) -> Self {
-        let mut members = Self::default();
-        members.add(schema, schemas, 0);
-        members
+        if !undeclared.is_empty() {
+            let spread = format!("{{{}}}", undeclared.join(","));
+            entries.push(if entries.is_empty() {
+                format!("...({spread} as object)")
+            } else {
+                format!("...{spread}")
+            });
+        }
+        format!("{{{}}}", entries.join(","))
     }
 
-    fn add(&mut self, schema: &'a SchemaNode, schemas: &'a SchemaMap, depth: usize) {
+    fn gather(
+        &mut self,
+        value: &Value,
+        schema: &'a SchemaNode,
+        members: &mut Members<'a>,
+        depth: usize,
+    ) {
         if depth > MAX_DEPTH {
             return;
         }
         match schema {
             SchemaNode::Ref { name } => {
-                if let Some(target) = schemas.get(name) {
-                    self.add(target, schemas, depth + 1);
+                if let Some(target) = self.schemas.get(name) {
+                    self.gather(value, target, members, depth + 1);
                 }
             }
             SchemaNode::Object {
                 properties,
                 additional_properties,
                 ..
-            } => self
+            } => members
                 .objects
                 .push((properties, additional_properties.as_deref())),
-            SchemaNode::Array { items, .. } => self.items.push(items),
-            SchemaNode::Enum { .. } => self.enumerated = true,
-            SchemaNode::Unknown { .. } => self.open = true,
+            SchemaNode::Array { items, .. } => members.items = Some(items),
+            SchemaNode::Enum { .. } => self.asserted |= self.typing.ts_enums,
+            SchemaNode::Unknown { .. } => members.open = true,
             SchemaNode::Primitive { .. } => {}
             SchemaNode::AllOf { items, .. } => {
                 for item in items {
-                    self.add(item, schemas, depth + 1);
+                    self.gather(value, item, members, depth + 1);
                 }
             }
             SchemaNode::OneOf {
@@ -252,9 +268,15 @@ impl<'a> Members<'a> {
                 discriminator,
                 ..
             } => {
-                self.discriminated |= discriminator.is_some();
-                for item in items {
-                    self.add(item, schemas, depth + 1);
+                if let Some(discriminator) = discriminator {
+                    self.asserted = true;
+                    members.tags.push(&discriminator.property_name);
+                }
+                let fitting = items
+                    .iter()
+                    .find(|item| check(value, item, self.schemas, "$", depth + 1).is_none());
+                if let Some(item) = fitting {
+                    self.gather(value, item, members, depth + 1);
                 }
             }
         }
@@ -283,10 +305,16 @@ fn broken_string_rule(
     if let Some(rule) = format_rule {
         return Some(rule.to_string());
     }
-    if let Some(pattern) = &constraints.pattern
-        && Regex::new(pattern).is_ok_and(|regex| !regex.is_match(text))
-    {
-        return Some(format!("match `{pattern}`"));
+    if let Some(pattern) = &constraints.pattern {
+        match fancy_regex::Regex::new(pattern).and_then(|regex| regex.is_match(text)) {
+            Ok(true) => {}
+            Ok(false) => return Some(format!("match `{pattern}`")),
+            Err(_) => {
+                return Some(format!(
+                    "be checked against the pattern `{pattern}`, which can't be run here"
+                ));
+            }
+        }
     }
     broken_length_rule(text.chars().count(), &constraints.length, "characters")
 }

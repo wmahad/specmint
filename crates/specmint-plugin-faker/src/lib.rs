@@ -4,6 +4,7 @@ mod locale;
 mod names;
 mod pagination;
 mod patterns;
+mod syntax;
 
 use std::fmt::Write as _;
 use std::path::PathBuf;

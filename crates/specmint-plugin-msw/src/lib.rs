@@ -268,7 +268,6 @@ impl Plugin for MswPlugin {
             .flat_map(|names| {
                 names
                     .statuses()
-                    .filter(|(code, _, _)| *code != "204")
                     .flat_map(move |(code, _, schema)| {
                         plan_status(names, code, schema, &ctx.spec.schemas, use_faker, typing)
                             .0
@@ -410,11 +409,12 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
         let _ = writeln!(out, "      return normalized.data(info);");
         let _ = writeln!(out, "    }}");
 
-        if let Some((primary_code, _)) = primary {
-            let primary_status = if is_status_code(primary_code) {
-                primary_code.to_string()
-            } else {
-                range_fallback_status(primary_code)
+        let primary_code = primary.map(|(code, _)| code);
+        if !op.responses.is_empty() {
+            let primary_status = match primary_code {
+                Some(code) if !is_status_code(code) => range_fallback_status(code),
+                Some(code) => code.to_string(),
+                None => "200".to_string(),
             };
             let _ = writeln!(
                 out,
@@ -424,7 +424,7 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
             for (code, type_name, schema) in names.statuses().filter(|(c, _, _)| is_status_code(c))
             {
                 let status_num: u16 = code.parse().unwrap_or(200);
-                let primary_case = code == primary_code;
+                let primary_case = Some(code) == primary_code;
                 let (planned, factory_type) =
                     plan_status(names, code, schema, &spec.schemas, use_faker, &typing);
                 let plan = planned.plan;
@@ -455,29 +455,35 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
                     (None, None) if unknown && plan.sends_json() => Some("null".to_string()),
                     (None, None) => None,
                 };
-                match fallback {
-                    Some(fallback) if unknown => {
-                        let _ = writeln!(
-                            out,
-                            "        const body = {} ?? {fallback};",
-                            given.operand()
-                        );
-                    }
-                    Some(fallback) => {
-                        let _ = writeln!(
-                            out,
-                            "        const body: {type_name} = {} ?? {fallback};",
-                            given.operand()
-                        );
-                    }
-                    None => {
-                        let _ = writeln!(out, "        const body = {};", given.expression);
-                    }
-                }
+                let annotation = (!unknown).then_some(type_name);
+                write_body(&mut out, &given, fallback.as_deref(), annotation);
                 let _ = writeln!(out, "        return {};", plan.send("body", &status));
                 let _ = writeln!(out, "      }}");
             }
             let _ = writeln!(out, "      default: {{");
+            for (code, type_name, schema) in names.statuses() {
+                let Some(class) = range_class(code) else {
+                    continue;
+                };
+                if !op.response_headers.contains_key(code) {
+                    continue;
+                }
+                let plan = plan_status(names, code, schema, &spec.schemas, false, &typing)
+                    .0
+                    .plan;
+                let given = GivenData::new(Some(type_name));
+                let _ = writeln!(
+                    out,
+                    "        if (Math.floor(Number(status) / 100) === {class}) {{"
+                );
+                let _ = writeln!(out, "          const ranged = {};", given.expression);
+                let _ = writeln!(
+                    out,
+                    "          return {};",
+                    plan.send("ranged", "Number(status)")
+                );
+                let _ = writeln!(out, "        }}");
+            }
             match names.statuses().find(|(code, _, _)| *code == "default") {
                 Some((code, type_name, schema)) => {
                     let plan = plan_status(names, code, schema, &spec.schemas, false, &typing)
@@ -489,23 +495,12 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
                     } else {
                         let (annotation, fallback) = match &plan.example {
                             Some(ExampleBody::Typed { literal, asserted }) => (
-                                format!(": {type_name}"),
+                                Some(type_name),
                                 Some(typed_example(literal, *asserted, type_name)),
                             ),
-                            _ => (String::new(), plan.sends_json().then(|| "null".to_string())),
+                            _ => (None, plan.sends_json().then(|| "null".to_string())),
                         };
-                        match fallback {
-                            Some(fallback) => {
-                                let _ = writeln!(
-                                    out,
-                                    "        const body{annotation} = {} ?? {fallback};",
-                                    given.operand()
-                                );
-                            }
-                            None => {
-                                let _ = writeln!(out, "        const body = {};", given.expression);
-                            }
-                        }
+                        write_body(&mut out, &given, fallback.as_deref(), annotation);
                         let _ = writeln!(
                             out,
                             "        return {};",
@@ -516,7 +511,7 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
                 None => {
                     let json =
                         "HttpResponse.json(normalized.data ?? null, { status: Number(status) })";
-                    let reply = if names.may_be_blob(primary_code) {
+                    let reply = if primary_code.is_some_and(|code| names.may_be_blob(code)) {
                         format!(
                             "normalized.data instanceof Blob ? new HttpResponse(normalized.data, {{ status: Number(status) }}) : {json}"
                         )
@@ -569,7 +564,7 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
             }
         }
         let _ = writeln!(out, "}};");
-        if let Some((primary_code, _)) = primary {
+        if let Some(primary_code) = primary_code {
             let _ = writeln!(
                 out,
                 "{handler}.success = {handler}.response[{}];",
@@ -669,6 +664,28 @@ impl GivenData {
             self.expression.clone()
         }
     }
+}
+
+fn write_body(
+    out: &mut String,
+    given: &GivenData,
+    fallback: Option<&str>,
+    annotation: Option<&str>,
+) {
+    let annotation = annotation.map_or(String::new(), |name| format!(": {name}"));
+    let _ = match fallback {
+        Some(fallback) => writeln!(
+            out,
+            "        const body{annotation} = {} ?? {fallback};",
+            given.operand()
+        ),
+        None => writeln!(out, "        const body = {};", given.expression),
+    };
+}
+
+fn range_class(code: &str) -> Option<char> {
+    let class = code.strip_suffix("XX")?.chars().next()?;
+    class.is_ascii_digit().then_some(class)
 }
 
 fn write_literal_return(
