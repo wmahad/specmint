@@ -924,3 +924,22 @@ paths:
         [json!({ "type": ["string", "integer"], "const": 1, "exclusiveMinimum": 3 })]
     );
 }
+
+#[test]
+fn a_property_named_const_is_a_property() {
+    let yaml = r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:
+    Token:
+      type: object
+      properties: { const: { type: string }, kind: { const: word } }
+"##;
+    let types = one_file(&TsPlugin, &spec(yaml), &config(json!({})));
+    assert!(
+        types.contains("export type Token = {\n  const?: string;\n  kind: 'word';\n};"),
+        "{types}"
+    );
+}

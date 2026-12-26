@@ -6,6 +6,6 @@ An array whose `items` allow `null` (`nullable: true`, `x-nullable: true` in Swa
 
 A schema whose `type` list holds several types (`[string, integer, "null"]`), one type or only `"null"` now loads instead of failing the run. Several types become a union in which each type keeps its own keywords.
 
-Example data, defaults and extensions that look like a schema (`const`, a `type` list, a numeric `exclusiveMinimum`) are no longer rewritten, so mocks return them as written.
+Example data, defaults and extensions that look like a schema (`const`, a `type` list, a numeric `exclusiveMinimum`) are no longer rewritten, so mocks return them as written. A schema with a property named `const` loads instead of failing the run.
 
 Validation reads more of the spec correctly: a shared response whose name starts with `x-` is checked like any other, so a broken `$ref` in it is a spec problem instead of a note, while an `x-*` entry among `paths` or an operation's `responses` is an extension and its content is not checked as a schema. A link's `parameters` and `requestBody` are literal values, so a `$ref` in them is a note.
