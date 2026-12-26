@@ -410,3 +410,72 @@ fn an_option_an_override_style_uses_is_not_reported() {
         "{unused:?}"
     );
 }
+
+#[test]
+fn casing_keeps_the_decimal_point_and_signs_of_numeric_keys() {
+    let spec = spec(
+        r#"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:
+    Ratio: { type: number, enum: [1.5, 15, 1.05, 0.25, -0.25, 0.0000001] }
+    Text: { type: string, enum: ["2.5", "25", "-1", "1", "+1", "1e-7", "1e7", "1.2.3", a.b] }
+"#,
+    );
+    let written = |ts: serde_json::Value| {
+        one_file(
+            &TsPlugin,
+            &spec,
+            &config(json!({ "plugins": { "ts": ts } })),
+        )
+    };
+    let pascal = [
+        "'1_5'",
+        "'15'",
+        "'1_05'",
+        "'0_25'",
+        "Minus0_25",
+        "'0_0000001'",
+        "'2_5'",
+        "'25'",
+        "Minus1",
+        "'1'",
+        "Plus1",
+        "'1eMinus7'",
+        "'1e7'",
+        "'1_2_3'",
+        "AB",
+    ];
+    let camel = pascal.map(|key| match key {
+        "Minus0_25" => "minus0_25",
+        "Minus1" => "minus1",
+        "Plus1" => "plus1",
+        "AB" => "aB",
+        other => other,
+    });
+    for (casing, keys) in [("pascalCase", pascal), ("camelCase", camel)] {
+        let as_const = written(json!({ "enum": { "keyCasing": casing } }));
+        for key in keys {
+            assert_has(&as_const, &[&format!("  {key}: ")]);
+        }
+        assert!(!as_const.contains("_2: "), "{as_const}");
+    }
+    for style in ["enum", "constEnum"] {
+        let enums = written(json!({ "enum": { "type": style, "keyCasing": "pascalCase" } }));
+        assert_has(
+            &enums,
+            &[
+                "  Ratio1_5 = 1.5,",
+                "  Ratio15 = 15,",
+                "  Ratio1_05 = 1.05,",
+                "  Ratio0_25 = 0.25,",
+                "  RatioMinus0_25 = -0.25,",
+                "  Ratio0_0000001 = 0.0000001,",
+                "  Text2_5 = '2.5',",
+                "  TextMinus1 = '-1',",
+            ],
+        );
+    }
+}

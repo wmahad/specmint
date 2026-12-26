@@ -20,7 +20,6 @@ export default defineConfig({
 
   naming: {
     schema: { case: "PascalCase", preserveValidIdentifier: true },
-    enumMember: { strategy: "kubbCompat", digitPrefix: true },
     operation: { case: "PascalCase" },
   },
 

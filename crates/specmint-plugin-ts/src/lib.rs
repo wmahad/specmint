@@ -455,22 +455,19 @@ fn cased_enum_keys(
             EnumValue::Bool(b) => b.to_string(),
             EnumValue::Null => "null".to_string(),
         };
-        let negative = casing != KeyCasing::None
-            && matches!(value, EnumValue::Number(_))
-            && raw.starts_with('-');
-        let mut raw = match enum_type {
+        let numeric = is_numeric(&raw);
+        let raw = match enum_type {
             Some(type_name) => prefix_integer_key(type_name, &raw),
             None => raw,
         };
-        if negative {
-            raw = raw.replacen('-', "minus_", 1);
-        }
         let cased = match casing {
             KeyCasing::None => raw.clone(),
-            KeyCasing::ScreamingSnakeCase => to_case(&raw, CaseStyle::SnakeCase).to_uppercase(),
-            KeyCasing::SnakeCase => to_case(&raw, CaseStyle::SnakeCase),
-            KeyCasing::PascalCase => to_case(&raw, CaseStyle::PascalCase),
-            KeyCasing::CamelCase => to_case(&raw, CaseStyle::CamelCase),
+            KeyCasing::ScreamingSnakeCase => {
+                cased_segments(&raw, numeric, CaseStyle::SnakeCase).to_uppercase()
+            }
+            KeyCasing::SnakeCase => cased_segments(&raw, numeric, CaseStyle::SnakeCase),
+            KeyCasing::PascalCase => cased_segments(&raw, numeric, CaseStyle::PascalCase),
+            KeyCasing::CamelCase => cased_segments(&raw, numeric, CaseStyle::CamelCase),
         };
         if cased.is_empty() { raw } else { cased }
     });
@@ -478,6 +475,27 @@ fn cased_enum_keys(
         .iter()
         .map(|name| write_key(name))
         .collect()
+}
+
+fn is_numeric(raw: &str) -> bool {
+    let dotted_digits = raw
+        .split('.')
+        .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()));
+    dotted_digits || raw.parse::<f64>().is_ok_and(f64::is_finite)
+}
+
+fn cased_segments(raw: &str, numeric: bool, style: CaseStyle) -> String {
+    if !numeric {
+        return to_case(raw, style);
+    }
+    raw.replace('-', "minus_")
+        .replace('+', "plus_")
+        .replace("eminus_", "e_minus_")
+        .replace("eplus_", "e_plus_")
+        .split('.')
+        .map(|segment| to_case(segment, style))
+        .collect::<Vec<_>>()
+        .join("_")
 }
 
 fn fits_ts_enum(values: &[EnumValue]) -> bool {

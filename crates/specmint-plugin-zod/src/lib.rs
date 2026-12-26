@@ -248,6 +248,17 @@ impl Plugin for ZodPlugin {
                 ),
             })
             .collect();
+        warnings.extend(
+            ctx.spec
+                .schemas
+                .iter()
+                .filter(|(_, schema)| has_proto_property(schema))
+                .map(|(name, _)| {
+                    format!(
+                        "{name} has a property named `__proto__`, which zod drops, so {path} neither checks it nor returns it from parse"
+                    )
+                }),
+        );
         let ts_name = TsPlugin.name();
         if !ctx.config.plugins.is_on(ts_name) || selected.contains(&ts_name) {
             return Ok(warnings);
@@ -276,6 +287,27 @@ impl Plugin for ZodPlugin {
             relative_path: PathBuf::from(options.output.path),
             contents: body,
         }])
+    }
+}
+
+fn has_proto_property(schema: &SchemaNode) -> bool {
+    match schema {
+        SchemaNode::Object {
+            properties,
+            additional_properties,
+            ..
+        } => {
+            properties.contains_key("__proto__")
+                || properties.values().any(has_proto_property)
+                || additional_properties
+                    .as_deref()
+                    .is_some_and(has_proto_property)
+        }
+        SchemaNode::Array { items, .. } => has_proto_property(items),
+        SchemaNode::AllOf { items, .. }
+        | SchemaNode::OneOf { items, .. }
+        | SchemaNode::AnyOf { items, .. } => items.iter().any(has_proto_property),
+        _ => false,
     }
 }
 
