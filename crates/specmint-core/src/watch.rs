@@ -1,11 +1,12 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, SystemTime};
 
 use notify_debouncer_full::notify::event::ModifyKind;
 use notify_debouncer_full::notify::{EventKind, RecommendedWatcher, RecursiveMode};
 use notify_debouncer_full::{DebounceEventResult, Debouncer, RecommendedCache, new_debouncer};
+use sha2::{Digest, Sha256};
 
 use crate::error::{Error, Result};
 use crate::generate::ConfigSource;
@@ -105,11 +106,23 @@ fn absolute(path: &Path) -> PathBuf {
     std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-type Files = Arc<Mutex<BTreeSet<PathBuf>>>;
+type Fingerprint = Option<[u8; 32]>;
+
+#[derive(Clone, Copy)]
+struct Seen {
+    fingerprint: Fingerprint,
+    modified: Option<SystemTime>,
+}
+
+#[derive(Default)]
+struct Watched {
+    files: BTreeMap<PathBuf, Seen>,
+    run_failed: bool,
+}
 
 pub struct Watcher {
     debouncer: Debouncer<RecommendedWatcher, RecommendedCache>,
-    files: Files,
+    watched: Arc<Mutex<Watched>>,
     dirs: BTreeSet<PathBuf>,
 }
 
@@ -118,8 +131,8 @@ impl Watcher {
         debounce: Duration,
         mut on_event: impl FnMut(WatchEvent) + Send + 'static,
     ) -> Result<Self> {
-        let files = Files::default();
-        let watched = Arc::clone(&files);
+        let watched = Arc::<Mutex<Watched>>::default();
+        let shared = Arc::clone(&watched);
         let debouncer = new_debouncer(debounce, None, move |result: DebounceEventResult| {
             let events = match result {
                 Ok(events) => events,
@@ -134,13 +147,27 @@ impl Watcher {
                 }
             };
             let changed: BTreeSet<PathBuf> = {
-                let watched = watched.lock().unwrap_or_else(PoisonError::into_inner);
-                events
+                let mut watched = lock(&shared);
+                let touched: BTreeSet<PathBuf> = events
                     .iter()
                     .filter(|event| changes_content(&event.kind))
                     .flat_map(|event| event.paths.iter())
-                    .filter(|path| watched.contains(*path))
+                    .filter(|path| watched.files.contains_key(*path))
                     .cloned()
+                    .collect();
+                touched
+                    .into_iter()
+                    .filter(|path| {
+                        let now = seen(path);
+                        let run_failed = watched.run_failed;
+                        watched
+                            .files
+                            .insert(path.clone(), now)
+                            .is_none_or(|before| {
+                                before.fingerprint != now.fingerprint
+                                    || (run_failed && before.modified != now.modified)
+                            })
+                    })
                     .collect()
             };
             if !changed.is_empty() {
@@ -150,7 +177,7 @@ impl Watcher {
         .map_err(watch_error)?;
         Ok(Self {
             debouncer,
-            files,
+            watched,
             dirs: BTreeSet::new(),
         })
     }
@@ -179,15 +206,47 @@ impl Watcher {
             }
         }
         self.dirs = watching;
-        *self.files.lock().unwrap_or_else(PoisonError::into_inner) = keys;
+        let mut watched = lock(&self.watched);
+        watched.run_failed = false;
+        watched.files = keys
+            .into_iter()
+            .map(|key| {
+                let before = watched.files.get(&key).copied();
+                let before = before.unwrap_or_else(|| seen(&key));
+                (key, before)
+            })
+            .collect();
         result
     }
+
+    pub fn run_failed(&self) {
+        lock(&self.watched).run_failed = true;
+    }
+}
+
+fn lock(watched: &Mutex<Watched>) -> MutexGuard<'_, Watched> {
+    watched.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn watch_key(file: &Path) -> Option<PathBuf> {
     let file = absolute(file);
     let dir = file.parent()?.canonicalize().ok()?;
     Some(dir.join(file.file_name()?))
+}
+
+fn seen(file: &Path) -> Seen {
+    Seen {
+        modified: std::fs::metadata(file)
+            .and_then(|metadata| metadata.modified())
+            .ok(),
+        fingerprint: fingerprint(file),
+    }
+}
+
+fn fingerprint(file: &Path) -> Fingerprint {
+    std::fs::read(file)
+        .ok()
+        .map(|bytes| Sha256::digest(bytes).into())
 }
 
 fn changes_content(kind: &EventKind) -> bool {

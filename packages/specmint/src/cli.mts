@@ -167,6 +167,14 @@ async function watchAndGenerate(options: Binding.GenerateOptionsJs, timings: boo
     watcher.close();
     process.exit(0);
   });
+  const register = (files: string[]) => {
+    try {
+      watcher.watch(files);
+    } catch (err) {
+      console.error(`error: ${(err as Error).message}`);
+    }
+  };
+  register([options.configPath]);
   let force = options.force;
   let announced: string | undefined;
   for (let reload = 0; ; reload++) {
@@ -178,16 +186,13 @@ async function watchAndGenerate(options: Binding.GenerateOptionsJs, timings: boo
       loadError = err as Error;
     }
     const targets = binding.watchTargets({ configPath: options.configPath, configJson: json, input: options.input });
-    try {
-      watcher.watch(targets.files);
-    } catch (err) {
-      console.error(`error: ${(err as Error).message}`);
-    }
+    register(targets.files);
     try {
       if (loadError) throw loadError;
       printReport(binding.generate({ ...options, configJson: json, force }), silent, timings);
     } catch (err) {
       console.error(`error: ${(err as Error).message}`);
+      watcher.runFailed();
     }
     force = undefined;
     const announcement = targets.announcement;
