@@ -1654,6 +1654,7 @@ dependencies = [
 name = "specmint-plugin-zod"
 version = "0.1.0"
 dependencies = [
+ "indexmap",
  "schemars",
  "serde",
  "serde_json",

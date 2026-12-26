@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::LazyLock;
 
 use indexmap::{IndexMap, IndexSet};
 
@@ -842,31 +843,6 @@ impl Allocator<'_> {
     }
 }
 
-const PARAM_GROUPS: [ParameterLocation; 4] = [
-    ParameterLocation::Path,
-    ParameterLocation::Query,
-    ParameterLocation::Header,
-    ParameterLocation::Cookie,
-];
-
-fn param_group_suffix(location: ParameterLocation) -> &'static str {
-    match location {
-        ParameterLocation::Path => "Path",
-        ParameterLocation::Query => "Query",
-        ParameterLocation::Header => "Headers",
-        ParameterLocation::Cookie => "Cookies",
-    }
-}
-
-fn options_key(location: ParameterLocation) -> &'static str {
-    match location {
-        ParameterLocation::Path => "path",
-        ParameterLocation::Query => "query",
-        ParameterLocation::Header => "headers",
-        ParameterLocation::Cookie => "cookies",
-    }
-}
-
 struct ParamGroup {
     location: ParameterLocation,
     name: String,
@@ -1004,7 +980,7 @@ impl<'a> OperationTypeNames<'a> {
         };
         let base = naming.operation_type_base(&operation.operation_id);
         let mut param_groups = Vec::new();
-        for location in PARAM_GROUPS {
+        for location in ParameterLocation::ALL {
             let params: Vec<_> = operation
                 .parameters
                 .iter()
@@ -1013,8 +989,8 @@ impl<'a> OperationTypeNames<'a> {
             if params.is_empty() {
                 continue;
             }
-            let suffix = param_group_suffix(location);
-            let kind = format!("{} parameter", options_key(location));
+            let suffix = location.group_word();
+            let kind = format!("{} parameter", location.options_key());
             let type_name = taken.declare(
                 format!("{kind} type"),
                 format!("{base}{suffix}"),
@@ -1034,6 +1010,7 @@ impl<'a> OperationTypeNames<'a> {
             .responses
             .iter()
             .map(|(code, schema)| {
+                let schema = returned_schema(operation, code, schema);
                 let type_name = taken.declare(
                     format!("status {code} response type"),
                     format!("{base}Status{}", naming.status_code_name(code)),
@@ -1060,7 +1037,8 @@ impl<'a> OperationTypeNames<'a> {
             .responses
             .iter()
             .find(|(code, _)| code.starts_with('2'))
-            .filter(|(_, schema)| {
+            .map(|(code, schema)| returned_schema(operation, code, schema))
+            .filter(|schema| {
                 !matches!(
                     schema,
                     SchemaNode::Ref { name }
@@ -1617,7 +1595,7 @@ pub fn shared_binary_types(
     found.into_iter().collect()
 }
 
-fn recursive_read_only_types(operation: &OperationNode, schemas: &SchemaMap) -> Vec<String> {
+pub fn recursive_read_only_types(operation: &OperationNode, schemas: &SchemaMap) -> Vec<String> {
     let circular = find_circular_names(&build_ref_graph(schemas));
     let roots = operation
         .request_content
@@ -1631,10 +1609,7 @@ fn recursive_read_only_types(operation: &OperationNode, schemas: &SchemaMap) -> 
                 && schemas
                     .get(name)
                     .is_some_and(ref_should_expand_for_strip_readonly)
-                && reachable(vec![&SchemaNode::Ref { name: name.clone() }], schemas)
-                    .iter()
-                    .filter_map(|reached| schemas.get(reached))
-                    .any(has_read_only)
+                && reaches_read_only(name, schemas)
         })
         .collect()
 }
@@ -1654,10 +1629,44 @@ pub fn request_body_as_typed(
     schemas: &SchemaMap,
     blobs: Option<&IndexSet<String>>,
 ) -> SchemaNode {
+    written_out(schema, schemas, &|name| {
+        blobs.is_some_and(|blobs| {
+            reached_from(name, schemas)
+                .iter()
+                .any(|reached| keeps_binary_as_string(reached, schemas, blobs))
+        })
+    })
+}
+
+pub fn request_body_without_read_only(schema: &SchemaNode, schemas: &SchemaMap) -> SchemaNode {
+    written_out(schema, schemas, &|name| reaches_read_only(name, schemas))
+}
+
+fn reached_from(name: &str, schemas: &SchemaMap) -> IndexSet<String> {
+    reachable(
+        vec![&SchemaNode::Ref {
+            name: name.to_string(),
+        }],
+        schemas,
+    )
+}
+
+fn reaches_read_only(name: &str, schemas: &SchemaMap) -> bool {
+    reached_from(name, schemas)
+        .iter()
+        .filter_map(|reached| schemas.get(reached))
+        .any(has_read_only)
+}
+
+fn written_out(
+    schema: &SchemaNode,
+    schemas: &SchemaMap,
+    differs: &dyn Fn(&str) -> bool,
+) -> SchemaNode {
     fn rewrite<'s>(
         schema: &mut SchemaNode,
         schemas: &'s SchemaMap,
-        blobs: Option<&IndexSet<String>>,
+        differs: &dyn Fn(&str) -> bool,
         open: &mut Vec<&'s str>,
     ) {
         match schema {
@@ -1665,20 +1674,13 @@ pub fn request_body_as_typed(
                 let Some((name, resolved)) = schemas.get_key_value(name) else {
                     return;
                 };
-                let differs = || {
-                    blobs.is_some_and(|blobs| {
-                        reachable(vec![&SchemaNode::Ref { name: name.clone() }], schemas)
-                            .iter()
-                            .any(|reached| keeps_binary_as_string(reached, schemas, blobs))
-                    })
-                };
                 if !open.contains(&name.as_str())
                     && ref_should_expand_for_strip_readonly(resolved)
-                    && differs()
+                    && differs(name)
                 {
                     *schema = resolved.clone();
                     open.push(name);
-                    rewrite(schema, schemas, blobs, open);
+                    rewrite(schema, schemas, differs, open);
                     open.pop();
                 }
             }
@@ -1694,20 +1696,42 @@ pub fn request_body_as_typed(
                 properties
                     .values_mut()
                     .chain(additional_properties.as_deref_mut())
-                    .for_each(|child| rewrite(child, schemas, blobs, open));
+                    .for_each(|child| rewrite(child, schemas, differs, open));
             }
-            SchemaNode::Array { items, .. } => rewrite(items, schemas, blobs, open),
+            SchemaNode::Array { items, .. } => rewrite(items, schemas, differs, open),
             SchemaNode::AllOf { items, .. }
             | SchemaNode::OneOf { items, .. }
             | SchemaNode::AnyOf { items, .. } => items
                 .iter_mut()
-                .for_each(|child| rewrite(child, schemas, blobs, open)),
+                .for_each(|child| rewrite(child, schemas, differs, open)),
             _ => {}
         }
     }
     let mut typed = schema.clone();
-    rewrite(&mut typed, schemas, blobs, &mut Vec::new());
+    rewrite(&mut typed, schemas, differs, &mut Vec::new());
     typed
+}
+
+fn returned_schema<'a>(
+    operation: &'a OperationNode,
+    code: &str,
+    declared: &'a SchemaNode,
+) -> &'a SchemaNode {
+    static TEXT: LazyLock<SchemaNode> = LazyLock::new(|| SchemaNode::Primitive {
+        primitive: PrimitiveKind::String,
+        format: None,
+        constraints: Default::default(),
+        nullable: false,
+        description: None,
+    });
+    let text = operation.status_content(code).is_some_and(|content| {
+        let schema = content.schema.as_ref().unwrap_or(declared);
+        matches!(
+            response_body_shape(&content.media_type(), schema),
+            BodyShape::Text
+        )
+    });
+    if text { &TEXT } else { declared }
 }
 
 pub fn body_types_binary_as_blob(operation: &OperationNode) -> bool {
@@ -2154,8 +2178,8 @@ fn write_options_type(
 ) {
     let op = op_names.operation();
     let mut groups = Vec::new();
-    for location in PARAM_GROUPS {
-        let key = options_key(location);
+    for location in ParameterLocation::ALL {
+        let key = location.options_key();
         match op_names.param_group(location) {
             Some(group) => groups.push(format!(
                 "{};",

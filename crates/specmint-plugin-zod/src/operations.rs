@@ -1,11 +1,5 @@
-use std::collections::HashSet;
-
-use specmint::adapter::{
-    MediaContent, MediaType, OperationNode, ParameterLocation, ParameterNode, SchemaMap, SchemaNode,
-};
-use specmint::config::CaseStyle;
-use specmint::cycles::collect_refs;
-use specmint::naming::{Naming, Slot, to_case};
+use specmint::adapter::{MediaType, OperationNode, ParameterLocation, ParameterNode, SchemaNode};
+use specmint::naming::{Naming, Slot};
 use specmint_plugin_ts::{
     BodyShape, OperationTypeNames, OperationTypes, TypeName, request_body_shape,
     response_body_shape,
@@ -40,21 +34,13 @@ pub struct OperationSchemaNames {
     pub params: Vec<(ParameterLocation, String)>,
     pub body: Option<String>,
     pub body_variants: Vec<(String, String)>,
-    pub statuses: Vec<(String, String)>,
+    pub statuses: Vec<(String, StatusSchemas)>,
 }
 
-const LOCATIONS: [(ParameterLocation, &str); 4] = [
-    (ParameterLocation::Path, "Path"),
-    (ParameterLocation::Query, "Query"),
-    (ParameterLocation::Header, "Header"),
-    (ParameterLocation::Cookie, "Cookie"),
-];
-
-fn location_word(location: ParameterLocation) -> &'static str {
-    LOCATIONS
-        .iter()
-        .find(|(candidate, _)| *candidate == location)
-        .map_or("", |(_, word)| word)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StatusSchemas {
+    Any(String),
+    ByContentType(Vec<(String, String)>),
 }
 
 impl ZodOptions {
@@ -98,16 +84,8 @@ impl Named {
     }
 }
 
-fn status_content<'a>(operation: &'a OperationNode, code: &str) -> Option<&'a MediaContent> {
-    let contents = operation.response_content.get(code)?;
-    contents
-        .iter()
-        .find(|content| content.content_type == "application/json" && content.schema.is_some())
-        .or_else(|| contents.iter().find(|content| content.schema.is_some()))
-}
-
 fn status_shape<'a>(operation: &'a OperationNode, code: &str) -> Shape<'a> {
-    match status_content(operation, code) {
+    match operation.status_content(code) {
         Some(content) => Shape::Response(response_body_shape(
             &content.media_type(),
             content
@@ -126,22 +104,21 @@ pub(crate) fn operation_entries<'a>(
     types: &OperationTypeNames<'a>,
 ) -> Vec<Entry<'a>> {
     let operation = types.operation();
-    let base = naming.operation_type_base(&operation.operation_id);
     let mut entries = Vec::new();
     let mut param_names: Vec<(&'a ParameterNode, String)> = Vec::new();
     for parameter in &operation.parameters {
-        let word = location_word(parameter.location);
         let named = zod.own_name(
             naming,
             index,
             format!(
                 "`{}` {} parameter schema",
                 parameter.name,
-                word.to_ascii_lowercase()
+                parameter.location.name()
             ),
-            format!(
-                "{base}{word}{}",
-                to_case(&parameter.name, CaseStyle::PascalCase)
+            naming.parameter_type_base(
+                &operation.operation_id,
+                parameter.location,
+                &parameter.name,
             ),
         );
         param_names.push((parameter, named.name.clone()));
@@ -197,7 +174,7 @@ pub(crate) fn operation_entries<'a>(
     }
     let errors: Vec<String> = status_names
         .iter()
-        .filter(|(code, _)| !code.starts_with('2') && status_content(operation, code).is_some())
+        .filter(|(code, _)| !code.starts_with('2') && operation.status_content(code).is_some())
         .map(|(_, name)| name.clone())
         .collect();
     if !errors.is_empty() {
@@ -205,7 +182,7 @@ pub(crate) fn operation_entries<'a>(
             naming,
             index,
             "error response schema".to_string(),
-            format!("{base}Error"),
+            naming.error_type_base(&operation.operation_id),
         );
         entries.push(named.entry(union_or_alias(errors)));
     }
@@ -230,7 +207,7 @@ pub(crate) fn operation_entries<'a>(
         };
         entries.push(named.entry(value));
     }
-    for (location, _) in LOCATIONS {
+    for location in ParameterLocation::ALL {
         let Some(group) = types.params_name(location) else {
             continue;
         };
@@ -253,6 +230,10 @@ fn union_or_alias(mut names: Vec<String>) -> Value<'static> {
     }
 }
 
+fn essence(content_type: &str) -> String {
+    MediaType::parse(content_type).essence().to_string()
+}
+
 pub fn operation_schema_names(
     zod: &ZodOptions,
     types: &OperationTypes<'_>,
@@ -260,20 +241,47 @@ pub fn operation_schema_names(
     types
         .iter()
         .map(|types| {
-            let params = LOCATIONS
-                .iter()
-                .filter_map(|(location, _)| {
-                    let group = types.params_name(*location)?;
-                    Some((*location, zod.operation_schema_name(group)))
+            let params = ParameterLocation::ALL
+                .into_iter()
+                .filter_map(|location| {
+                    let group = types.params_name(location)?;
+                    Some((location, zod.operation_schema_name(group)))
                 })
                 .collect();
             let body_variants = types
                 .body_variants()
                 .map(|(content_type, variant, _)| {
-                    (
-                        MediaType::parse(content_type).essence().to_string(),
-                        zod.operation_schema_name(variant),
-                    )
+                    (essence(content_type), zod.operation_schema_name(variant))
+                })
+                .collect();
+            let statuses = types
+                .status_names()
+                .filter_map(|(code, type_name, _)| {
+                    let whole = zod.operation_schema_name(type_name);
+                    let operation = types.operation();
+                    let contents = operation
+                        .response_content
+                        .get(code)
+                        .map(Vec::as_slice)
+                        .unwrap_or_default();
+                    if contents.len() < 2 {
+                        return Some((code.to_string(), StatusSchemas::Any(whole)));
+                    }
+                    let mut by_type: Vec<(String, String)> = types
+                        .status_variants(code)
+                        .map(|(content_type, variant, _)| {
+                            (essence(content_type), zod.operation_schema_name(variant))
+                        })
+                        .collect();
+                    if by_type.is_empty() {
+                        by_type.extend(
+                            operation
+                                .status_content(code)
+                                .map(|content| (essence(&content.content_type), whole)),
+                        );
+                    }
+                    (!by_type.is_empty())
+                        .then(|| (code.to_string(), StatusSchemas::ByContentType(by_type)))
                 })
                 .collect();
             OperationSchemaNames {
@@ -282,97 +290,8 @@ pub fn operation_schema_names(
                     .body_name()
                     .map(|body| zod.operation_schema_name(body)),
                 body_variants,
-                statuses: types
-                    .status_names()
-                    .map(|(code, type_name, _)| {
-                        (code.to_string(), zod.operation_schema_name(type_name))
-                    })
-                    .collect(),
+                statuses,
             }
         })
         .collect()
-}
-
-pub(crate) fn without_read_only(schema: &SchemaNode, schemas: &SchemaMap) -> SchemaNode {
-    fn strip<'s>(schema: &mut SchemaNode, schemas: &'s SchemaMap, open: &mut Vec<&'s str>) {
-        match schema {
-            SchemaNode::Ref { name } => {
-                let Some((name, resolved)) = schemas.get_key_value(name.as_str()) else {
-                    return;
-                };
-                if open.contains(&name.as_str()) || !reaches_read_only(name, schemas) {
-                    return;
-                }
-                *schema = resolved.clone();
-                open.push(name);
-                strip(schema, schemas, open);
-                open.pop();
-            }
-            SchemaNode::Object {
-                properties,
-                required,
-                readonly_properties,
-                additional_properties,
-                ..
-            } => {
-                properties.retain(|name, _| !readonly_properties.contains(name));
-                required.retain(|name| !readonly_properties.contains(name));
-                readonly_properties.clear();
-                properties
-                    .values_mut()
-                    .chain(additional_properties.as_deref_mut())
-                    .for_each(|child| strip(child, schemas, open));
-            }
-            SchemaNode::Array { items, .. } => strip(items, schemas, open),
-            SchemaNode::AllOf { items, .. }
-            | SchemaNode::OneOf { items, .. }
-            | SchemaNode::AnyOf { items, .. } => items
-                .iter_mut()
-                .for_each(|child| strip(child, schemas, open)),
-            _ => {}
-        }
-    }
-    let mut stripped = schema.clone();
-    strip(&mut stripped, schemas, &mut Vec::new());
-    stripped
-}
-
-fn reaches_read_only(name: &str, schemas: &SchemaMap) -> bool {
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut pending = vec![name.to_string()];
-    while let Some(name) = pending.pop() {
-        if !seen.insert(name.clone()) {
-            continue;
-        }
-        let Some(schema) = schemas.get(&name) else {
-            continue;
-        };
-        if has_read_only(schema) {
-            return true;
-        }
-        pending.extend(collect_refs(schema));
-    }
-    false
-}
-
-fn has_read_only(schema: &SchemaNode) -> bool {
-    match schema {
-        SchemaNode::Object {
-            properties,
-            readonly_properties,
-            additional_properties,
-            ..
-        } => {
-            !readonly_properties.is_empty()
-                || properties
-                    .values()
-                    .chain(additional_properties.as_deref())
-                    .any(has_read_only)
-        }
-        SchemaNode::Array { items, .. } => has_read_only(items),
-        SchemaNode::AllOf { items, .. }
-        | SchemaNode::OneOf { items, .. }
-        | SchemaNode::AnyOf { items, .. } => items.iter().any(has_read_only),
-        _ => false,
-    }
 }

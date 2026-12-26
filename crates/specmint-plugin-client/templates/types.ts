@@ -200,14 +200,15 @@ export type StandardSchema = {
 
 export type Validators = {
   body?: StandardSchema | Record<string, StandardSchema> | undefined;
+  bodyRequired?: boolean | undefined;
   path?: StandardSchema | undefined;
   query?: StandardSchema | undefined;
   headers?: StandardSchema | undefined;
   cookies?: StandardSchema | undefined;
-  responses?: Record<string, StandardSchema> | undefined;
+  responses?: Record<string, StandardSchema | Record<string, StandardSchema>> | undefined;
 };
 
-export type ValidationPart = Exclude<keyof Validators, 'responses'> | 'response';
+export type ValidationPart = Exclude<keyof Validators, 'bodyRequired' | 'responses'> | 'response';
 
 export type RequestConfig = {
   baseURL?: string;

@@ -287,3 +287,20 @@ components:
     );
     assert!(types.contains("export type ListPetsQuery_2 = {"), "{types}");
 }
+
+#[test]
+fn with_coercion_request_schemas_use_uncoerced_twins_and_responses_keep_coercing() {
+    let zod = zod(
+        EVERY_PART,
+        json!({ "ts": true, "zod": { "coercion": true } }),
+    );
+    for line in [
+        "export const updatePetPathPetIdSchema = z.int();",
+        "export const petRequestSchema = z.object({",
+        "export const updatePetBodyJsonSchema = z.object({",
+        "export const updatePetStatus404Schema = problemSchema;",
+    ] {
+        assert!(zod.contains(line), "{line}\n{zod}");
+    }
+    assert!(!zod.contains("problemRequestSchema"), "{zod}");
+}

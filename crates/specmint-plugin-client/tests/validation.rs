@@ -87,7 +87,7 @@ export function updatePet<ThrowOnError extends boolean = true>(
       url: '/pets/{petId}',
       ...config,
       contentType: config.contentType ?? { request: 'application/json' },
-      validators: { body: { 'application/json': updatePetBodyJsonSchema, 'multipart/form-data': updatePetBodyFormDataSchema }, path: updatePetPathSchema, query: updatePetQuerySchema, responses: { '200': updatePetStatus200Schema, '4xx': updatePetStatus4xxSchema }, ...config.validators },
+      validators: { body: { 'application/json': updatePetBodyJsonSchema, 'multipart/form-data': updatePetBodyFormDataSchema }, bodyRequired: true, path: updatePetPathSchema, query: updatePetQuerySchema, responses: { '200': updatePetStatus200Schema, '4xx': updatePetStatus4xxSchema }, ...config.validators },
       throwOnError: resolveThrowOnError(config.throwOnError, true),
     }),
   );
@@ -216,5 +216,29 @@ fn a_required_write_only_property_in_a_validated_response_is_a_warning() {
         [
             "Pet requires its writeOnly property secret, which a response leaves out, so the client rejects a valid response of updatePet when it validates it through zod.ts"
         ]
+    );
+}
+
+#[test]
+fn a_required_read_only_property_kept_by_recursion_is_a_warning() {
+    let recursive = SPEC.replace(
+        "        secret: { type: string, writeOnly: true }",
+        "        id: { type: integer, readOnly: true }\n        children: { type: array, items: { $ref: \"#/components/schemas/Pet\" } }",
+    );
+    let spec = spec(&recursive.replace("required: [name]", "required: [name, id]"));
+    let cfg = config(
+        json!({ "plugins": { "ts": true, "zod": true, "client": { "validator": { "request": "zod" } } } }),
+    );
+    let naming = specmint::plugin::naming_for([&ClientPlugin as &dyn Plugin], &cfg, &spec).unwrap();
+    let ctx = specmint::plugin::PluginContext {
+        config: &cfg,
+        naming: &naming,
+        spec: &spec,
+    };
+    assert_eq!(
+        ClientPlugin.warnings(&ctx, &[]).unwrap(),
+        ["updatePet", "addPet"].map(|id| format!(
+            "Pet requires its readOnly property id, and the request body of {id} is recursive through Pet, so the client rejects a valid nested value when it validates it through zod.ts"
+        ))
     );
 }

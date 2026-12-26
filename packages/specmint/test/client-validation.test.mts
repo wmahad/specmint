@@ -52,8 +52,61 @@ paths:
           description: ok
           content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Pet" } } } }
         "204": { description: none }
+  /reports:
+    head:
+      operationId: headReports
+      responses:
+        "200":
+          description: ok
+          content: { application/json: { schema: { $ref: "#/components/schemas/Pet" } } }
+    get:
+      operationId: getReport
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json: { schema: { $ref: "#/components/schemas/Problem" } }
+            application/xml: { schema: { $ref: "#/components/schemas/Problem" } }
+            text/csv: {}
+    delete:
+      operationId: deleteReport
+      responses:
+        default:
+          description: anything
+          content: { application/json: { schema: { $ref: "#/components/schemas/Problem" } } }
+  /node:
+    get:
+      operationId: getNode
+      responses:
+        "200":
+          description: ok
+          content: { application/xml: { schema: { $ref: "#/components/schemas/Problem" } } }
+  /search:
+    post:
+      operationId: search
+      parameters:
+        - { name: term, in: query, required: true, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer } }
+        - { name: sort, in: query, schema: { $ref: "#/components/schemas/Sort" } }
+        - { name: order, in: query, schema: { type: string, enum: [up, down] } }
+      requestBody:
+        content:
+          application/json: { schema: { $ref: "#/components/schemas/Search" } }
+      responses:
+        "204": { description: none }
 components:
   schemas:
+    Search:
+      type: object
+      required: [a]
+      properties:
+        a: { type: string }
+        nested: { type: array, items: { $ref: "#/components/schemas/Problem" } }
+        count: { type: number }
+        sort: { $ref: "#/components/schemas/Sort" }
+        order: { type: string, enum: [up, down] }
+        more: { type: array, items: { $ref: "#/components/schemas/Search" } }
+    Sort: { type: string, enum: [name, born] }
     Pet:
       type: object
       required: [id, name]
@@ -71,6 +124,8 @@ const outputs = {
   full: { plugins: { ts: true, zod: true, client: { validator: "zod" } } },
   mini: { plugins: { ts: true, zod: { importPath: "zod/mini" }, client: { validator: "zod", throwOnErrorDefault: false } } },
   data: { plugins: { ts: true, zod: true, client: { validator: { response: "zod" }, returnType: "data" } } },
+  coerce: { plugins: { ts: true, zod: { coercion: true }, client: { validator: "zod" } } },
+  coerceMini: { plugins: { ts: true, zod: { coercion: true, importPath: "zod/mini" }, client: { validator: "zod" } } },
   request: { plugins: { ts: true, zod: true, client: { validator: { request: "zod", params: "zod" } } } },
 } as const;
 
@@ -111,7 +166,7 @@ test("a validator without the zod plugin stops the run with a config error namin
 });
 
 const callSite = `
-import { isValidationError, listPets, updatePet, ValidationError } from "./full/clients/index.ts";
+import { getNode, isValidationError, listPets, updatePet, ValidationError } from "./full/clients/index.ts";
 import { updatePet as miniUpdatePet } from "./mini/clients/index.ts";
 import { updatePet as dataUpdatePet } from "./data/clients/index.ts";
 import { updatePet as requestUpdatePet } from "./request/clients/index.ts";
@@ -144,7 +199,8 @@ export async function calls(): Promise<void> {
   const result = await requestUpdatePet({ path: { petId: 1 }, body: { name: "Rex" }, throwOnError: false });
   // @ts-expect-error
   const noInvalid: ValidationError = result.error;
-  void [pet, pets, body, noInvalid];
+  const node: string | undefined = (await getNode()).data;
+  void [pet, pets, body, noInvalid, node];
 }
 `;
 
@@ -175,6 +231,22 @@ test("the generated clients, zod and zod/mini schemas and a call site type-check
   assert.equal(result.stdout + result.stderr, "");
   assert.equal(result.status, 0);
 });
+
+for (const type of ["enum", "constEnum", "asConst", "literal", "inlineLiteral"]) {
+  test(`the clients and operation schemas type-check with ts enum.type ${type}`, () => {
+    const name = `enum-${type}`;
+    const generated = generate(name, { plugins: { ts: { enum: { type } }, zod: { coercion: true, inferred: true }, client: { validator: "zod" } } });
+    assert.equal(generated.status, 0, generated.stderr);
+    const files = tsFiles(path.join(dir, name));
+    for (const file of files) writeFileSync(file, readFileSync(file, "utf8").replace("// @ts-nocheck\n", ""));
+    const result = spawnSync(
+      tsc,
+      ["--noEmit", "--strict", "--noUnusedLocals", "--noUnusedParameters", "--module", "nodenext", "--moduleResolution", "nodenext", "--target", "es2023", "--lib", "es2023,dom", "--allowImportingTsExtensions", "--verbatimModuleSyntax", "--skipLibCheck", "--pretty", "false", "--types", "node", ...files],
+      { cwd: dir, encoding: "utf8" },
+    );
+    assert.equal(result.stdout + result.stderr, "");
+  });
+}
 
 type Sent = { method: string; url: string; body: string };
 
@@ -323,3 +395,65 @@ test("request-only validation leaves responses unchecked, and a call can switch 
   await api.updatePet({ path: { petId: 0 }, body: { name: "Rex" }, validators: { path: undefined } });
   assert.equal(sent.length, 2);
 });
+
+for (const name of ["full", "mini"] as const) {
+  test(`${name}: omitting a required body is rejected before fetch is called`, async () => {
+    const api = await load(name);
+    await assert.rejects(api.updatePet({ path: { petId: 1 } }), (error: Invalid) => {
+      assert.equal(error.part, "body");
+      assert.match(error.message, /^The body of PUT \/pets\/\{petId\} is invalid: the request body is required/);
+      return true;
+    });
+    assert.deepEqual(sent, []);
+    reply = () => new Response(null, { status: 204 });
+    await api.search({ query: { term: "x" } });
+    assert.equal(sent.length, 1);
+  });
+
+  test(`${name}: a response is checked against the schema of its own content type`, async () => {
+    const api = await load(name);
+    const reply200 = (contentType: string, body: string) => () => new Response(body, { status: 200, headers: { "content-type": contentType } });
+    const invalid = async () => (await api.getReport({ throwOnError: false })).error !== undefined;
+    reply = reply200("application/json", '"oops"');
+    assert.equal(await invalid(), true);
+    reply = reply200("application/json; charset=utf-8", '{"message":"m"}');
+    assert.equal(await invalid(), false);
+    reply = reply200("application/xml", "<problem/>");
+    assert.equal(await invalid(), false);
+    reply = reply200("text/csv", "a,b");
+    assert.equal(await invalid(), false);
+  });
+
+  test(`${name}: an absent body is not validated where none can be sent`, async () => {
+    const api = await load(name);
+    const valid = async (call: Promise<{ error: unknown }>) => assert.equal(api.isValidationError((await call).error), false);
+    reply = () => new Response(null, { status: 200, headers: { "content-type": "application/json" } });
+    await valid(api.headReports({ throwOnError: false }));
+    for (const status of [204, 205, 304]) {
+      reply = () => new Response(null, { status });
+      await valid(api.deleteReport({ throwOnError: false }));
+    }
+  });
+}
+
+for (const name of ["coerce", "coerceMini"] as const) {
+  test(`${name}: coercion never applies to the request that is checked`, async () => {
+    const api = await load(name);
+    const body = async (value: unknown) => assert.rejects(api.search({ query: { term: "x" }, body: value }), (error: Invalid) => error.part === "body");
+    await body({ a: 1 });
+    await body({ a: "x", count: "1" });
+    await body({ a: "x", nested: [{ message: 1 }] });
+    await body({ a: "x", more: [{ a: 1 }] });
+    await assert.rejects(api.search({ query: { term: 1 } }), (error: Invalid) => error.part === "query");
+    await assert.rejects(api.search({ query: { term: "x", limit: "1" } }), (error: Invalid) => error.part === "query");
+    await assert.rejects(api.updatePet({ path: { petId: "1" }, body: { name: "Rex" } }), (error: Invalid) => error.part === "path");
+    await assert.rejects(api.updatePet({ path: { petId: 1 }, body: { name: 1 } }), (error: Invalid) => error.part === "body");
+    assert.deepEqual(sent, []);
+  });
+
+  test(`${name}: coercion still applies to responses`, async () => {
+    const api = await load(name);
+    reply = json(200, { id: "1", name: 2 });
+    assert.deepEqual((await api.updatePet({ path: { petId: 1 }, body: { name: "Rex" } })).data, { id: 1, name: "2" });
+  });
+}

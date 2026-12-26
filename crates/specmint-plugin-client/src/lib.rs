@@ -22,9 +22,11 @@ use specmint::plugin::{ActiveDependency, OutputFile, Plugin, PluginContext};
 use specmint::write::{import_between, import_specifier};
 use specmint_plugin_ts::{
     LocalOperationTypes, OperationTypeNames, OperationTypes, TsOptions, blob_schema_names,
-    shared_binary_types,
+    recursive_read_only_types, shared_binary_types,
 };
-use specmint_plugin_zod::{OperationSchemaNames, ZodOptions, ZodPlugin, operation_schema_names};
+use specmint_plugin_zod::{
+    OperationSchemaNames, StatusSchemas, ZodOptions, ZodPlugin, operation_schema_names,
+};
 
 pub struct ClientPlugin;
 
@@ -601,7 +603,7 @@ impl Plugin for ClientPlugin {
                 if !media_type.is_json() && media_type.essence() != "text/plain" {
                     warnings.push(format!(
                         "the client cannot encode {content_type}, so the {} parameter {} of {id} is sent by its style instead",
-                        location_name(parameter.location),
+                        parameter.location.name(),
                         parameter.name,
                     ));
                 }
@@ -800,6 +802,24 @@ fn validation_warnings(
                 }
             }
         }
+        if validator.request && strip_readonly && sends_body(operation) {
+            for name in recursive_read_only_types(operation, schemas) {
+                let mut found = Vec::new();
+                hidden_required(
+                    &SchemaNode::Ref { name: name.clone() },
+                    schemas,
+                    Direction::Request,
+                    &name,
+                    &mut Vec::new(),
+                    &mut found,
+                );
+                for (owner, property) in found {
+                    push(format!(
+                        "{owner} requires its readOnly property {property}, and the request body of {id} is recursive through {name}, so the client rejects a valid nested value when it validates it through {zod_file}"
+                    ));
+                }
+            }
+        }
         if validator.request && !strip_readonly && sends_body(operation) {
             for schema in operation
                 .request_content
@@ -824,15 +844,6 @@ fn validation_warnings(
         }
     }
     warnings
-}
-
-fn location_name(location: ParameterLocation) -> &'static str {
-    match location {
-        ParameterLocation::Path => "path",
-        ParameterLocation::Query => "query",
-        ParameterLocation::Header => "header",
-        ParameterLocation::Cookie => "cookie",
-    }
 }
 
 fn template_literal_body(source: &str) -> String {
@@ -1245,16 +1256,14 @@ impl<'a> Validation<'a> {
             };
             if let Some(body) = body {
                 validators.entries.push(format!("body: {body}"));
+                if operation.request_body_required {
+                    validators.entries.push("bodyRequired: true".to_string());
+                }
             }
         }
         if self.validator.params {
             for (location, name) in &names.params {
-                let key = match location {
-                    ParameterLocation::Path => "path",
-                    ParameterLocation::Query => "query",
-                    ParameterLocation::Header => "headers",
-                    ParameterLocation::Cookie => "cookies",
-                };
+                let key = location.options_key();
                 let name = import(name, &mut validators);
                 validators.entries.push(format!("{key}: {name}"));
             }
@@ -1263,12 +1272,24 @@ impl<'a> Validation<'a> {
             let entries: Vec<String> = names
                 .statuses
                 .iter()
-                .map(|(code, name)| {
-                    format!(
-                        "{}: {}",
-                        quote(&code.to_ascii_lowercase()),
-                        import(name, &mut validators)
-                    )
+                .map(|(code, schemas)| {
+                    let schema = match schemas {
+                        StatusSchemas::Any(name) => import(name, &mut validators),
+                        StatusSchemas::ByContentType(by_type) => {
+                            let entries: Vec<String> = by_type
+                                .iter()
+                                .map(|(content_type, name)| {
+                                    format!(
+                                        "{}: {}",
+                                        quote(content_type),
+                                        import(name, &mut validators)
+                                    )
+                                })
+                                .collect();
+                            format!("{{ {} }}", entries.join(", "))
+                        }
+                    };
+                    format!("{}: {schema}", quote(&code.to_ascii_lowercase()))
                 })
                 .collect();
             validators
@@ -1303,7 +1324,7 @@ fn render_operation(types: &OperationTypeNames<'_>, render: &OperationRender<'_>
         .as_ref()
         .map(|validation| &validation.validators)
         .filter(|validators| !validators.entries.is_empty());
-    let invalid = validators.is_some_and(|validators| validators.responses);
+    let checks_responses = validators.is_some_and(|validators| validators.responses);
     let mut type_arguments = format!("{responses}, ThrowOnError");
     if !headers.is_empty() {
         let entries: Vec<String> = headers
@@ -1311,10 +1332,10 @@ fn render_operation(types: &OperationTypeNames<'_>, render: &OperationRender<'_>
             .map(|(code, name)| format!("{}: {name}", property_key(&code.to_ascii_lowercase())))
             .collect();
         let _ = write!(type_arguments, ", {{ {} }}", entries.join("; "));
-    } else if invalid {
+    } else if checks_responses {
         type_arguments.push_str(", Record<never, never>");
     }
-    if invalid {
+    if checks_responses {
         type_arguments.push_str(", ValidationError");
     }
     let result = format!("RequestResult<{type_arguments}>");
@@ -1354,7 +1375,7 @@ fn render_operation(types: &OperationTypeNames<'_>, render: &OperationRender<'_>
 
     let mut out = String::new();
     let mut runtime_types = variant.type_imports.to_vec();
-    if invalid {
+    if checks_responses {
         runtime_types.push("ValidationError");
     }
     let _ = writeln!(
@@ -1491,18 +1512,13 @@ fn encodings(operation: &OperationNode) -> Vec<String> {
 }
 
 fn styles(parameters: &[ParameterNode], encodings: &[String]) -> Option<String> {
-    let groups = [
-        ("path", ParameterLocation::Path),
-        ("query", ParameterLocation::Query),
-        ("header", ParameterLocation::Header),
-        ("cookie", ParameterLocation::Cookie),
-    ];
-    let mut entries: Vec<String> = groups
-        .iter()
-        .filter_map(|(key, location)| {
+    let mut entries: Vec<String> = ParameterLocation::ALL
+        .into_iter()
+        .filter_map(|location| {
+            let key = location.name();
             let items: Vec<String> = parameters
                 .iter()
-                .filter(|p| p.location == *location)
+                .filter(|p| p.location == location)
                 .filter_map(|p| {
                     let parts: Vec<String> = match &p.content_type {
                         Some(content_type) if MediaType::parse(content_type).is_json() => {

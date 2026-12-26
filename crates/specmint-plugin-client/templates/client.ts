@@ -53,10 +53,13 @@ function bodySchema(body: Validators['body'], contentType: string | undefined): 
   return body[baseContentType(contentType) ?? ''];
 }
 
-function responseSchema(responses: Validators['responses'], status: number): StandardSchema | undefined {
+function responseSchema(responses: Validators['responses'], status: number, contentType: string | undefined): StandardSchema | undefined {
   if (!responses) return undefined;
   const code = String(status);
-  return responses[code] ?? responses[`${code[0]}xx`] ?? responses.default;
+  const entry = responses[code] ?? responses[`${code[0]}xx`] ?? responses.default;
+  if (entry === undefined || isSchema(entry)) return entry;
+  const type = baseContentType(contentType) ?? '';
+  return entry[type] ?? entry[`${type.split('/')[0]}/*`] ?? entry['*/*'];
 }
 
 export function createClient(initial: ClientConfig = {}): ClientInstance {
@@ -102,8 +105,13 @@ export function createClient(initial: ClientConfig = {}): ClientInstance {
     if (sendsBody && requestType?.includes('*') && !isEncodedBody(config.body)) {
       throw new TypeError(`Cannot encode the body for ${requestType}, pass a concrete contentType or the body already encoded.`);
     }
-    if (sendsBody && validators) {
-      await validateRequest('body', bodySchema(validators.body, requestType), config.body, target);
+    if (validators?.body && !bodilessMethods.has(method)) {
+      if (config.body !== undefined) {
+        await validateRequest('body', bodySchema(validators.body, requestType), config.body, target);
+      } else if (validators.bodyRequired) {
+        const issues = [{ message: 'the request body is required', path: [] }];
+        throw new ValidationError({ part: 'body', issues, value: undefined, target });
+      }
     }
     const encoding = { ...config.styles?.encodings?.[baseContentType(requestType) ?? ''], ...config.styles?.body };
     const requestBody = sendsBody
@@ -126,13 +134,14 @@ export function createClient(initial: ClientConfig = {}): ClientInstance {
       options: { ...current.options, ...config.options },
     });
     const contentType = response.headers.get('content-type') ?? undefined;
-    const decoded =
-      method === 'HEAD' || emptyStatuses.has(response.status)
-        ? undefined
+    const bodiless = method === 'HEAD' || emptyStatuses.has(response.status);
+    const decoded = bodiless
+      ? undefined
         : await resolveMediaType(mediaTypes, contentType)?.decode?.(response);
     const shared = { status: response.status, contentType, headers: response.headers, request, response };
     const throwOnError = config.throwOnError ?? current.throwOnError ?? true;
-    const schema = response.ok || decoded !== undefined ? responseSchema(validators?.responses, response.status) : undefined;
+    const checkable = !bodiless && (response.ok || decoded !== undefined);
+    const schema = checkable ? responseSchema(validators?.responses, response.status, contentType) : undefined;
     const checked = schema ? await validate(schema, decoded) : { value: decoded };
     if ('issues' in checked) {
       const invalid = new ValidationError({
