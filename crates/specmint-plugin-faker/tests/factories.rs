@@ -866,3 +866,66 @@ components:
         ]
     );
 }
+
+#[test]
+fn factories_write_only_the_helpers_they_call() {
+    let factories = one_file(&FakerPlugin, &spec(TINY), &config(json!({})));
+    assert!(!factories.contains("withSyncedPagination"), "{factories}");
+    assert!(!factories.contains("function readPath"), "{factories}");
+    assert!(
+        factories.contains("function applyOverrides<T>"),
+        "{factories}"
+    );
+    assert!(factories.contains("export function configureFaker("));
+
+    let enums_only = one_file(
+        &FakerPlugin,
+        &spec(
+            "openapi: 3.0.3\ninfo: { title: t, version: '1' }\npaths: {}\ncomponents:\n  schemas:\n    Kind: { type: string, enum: [a, b] }\n",
+        ),
+        &config(json!({})),
+    );
+    for helper in [
+        "DeepPartial",
+        "arrayOf",
+        "applyOverrides",
+        "withSyncedPagination",
+    ] {
+        assert!(!enums_only.contains(helper), "{helper}:\n{enums_only}");
+    }
+}
+
+#[test]
+fn a_helper_name_in_an_enum_value_or_property_key_writes_no_helper() {
+    let enums_only = one_file(
+        &FakerPlugin,
+        &spec(
+            "openapi: 3.0.3\ninfo: { title: t, version: '1' }\npaths: {}\ncomponents:\n  schemas:\n    Kind: { type: string, enum: [DeepPartial, arrayOf, applyOverrides, withSyncedPagination] }\n",
+        ),
+        &config(json!({})),
+    );
+    for helper in [
+        "type DeepPartial",
+        "function arrayOf",
+        "function applyOverrides",
+        "function withSyncedPagination",
+        "type PaginationPaths",
+    ] {
+        assert!(!enums_only.contains(helper), "{helper}:\n{enums_only}");
+    }
+
+    let keys = one_file(
+        &FakerPlugin,
+        &spec(
+            "openapi: 3.0.3\ninfo: { title: t, version: '1' }\npaths: {}\ncomponents:\n  schemas:\n    Keys:\n      type: object\n      properties:\n        arrayOf: { type: string }\n        withSyncedPagination: { type: string }\n",
+        ),
+        &config(json!({})),
+    );
+    for helper in [
+        "function arrayOf",
+        "function withSyncedPagination",
+        "type PaginationPaths",
+    ] {
+        assert!(!keys.contains(helper), "{helper}:\n{keys}");
+    }
+}

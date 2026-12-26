@@ -260,34 +260,11 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
     let mut handler_names: Vec<String> = Vec::new();
 
     let operation_types = OperationTypes::new(naming, spec);
-    for names in operation_types.iter() {
-        imported_types.extend(type_imports(names).map(|type_name| type_name.name.clone()));
-        if use_faker && let Some(success) = success_type(names) {
-            factory_imports.insert(factory_names.operation(success));
-        }
+    if operation_types.iter().next().is_none() {
+        return Ok(String::new());
     }
 
     let mut out = String::new();
-    let _ = writeln!(out, "import {{ delay, http, HttpResponse }} from 'msw';");
-    let _ = writeln!(out, "import type {{ HttpHandler }} from 'msw';");
-    if !imported_types.is_empty() {
-        let _ = writeln!(out, "import type {{");
-        for name in &imported_types {
-            let _ = writeln!(out, "  {name},");
-        }
-        let _ = writeln!(out, "}} from {};", quote(&types_file));
-    }
-    if use_faker && !factory_imports.is_empty() {
-        let _ = writeln!(out, "import {{");
-        for name in &factory_imports {
-            let _ = writeln!(out, "  {name},");
-        }
-        let _ = writeln!(out, "}} from {};", quote(&factories_file));
-    }
-    out.push('\n');
-    out.push_str(PRELUDE);
-    out.push('\n');
-
     for (index, names) in operation_types.iter().enumerate() {
         let op = names.operation();
         let handler = handler_names_for.declared(naming, index, &op.operation_id);
@@ -309,10 +286,12 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
             }
         });
 
-        let success_ty = if matches!(primary.map(|(_, s)| s), Some(SchemaNode::Unknown { .. })) {
-            "unknown".into()
-        } else {
-            success_data_type.unwrap_or("unknown").to_string()
+        let success_ty = match success_data_type {
+            Some(name) if !matches!(primary.map(|(_, s)| s), Some(SchemaNode::Unknown { .. })) => {
+                imported_types.insert(name.to_string());
+                name.to_string()
+            }
+            _ => "unknown".to_string(),
         };
         let status_lit = {
             let mut parts: Vec<&str> = op
@@ -335,7 +314,10 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
             out,
             "  return http.{http_method}({runtime_url}, async (info) => {{"
         );
-        let _ = writeln!(out, "    const normalized = normalizeHandlerInput(input);");
+        let _ = writeln!(
+            out,
+            "    const normalized = normalizeHandlerInput<{success_ty}, {status_lit}>(input);"
+        );
         let _ = writeln!(
             out,
             "    if (normalized.delayMs) await delay(normalized.delayMs);"
@@ -371,6 +353,7 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
                     );
                 } else if code == primary_code && use_faker {
                     if let Some(ref factory) = success_factory {
+                        factory_imports.insert(factory.clone());
                         let _ = writeln!(
                             out,
                             "        const body: {type_name} = normalized.data ?? {factory}();"
@@ -413,6 +396,7 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
 
         let _ = writeln!(out, "{handler}.response = {{");
         for (code, type_name, _) in names.statuses() {
+            imported_types.insert(type_name.to_string());
             let status_num: u16 = code.parse().unwrap_or(200);
             let key = response_key(code);
             if !is_status_code(code) {
@@ -471,7 +455,28 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
         out.push('\n');
     }
 
-    Ok(out)
+    let mut header = String::new();
+    let _ = writeln!(header, "import {{ delay, http, HttpResponse }} from 'msw';");
+    let _ = writeln!(header, "import type {{ HttpHandler }} from 'msw';");
+    if !imported_types.is_empty() {
+        let _ = writeln!(header, "import type {{");
+        for name in &imported_types {
+            let _ = writeln!(header, "  {name},");
+        }
+        let _ = writeln!(header, "}} from {};", quote(&types_file));
+    }
+    if !factory_imports.is_empty() {
+        let _ = writeln!(header, "import {{");
+        for name in &factory_imports {
+            let _ = writeln!(header, "  {name},");
+        }
+        let _ = writeln!(header, "}} from {};", quote(&factories_file));
+    }
+    header.push('\n');
+    header.push_str(PRELUDE);
+    header.push('\n');
+    header.push_str(&out);
+    Ok(header)
 }
 
 const PRELUDE: &str = r#"type Resolver = (

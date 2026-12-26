@@ -1,4 +1,5 @@
 use crate::FactoryNames;
+use crate::helpers::{Helper, Helpers};
 use crate::names;
 use specmint::adapter::{
     Constraints, Discriminator, EnumValue, MemberTag, NumberBounds, PrimitiveKind, SchemaMap,
@@ -72,6 +73,7 @@ pub struct FakerCtx<'a> {
     pub factory_names: &'a FactoryNames,
     pub schema_types: &'a SchemaTypeNames<'a>,
     pub type_path: Option<&'a TypePath>,
+    pub helpers: &'a Helpers,
 }
 
 impl<'a> FakerCtx<'a> {
@@ -80,6 +82,7 @@ impl<'a> FakerCtx<'a> {
         cycles: &'a Cycles<'a>,
         factory_names: &'a FactoryNames,
         schema_types: &'a SchemaTypeNames<'a>,
+        helpers: &'a Helpers,
     ) -> Self {
         Self {
             root_schema,
@@ -87,6 +90,7 @@ impl<'a> FakerCtx<'a> {
             factory_names,
             schema_types,
             type_path: None,
+            helpers,
         }
     }
 
@@ -146,7 +150,8 @@ pub fn faker_expr(
                 }
                 other => faker_expr(other, naming, schemas, ctx),
             };
-            format!("arrayOf(() => ({inner}))")
+            let array_of = ctx.helpers.name(Helper::ArrayOf);
+            format!("{array_of}(() => ({inner}))")
         }
         SchemaNode::Object {
             properties,

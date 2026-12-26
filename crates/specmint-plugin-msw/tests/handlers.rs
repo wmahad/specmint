@@ -263,3 +263,35 @@ fn handlers_without_a_default_response_keep_their_exact_status_type() {
     );
     assert!(!handlers.contains("| number>"), "{handlers}");
 }
+
+#[test]
+fn a_spec_without_operations_writes_no_msw_imports_or_helpers() {
+    let handlers = one_file(
+        &MswPlugin,
+        &spec(
+            "openapi: 3.0.3\ninfo: { title: t, version: '1' }\npaths: {}\ncomponents:\n  schemas:\n    Pet: { type: object, properties: { id: { type: string } } }\n",
+        ),
+        &config(json!({})),
+    );
+    assert!(!handlers.contains("from 'msw'"), "{handlers}");
+    assert!(!handlers.contains("normalizeHandlerInput"), "{handlers}");
+}
+
+#[test]
+fn handlers_import_only_the_response_types_they_use_and_pin_the_status_type() {
+    let handlers = one_file(
+        &MswPlugin,
+        &spec(
+            "openapi: 3.0.3\ninfo: { title: t, version: '1' }\npaths:\n  /pets/{id}:\n    delete:\n      operationId: deletePet\n      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]\n      responses:\n        \"400\": { description: bad }\n",
+        ),
+        &config(json!({})),
+    );
+    assert!(
+        handlers.contains("normalizeHandlerInput<unknown, 400>(input)"),
+        "{handlers}"
+    );
+    assert!(
+        !handlers.contains("DeletePetMutationResponse"),
+        "{handlers}"
+    );
+}
