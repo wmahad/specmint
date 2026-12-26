@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -18,6 +18,7 @@ const manifest = JSON.parse(readFileSync(path.join(packageDir, "package.json"), 
 type Step = { name?: string; id?: string; uses?: string; with?: Record<string, unknown>; env?: Record<string, string>; run?: string };
 type Job = { if?: string; env?: Record<string, string>; strategy?: { matrix: { settings: Record<string, string>[] } }; steps: Step[] };
 const workflow = parse(readFileSync(path.join(packageDir, "..", "..", ".github", "workflows", "release.yml"), "utf8")) as {
+  on: { pull_request: { paths: string[] } };
   env?: Record<string, string>;
   jobs: Record<string, Job>;
 };
@@ -58,6 +59,26 @@ test("macOS takes one build job and one install job, each covering both architec
   const install = job("test").steps;
   assert.ok(install.some((step) => step.with?.architecture === "${{ matrix.settings.extra_arch }}"));
   assert.ok(install.some((step) => step.env?.PLATFORM === "${{ matrix.settings.extra_platform }}" && step.run === 'bash -c "$SMOKE"'));
+});
+
+test("pull requests that change what is packaged or published run the release workflow", () => {
+  const { paths } = workflow.on.pull_request;
+  const covered = (file: string) => paths.some((pattern) => path.matchesGlob(file, pattern));
+  const sources = ["src", "scripts"].flatMap((dir) =>
+    readdirSync(path.join(packageDir, dir), { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => path.relative(path.join(packageDir, "..", ".."), path.join(entry.parentPath, entry.name)))
+      .map((file) => file.split(path.sep).join("/")),
+  );
+  const uncovered = [
+    ...sources,
+    "packages/specmint/package.json",
+    "packages/specmint/tsdown.config.mts",
+    ".cargo/config.toml",
+    ".github/workflows/release.yml",
+    ".github/zig-requirements.txt",
+  ].filter((file) => !covered(file));
+  assert.deepEqual(uncovered, []);
 });
 
 test("changesets/action is given its v2 input names", () => {

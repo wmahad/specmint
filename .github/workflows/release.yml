@@ -9,10 +9,9 @@ on:
       - .github/zig-requirements.txt
       - .cargo/config.toml
       - packages/specmint/package.json
-      - packages/specmint/scripts/npm-release.mts
-      - packages/specmint/scripts/scope-platform-packages.mts
-      - packages/specmint/src/cli.mts
-      - packages/specmint/src/platform.mts
+      - packages/specmint/scripts/**
+      - packages/specmint/src/**
+      - packages/specmint/tsdown.config.mts
   workflow_dispatch:
 
 permissions:
