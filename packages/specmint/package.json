@@ -27,8 +27,8 @@
   ],
   "exports": {
     ".": {
-      "types": "./index.d.ts",
-      "default": "./index.js"
+      "types": "./dist/index.d.mts",
+      "default": "./dist/index.mjs"
     },
     "./config": {
       "types": "./dist/config.d.mts",
@@ -60,11 +60,15 @@
     "@types/react-dom": "19.3.0",
     "ajv": "8.20.0",
     "crate-specmint-napi": "workspace:*",
+    "dayjs": "1.11.23",
     "eslint": "10.17.0",
     "json-schema-to-typescript": "16.0.0",
+    "moment": "2.31.0",
+    "msw": "3.0.13",
     "oxfmt": "0.84.0",
     "oxlint": "^1.99.0",
     "prettier": "3.10.3",
+    "randexp": "0.7.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "tsdown": "0.23.11",

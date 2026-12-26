@@ -59,6 +59,7 @@ fn the_summary_gives_each_stage_in_milliseconds_and_says_when_emit_was_skipped()
         passes: vec![],
         root: std::path::PathBuf::new(),
         error: None,
+        name: None,
     };
     assert_eq!(
         report.summary(),

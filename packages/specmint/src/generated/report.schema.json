@@ -12,43 +12,16 @@
     "dryRun": {
       "type": "boolean"
     },
-    "skipped": {
-      "type": "boolean"
-    },
-    "error": {
-      "type": [
-        "string",
-        "null"
-      ]
-    },
-    "files": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/File"
-      }
-    },
-    "problems": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/Finding"
-      }
-    },
-    "warnings": {
+    "errors": {
       "type": "array",
       "items": {
         "type": "string"
       }
     },
-    "notes": {
+    "configs": {
       "type": "array",
       "items": {
-        "$ref": "#/$defs/Finding"
-      }
-    },
-    "passes": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/OutputPass"
+        "$ref": "#/$defs/ConfigReport"
       }
     }
   },
@@ -56,13 +29,8 @@
     "version",
     "status",
     "dryRun",
-    "skipped",
-    "error",
-    "files",
-    "problems",
-    "warnings",
-    "notes",
-    "passes"
+    "errors",
+    "configs"
   ],
   "$defs": {
     "ReportVersion": {
@@ -74,6 +42,67 @@
         "ok",
         "error"
       ]
+    },
+    "ConfigReport": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "skipped": {
+          "type": "boolean"
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/File"
+          }
+        },
+        "problems": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Finding"
+          }
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "notes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Finding"
+          }
+        },
+        "passes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OutputPass"
+          }
+        }
+      },
+      "required": [
+        "name",
+        "skipped",
+        "error",
+        "files",
+        "problems",
+        "warnings",
+        "notes",
+        "passes"
+      ],
+      "additionalProperties": false
     },
     "File": {
       "type": "object",

@@ -332,6 +332,14 @@ pub(crate) fn absolute(path: &Path) -> PathBuf {
     absolute
 }
 
+fn relative_target(root: &Path, path: &Path) -> String {
+    match path.strip_prefix(root) {
+        Ok(relative) if relative.as_os_str().is_empty() => ".".to_string(),
+        Ok(relative) => relative.display().to_string(),
+        Err(_) => path.display().to_string(),
+    }
+}
+
 struct Project {
     root: PathBuf,
     bins: Vec<PathBuf>,
@@ -349,21 +357,12 @@ impl Project {
     }
 
     fn target(&self, path: &Path) -> String {
-        let path = absolute(path);
-        match path.strip_prefix(&self.root) {
-            Ok(relative) if relative.as_os_str().is_empty() => ".".to_string(),
-            Ok(relative) => relative.display().to_string(),
-            Err(_) => path.display().to_string(),
-        }
+        relative_target(&self.root, &absolute(path))
     }
 
     fn target_of_real(&self, path: &Path) -> String {
         let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-        let file = real(path);
-        match file.strip_prefix(real(&self.root)) {
-            Ok(relative) => relative.display().to_string(),
-            Err(_) => file.display().to_string(),
-        }
+        relative_target(&real(&self.root), &real(path))
     }
 
     fn search_path(&self) -> OsString {
@@ -733,28 +732,13 @@ impl OutputPasses {
         match self.project.run(command, &shown) {
             Ok(output) => {
                 done.output = printed(pass.kind, &output);
-                match self.coverage(tool, program, &output, generated) {
-                Coverage::Full => {}
-                Coverage::Unknown => warnings.push(format!(
-                    "{option}: could not tell from the output of {} whether it processed every generated file",
-                    tool.name()
-                )),
-                Coverage::Skipped { count, files } => {
+                let coverage = self.coverage(tool, program, &output, generated);
+                let skipped = coverage.warn(option, tool.name(), generated.len(), warnings);
+                if skipped > 0 {
                     outcome.ignored_files = true;
-                    if count == generated.len() {
+                    if skipped == generated.len() {
                         done.status = PassStatus::Ignored;
                     }
-                    let files = if files.is_empty() {
-                        String::new()
-                    } else {
-                        format!(": {}", files.join(", "))
-                    };
-                    warnings.push(format!(
-                        "{option}: {} skipped {count} of {} generated files, which are left as written (check its ignore settings){files}",
-                        tool.name(),
-                        generated.len()
-                    ));
-                }
                 }
             }
             Err(message) => {
@@ -784,6 +768,7 @@ impl OutputPasses {
             .collect();
         let mut processed = 0;
         let mut ignored = Vec::new();
+        let by_name = matches!(tool, AnyTool::Linter(Linter::Eslint));
         for chunk in chunks(&targets, COMMAND_LINE_BUDGET) {
             let mut command = Command::new(program);
             command.args(check).args(chunk);
@@ -791,7 +776,7 @@ impl OutputPasses {
             let Ok(output) = self.project.capture(command, &shown) else {
                 return Coverage::Unknown;
             };
-            if matches!(tool, AnyTool::Linter(Linter::Eslint)) {
+            if by_name {
                 let Some(files) = eslint_ignored(&self.project, &output) else {
                     return Coverage::Unknown;
                 };
@@ -803,7 +788,7 @@ impl OutputPasses {
                 processed += count.min(chunk.len());
             }
         }
-        if matches!(tool, AnyTool::Linter(Linter::Eslint)) {
+        if by_name {
             ignored.sort_by_key(|file| targets.iter().position(|target| target == file));
             return named_coverage(ignored);
         }
@@ -824,6 +809,32 @@ enum Coverage {
     Full,
     Unknown,
     Skipped { count: usize, files: Vec<String> },
+}
+
+impl Coverage {
+    fn warn(self, option: &str, tool: &str, total: usize, warnings: &mut Vec<String>) -> usize {
+        match self {
+            Coverage::Full => 0,
+            Coverage::Unknown => {
+                warnings.push(format!(
+                    "{option}: could not tell from the output of {tool} whether it processed every generated file"
+                ));
+                0
+            }
+            Coverage::Skipped { count, files } => {
+                let files = if files.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {}", files.join(", "))
+                };
+                warnings.push(format!(
+                    "{option}: {tool} skipped {count} of {total} generated files, \
+                     which are left as written (check its ignore settings){files}"
+                ));
+                count
+            }
+        }
+    }
 }
 
 fn prettier_coverage(project: &Project, output: &Output, generated: &[PathBuf]) -> Coverage {

@@ -283,9 +283,12 @@ fn the_json_reporter_prints_one_report_on_stdout_and_an_error_report_on_failure(
     assert_eq!(ok.stdout.lines().count(), 1);
     let report: serde_json::Value = serde_json::from_str(&ok.stdout).unwrap();
     assert_eq!(report["status"], "ok");
-    assert_eq!(report["files"][0]["path"], "gen/types.ts");
-    assert_eq!(report["files"][0]["status"], "created");
-    assert_eq!(report["problems"].as_array().unwrap().len(), 2);
+    assert_eq!(report["configs"][0]["files"][0]["path"], "gen/types.ts");
+    assert_eq!(report["configs"][0]["files"][0]["status"], "created");
+    assert_eq!(
+        report["configs"][0]["problems"].as_array().unwrap().len(),
+        2
+    );
 
     let dir = project("broken.openapi.yaml", r#""strict""#);
     let failed = run(dir.path(), &["generate", "--reporter", "json"]);
@@ -293,7 +296,7 @@ fn the_json_reporter_prints_one_report_on_stdout_and_an_error_report_on_failure(
     let report: serde_json::Value = serde_json::from_str(&failed.stdout).unwrap();
     assert_eq!(report["status"], "error");
     assert!(
-        report["error"]
+        report["errors"][0]
             .as_str()
             .unwrap()
             .starts_with("adapter: OpenAPI validation failed with 2 problem(s)")
@@ -340,7 +343,10 @@ fn output_passes_run_with_the_default_and_a_relative_config_path() {
         let result = run(dir.path(), &args);
         assert_eq!(result.code, Some(0), "{flags:?}: {}", result.stderr);
         let report: serde_json::Value = serde_json::from_str(&result.stdout).unwrap();
-        assert_eq!(report["files"][0]["path"], "gen/types.ts", "{flags:?}");
+        assert_eq!(
+            report["configs"][0]["files"][0]["path"], "gen/types.ts",
+            "{flags:?}"
+        );
     }
 
     let absolute = path.display().to_string();
@@ -349,5 +355,54 @@ fn output_passes_run_with_the_default_and_a_relative_config_path() {
         &["generate", "--force", "--reporter", "json", "-c", &absolute],
     );
     let report: serde_json::Value = serde_json::from_str(&result.stdout).unwrap();
-    assert_eq!(report["files"][0]["path"], "gen/types.ts");
+    assert_eq!(report["configs"][0]["files"][0]["path"], "gen/types.ts");
+}
+
+#[test]
+fn the_json_reporter_and_dry_run_cover_every_config_of_an_array_in_one_report() {
+    let dir = project("tiny.openapi.yaml", "true");
+    let path = dir.path().join("specmint.config.json");
+    let base: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let configs: Vec<serde_json::Value> = [("pets", "gen/pets"), ("store", "gen/store")]
+        .into_iter()
+        .map(|(name, output)| {
+            let mut config = base.clone();
+            config["name"] = name.into();
+            config["output"]["path"] = output.into();
+            config
+        })
+        .collect();
+    std::fs::write(&path, serde_json::Value::Array(configs.clone()).to_string()).unwrap();
+
+    let result = run(dir.path(), &["generate", "--dry-run", "--reporter", "json"]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(result.stdout.lines().count(), 1);
+    let report: serde_json::Value = serde_json::from_str(&result.stdout).unwrap();
+    assert_eq!(report["dryRun"], true);
+    for (index, name) in ["pets", "store"].into_iter().enumerate() {
+        assert_eq!(report["configs"][index]["name"], name);
+        assert_eq!(
+            report["configs"][index]["files"][0]["path"],
+            format!("gen/{name}/types.ts")
+        );
+    }
+    assert!(!dir.path().join("gen").exists());
+
+    let mut broken = configs;
+    broken[0]["input"] = "missing.yaml".into();
+    std::fs::write(&path, serde_json::Value::Array(broken).to_string()).unwrap();
+    let result = run(dir.path(), &["generate", "--reporter", "json"]);
+
+    assert_eq!(result.code, Some(1));
+    let report: serde_json::Value = serde_json::from_str(&result.stdout).unwrap();
+    assert_eq!(report["status"], "error");
+    assert_eq!(report["errors"].as_array().unwrap().len(), 1);
+    assert_eq!(report["errors"][0], report["configs"][0]["error"]);
+    assert!(
+        report["errors"][0].as_str().unwrap().starts_with("pets: "),
+        "{report}"
+    );
+    assert_eq!(report["configs"][1]["error"], serde_json::Value::Null);
 }

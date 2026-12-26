@@ -5,6 +5,7 @@ use tempfile::{TempDir, tempdir};
 
 use specmint::generate::{ConfigSource, GenerateOptions, GenerateReport, generate};
 use specmint::passes::{PassKind, PassStatus};
+use specmint::report::{ConfigReport, run_json};
 use specmint::write::FileStatus;
 
 fn fixture(name: &str) -> PathBuf {
@@ -45,6 +46,12 @@ fn run(dir: &Path, dry_run: bool, force: bool) -> specmint::Result<GenerateRepor
         write_schema: None,
         dry_run,
     })
+}
+
+fn one_config_run(report: &GenerateReport) -> serde_json::Value {
+    let errors: Vec<String> = report.error.iter().cloned().collect();
+    let line = run_json(report.dry_run, &errors, &[report.config_report().json()]);
+    serde_json::from_str(&line).unwrap()
 }
 
 fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
@@ -98,7 +105,7 @@ fn a_dry_run_on_a_fresh_folder_lists_every_file_as_created_and_writes_nothing() 
     let passes: Vec<(PassKind, &str, PassStatus)> = report
         .passes
         .iter()
-        .map(|step| (step.kind, step.name.as_str(), step.status))
+        .map(|pass| (pass.kind, pass.name.as_str(), pass.status))
         .collect();
     assert_eq!(
         passes,
@@ -207,27 +214,35 @@ fn the_json_report_carries_files_findings_and_passes_with_a_version() {
     let dir = project(serde_json::json!({}));
     let report = run(dir.path(), true, false).unwrap();
 
-    let json: serde_json::Value = serde_json::from_str(&report.json()).unwrap();
+    let json: serde_json::Value = one_config_run(&report);
 
     assert_eq!(json["version"], 1);
     assert_eq!(json["status"], "ok");
     assert_eq!(json["dryRun"], true);
-    assert_eq!(json["skipped"], false);
-    assert_eq!(json["error"], serde_json::Value::Null);
-    assert_eq!(json["files"][0]["status"], "created");
+    assert_eq!(json["errors"], serde_json::json!([]));
+    let config = &json["configs"][0];
+    assert_eq!(config["name"], serde_json::Value::Null);
+    assert_eq!(config["skipped"], false);
+    assert_eq!(config["error"], serde_json::Value::Null);
+    assert_eq!(config["files"][0]["status"], "created");
     assert!(
-        json["files"][0]["path"]
+        config["files"][0]["path"]
             .as_str()
             .unwrap()
             .ends_with("types.ts")
     );
     for key in ["problems", "warnings", "notes", "passes"] {
-        assert!(json[key].is_array(), "{key}");
+        assert!(config[key].is_array(), "{key}");
     }
-    let error: serde_json::Value =
-        serde_json::from_str(&specmint::report::error_json("boom", false)).unwrap();
-    assert_eq!(error["status"], "error");
-    assert_eq!(error["error"], "boom");
+    let failed: serde_json::Value = serde_json::from_str(&run_json(
+        false,
+        &["pets: boom".to_string()],
+        &[ConfigReport::failed(Some("pets"), "boom").json()],
+    ))
+    .unwrap();
+    assert_eq!(failed["status"], "error");
+    assert_eq!(failed["errors"][0], "pets: boom");
+    assert_eq!(failed["configs"][0]["error"], "pets: boom");
 }
 
 #[test]
@@ -347,7 +362,7 @@ mod tools {
             log(dir.path()),
             "biome format --write --vcs-enabled=false --no-errors-on-unmatched gen\nbiome lint --fix --vcs-enabled=false --no-errors-on-unmatched gen\n"
         );
-        assert!(report.passes.iter().all(|step| step.detected));
+        assert!(report.passes.iter().all(|pass| pass.detected));
         assert_eq!(
             report.pass_lines()[0],
             "specmint: formatted with biome (auto)"
@@ -596,11 +611,12 @@ mod tools {
                 PassStatus::Skipped
             ]
         );
-        let json: serde_json::Value = serde_json::from_str(&report.json()).unwrap();
+        let json: serde_json::Value = one_config_run(&report);
         assert_eq!(json["status"], "error");
-        assert_eq!(json["files"][0]["path"], "gen/types.ts");
-        assert_eq!(json["warnings"].as_array().unwrap().len(), 1);
-        assert_eq!(json["passes"][2]["status"], "failed");
+        let config = &json["configs"][0];
+        assert_eq!(config["files"][0]["path"], "gen/types.ts");
+        assert_eq!(config["warnings"].as_array().unwrap().len(), 1);
+        assert_eq!(config["passes"][2]["status"], "failed");
     }
 
     #[test]
@@ -670,9 +686,10 @@ mod tools {
                 "checked\ncareful"
             ]
         );
-        let json: serde_json::Value = serde_json::from_str(&report.json()).unwrap();
-        assert_eq!(json["passes"][0]["output"], "1 warning");
-        assert_eq!(json["passes"][1]["output"], "checked\ncareful");
+        let json: serde_json::Value = one_config_run(&report);
+        let passes = &json["configs"][0]["passes"];
+        assert_eq!(passes[0]["output"], "1 warning");
+        assert_eq!(passes[1]["output"], "checked\ncareful");
     }
 
     #[test]

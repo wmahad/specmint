@@ -12,6 +12,7 @@ use crate::adapter::{
 use crate::config::{Config, DiscriminatorMode, GenerateMode, Validation};
 use crate::error::{Error, Result};
 use crate::input::Input;
+use crate::location::folders_overlap;
 use crate::passes::{OutputPass, OutputPasses, absolute};
 use crate::plugin::{OutputFile, Plugin, PluginContext, PluginRegistry, Selection};
 use crate::source::{FileHashes, GenerateFingerprint, LoadedSchema, SourceLoader, hex_encode};
@@ -19,6 +20,7 @@ use crate::write::{
     FileChange, FileStatus, compare_outputs, manifest_key, outputs_exist, write_outputs,
 };
 
+#[derive(Debug, Clone)]
 pub enum ConfigSource {
     Path(PathBuf),
     Json { json: String, path: PathBuf },
@@ -42,6 +44,108 @@ impl ConfigSource {
         }
         Ok(config)
     }
+}
+
+#[derive(Debug, Clone)]
+pub struct ConfigEntry {
+    pub name: Option<String>,
+    pub source: ConfigSource,
+}
+
+pub fn name_prefix(name: Option<&str>) -> String {
+    name.map(|name| format!("{name}: ")).unwrap_or_default()
+}
+
+impl ConfigSource {
+    fn raw(&self) -> Result<String> {
+        match self {
+            ConfigSource::Path(path) => std::fs::read_to_string(path)
+                .map_err(|e| Error::config(format!("failed to read {}: {e}", path.display()))),
+            ConfigSource::Json { json, .. } => Ok(json.clone()),
+        }
+    }
+
+    pub fn entries(&self, input: Option<&str>) -> Result<Vec<ConfigEntry>> {
+        let value: serde_json::Value = serde_json::from_str(&self.raw()?)?;
+        let items = match value {
+            serde_json::Value::Object(object) => {
+                let name = object
+                    .get("name")
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|name| !name.trim().is_empty())
+                    .map(str::to_owned);
+                return Ok(vec![ConfigEntry {
+                    name,
+                    source: self.clone(),
+                }]);
+            }
+            serde_json::Value::Array(items) => items,
+            _ => {
+                return Err(Error::config(
+                    "the config must be an object or an array of named configs",
+                ));
+            }
+        };
+        if items.is_empty() {
+            return Err(Error::config("the config array has no configs"));
+        }
+        let mut entries: Vec<ConfigEntry> = Vec::with_capacity(items.len());
+        for (index, item) in items.into_iter().enumerate() {
+            if !item.is_object() {
+                return Err(Error::config(format!("configs[{index}] must be an object")));
+            }
+            let name = match item.get("name").and_then(serde_json::Value::as_str) {
+                Some(name) if !name.trim().is_empty() => name.to_owned(),
+                _ => {
+                    return Err(Error::config(format!(
+                        "configs[{index}] needs a name: every config in an array has a unique `name`"
+                    )));
+                }
+            };
+            if let Some(other) = entries
+                .iter()
+                .position(|entry| entry.name.as_deref() == Some(name.as_str()))
+            {
+                return Err(Error::config(format!(
+                    "configs[{index}] has the name `{name}`, which configs[{other}] already uses"
+                )));
+            }
+            entries.push(ConfigEntry {
+                name: Some(name),
+                source: ConfigSource::Json {
+                    json: item.to_string(),
+                    path: self.path().to_path_buf(),
+                },
+            });
+        }
+        check_overlapping_outputs(&entries, input)?;
+        Ok(entries)
+    }
+}
+
+fn check_overlapping_outputs(entries: &[ConfigEntry], input: Option<&str>) -> Result<()> {
+    let outputs: Vec<(&str, PathBuf)> = entries
+        .iter()
+        .filter_map(|entry| {
+            let config = entry.source.load(input.map(str::to_owned)).ok()?;
+            Some((
+                entry.name.as_deref().unwrap_or_default(),
+                config.output.path,
+            ))
+        })
+        .collect();
+    for (index, (name, path)) in outputs.iter().enumerate() {
+        for (other, other_path) in &outputs[..index] {
+            if folders_overlap(path, other_path) {
+                return Err(Error::config(format!(
+                    "the configs `{other}` and `{name}` write to overlapping output folders ({} and {}); give each config its own output.path",
+                    other_path.display(),
+                    path.display()
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn checked_input(input: Option<String>) -> Result<Option<Input>> {
@@ -88,6 +192,7 @@ pub struct GenerateReport {
     pub passes: Vec<OutputPass>,
     pub root: PathBuf,
     pub error: Option<String>,
+    pub name: Option<String>,
 }
 
 pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
@@ -160,7 +265,7 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
     };
     let mut warnings = selection.warnings(&ctx)?;
 
-    let fingerprint = GenerateFingerprint::in_cache_dir(&config.cache.dir);
+    let fingerprint = GenerateFingerprint::for_config(&config.cache.dir, config.name.as_deref());
     let recorded = fingerprint.read()?;
     let root = absolute(&config.root.clone().unwrap_or_default());
     let passes = OutputPasses::resolve(&config.output, &root, &mut warnings);
@@ -189,6 +294,7 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
         passes: Vec::new(),
         root,
         error: None,
+        name: config.name.clone().filter(|name| !name.trim().is_empty()),
     };
     if !opts.force
         && recorded.hash.as_deref() == Some(run_hash.as_str())

@@ -4,7 +4,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::adapter::{SpecNote, SpecProblem};
-use crate::generate::GenerateReport;
+use crate::generate::{GenerateReport, name_prefix};
 use crate::passes::{OutputPass, absolute};
 use crate::write::FileStatus;
 
@@ -66,11 +66,8 @@ struct JsonFinding {
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-#[schemars(title = "specmint generate --reporter json")]
-struct JsonReport {
-    version: ReportVersion,
-    status: RunStatus,
-    dry_run: bool,
+pub struct ConfigReport {
+    name: Option<String>,
     skipped: bool,
     error: Option<String>,
     files: Vec<JsonFile>,
@@ -78,6 +75,62 @@ struct JsonReport {
     warnings: Vec<String>,
     notes: Vec<JsonFinding>,
     passes: Vec<OutputPass>,
+}
+
+impl ConfigReport {
+    pub fn failed(name: Option<&str>, message: &str) -> Self {
+        Self {
+            name: name.map(str::to_string),
+            skipped: false,
+            error: Some(format!("{}{message}", name_prefix(name))),
+            files: Vec::new(),
+            problems: Vec::new(),
+            warnings: Vec::new(),
+            notes: Vec::new(),
+            passes: Vec::new(),
+        }
+    }
+
+    pub fn json(&self) -> String {
+        to_line(self)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(title = "specmint generate --reporter json")]
+struct JsonReport {
+    version: ReportVersion,
+    status: RunStatus,
+    dry_run: bool,
+    errors: Vec<String>,
+    #[schemars(with = "Vec<ConfigReport>")]
+    configs: Vec<serde_json::Value>,
+}
+
+pub fn run_json(dry_run: bool, errors: &[String], configs: &[String]) -> String {
+    let mut errors = errors.to_vec();
+    let configs = configs
+        .iter()
+        .filter_map(|config| match serde_json::from_str(config) {
+            Ok(config) => Some(config),
+            Err(e) => {
+                errors.push(format!("could not read a config's report: {e}"));
+                None
+            }
+        })
+        .collect();
+    to_line(&JsonReport {
+        version: ReportVersion(REPORT_VERSION),
+        status: if errors.is_empty() {
+            RunStatus::Ok
+        } else {
+            RunStatus::Error
+        },
+        dry_run,
+        errors,
+        configs,
+    })
 }
 
 fn relative_to(root: &Path, path: &Path) -> String {
@@ -112,24 +165,23 @@ fn note_json(note: &SpecNote) -> JsonFinding {
     }
 }
 
-fn to_line(report: &JsonReport) -> String {
+fn to_line<T: Serialize>(report: &T) -> String {
     serde_json::to_string(report).unwrap_or_else(|e| {
-        format!(r#"{{"version":{REPORT_VERSION},"status":"error","error":"{e}"}}"#)
+        format!(
+            r#"{{"version":{REPORT_VERSION},"status":"error","dryRun":false,"errors":["{e}"],"configs":[]}}"#
+        )
     })
 }
 
 impl GenerateReport {
-    pub fn json(&self) -> String {
-        to_line(&JsonReport {
-            version: ReportVersion(REPORT_VERSION),
-            status: if self.error.is_some() {
-                RunStatus::Error
-            } else {
-                RunStatus::Ok
-            },
-            dry_run: self.dry_run,
+    pub fn config_report(&self) -> ConfigReport {
+        ConfigReport {
+            name: self.name.clone(),
             skipped: self.skipped,
-            error: self.error.clone(),
+            error: self
+                .error
+                .as_ref()
+                .map(|error| format!("{}{error}", name_prefix(self.name.as_deref()))),
             files: self
                 .files
                 .iter()
@@ -142,7 +194,7 @@ impl GenerateReport {
             warnings: self.warnings.clone(),
             notes: self.notes.iter().map(note_json).collect(),
             passes: self.passes.clone(),
-        })
+        }
     }
 
     pub fn change_lines(&self) -> Vec<String> {
@@ -175,21 +227,6 @@ impl GenerateReport {
             count(FileStatus::Unchanged),
         )
     }
-}
-
-pub fn error_json(message: &str, dry_run: bool) -> String {
-    to_line(&JsonReport {
-        version: ReportVersion(REPORT_VERSION),
-        status: RunStatus::Error,
-        dry_run,
-        skipped: false,
-        error: Some(message.to_string()),
-        files: Vec::new(),
-        problems: Vec::new(),
-        warnings: Vec::new(),
-        notes: Vec::new(),
-        passes: Vec::new(),
-    })
 }
 
 pub fn report_schema() -> serde_json::Value {

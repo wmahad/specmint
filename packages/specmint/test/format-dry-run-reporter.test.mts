@@ -46,6 +46,16 @@ function run(cwd: string, ...args: string[]) {
   return { code: result.status, stdout: result.stdout, stderr: result.stderr };
 }
 
+type Run = { errors: string[]; configs: Record<string, unknown>[] } & Record<string, unknown>;
+
+function singleConfig<T>(stdout: string): T {
+  assert.equal(stdout.trim().split("\n").length, 1);
+  const run = JSON.parse(stdout) as Run;
+  assert.ok(validateReport(run), JSON.stringify(validateReport.errors));
+  assert.ok(run.configs.length <= 1);
+  return { ...run, error: run.errors[0], ...run.configs[0] } as T;
+}
+
 function tool(cwd: string, name: string, ...args: string[]) {
   return spawnSync(path.join(bins, name), args, { cwd, encoding: "utf8" });
 }
@@ -160,8 +170,7 @@ test("a failing output.postGenerate command fails the run with its output", () =
 
   const json = run(dir, "--reporter", "json");
   assert.equal(json.code, 1);
-  const report = JSON.parse(json.stdout) as { status: string; error: string };
-  assert.ok(validateReport(report), JSON.stringify(validateReport.errors));
+  const report = singleConfig<{ status: string; error: string }>(json.stdout);
   assert.equal(report.status, "error");
   assert.match(report.error, /typecheck failed/);
 });
@@ -197,8 +206,7 @@ test("--dry-run on an existing folder lists changed and removed files and writes
   assert.equal(stdout, `changed ${path.join(dir, "gen", "types.ts")}\nremoved ${path.join(dir, "gen", "stale.ts")}\n`);
 
   const json = run(dir, "--dry-run", "--reporter", "json");
-  const report = JSON.parse(json.stdout) as { files: { path: string; status: string }[]; dryRun: boolean };
-  assert.ok(validateReport(report), JSON.stringify(validateReport.errors));
+  const report = singleConfig<{ files: { path: string; status: string }[]; dryRun: boolean }>(json.stdout);
   assert.equal(report.dryRun, true);
   assert.deepEqual(
     report.files.map((file) => [file.path, file.status]),
@@ -214,28 +222,27 @@ test("--dry-run on an existing folder lists changed and removed files and writes
 test("--dry-run after formatting sees the formatted files as unchanged", () => {
   const dir = project({ format: "prettier" });
   assert.equal(run(dir).code, 0);
-  const report = JSON.parse(run(dir, "--dry-run", "--force", "--reporter", "json").stdout) as { files: { status: string }[] };
+  const report = singleConfig<{ files: { status: string }[] }>(run(dir, "--dry-run", "--force", "--reporter", "json").stdout);
   assert.deepEqual(
     report.files.map((file) => file.status),
     ["unchanged", "unchanged"],
   );
 });
 
-test("--reporter json prints one report that matches the checked-in schema, with problems, warnings, notes and steps", () => {
+test("--reporter json prints one report that matches the checked-in schema, with problems, warnings, notes and passes", () => {
   const dir = project({ format: "auto", lint: "oxlint" });
   copyFileSync(path.join(fixtures, "findings.openapi.yaml"), path.join(dir, "spec.yaml"));
   const { code, stdout, stderr } = run(dir, "--reporter", "json");
   assert.equal(code, 0, stderr);
   assert.equal(stdout.trim().split("\n").length, 1);
-  const report = JSON.parse(stdout) as {
+  const report = singleConfig<{
     version: number;
     status: string;
     problems: unknown[];
     warnings: string[];
     notes: unknown[];
     passes: { kind: string; name: string; status: string }[];
-  };
-  assert.ok(validateReport(report), JSON.stringify(validateReport.errors));
+  }>(stdout);
   assert.equal(report.version, 1);
   assert.equal(report.status, "ok");
   assert.ok(report.problems.length > 0, "findings.openapi.yaml has spec problems");
@@ -304,7 +311,7 @@ test("a failed output pass keeps the files, findings and passes gathered before 
   const json = run(dir, "--reporter", "json");
   assert.equal(json.code, 1);
   assert.equal(json.stdout.trim().split("\n").length, 1);
-  const report = JSON.parse(json.stdout) as {
+  const report = singleConfig<{
     status: string;
     error: string;
     files: unknown[];
@@ -312,8 +319,7 @@ test("a failed output pass keeps the files, findings and passes gathered before 
     warnings: string[];
     notes: unknown[];
     passes: { status: string }[];
-  };
-  assert.ok(validateReport(report), JSON.stringify(validateReport.errors));
+  }>(json.stdout);
   assert.equal(report.status, "error");
   assert.match(report.error, /exited with code 3/);
   for (const list of [report.files, report.problems, report.warnings, report.notes]) assert.ok(list.length > 0);
@@ -328,8 +334,7 @@ test("--reporter json prints an error report when there is no config", () => {
   for (const args of [[], ["-c", "missing.json"]]) {
     const { code, stdout } = run(empty, "--reporter", "json", ...args);
     assert.equal(code, 1);
-    const report = JSON.parse(stdout) as { status: string; error: string };
-    assert.ok(validateReport(report), JSON.stringify(validateReport.errors));
+    const report = singleConfig<{ status: string; error: string }>(stdout);
     assert.equal(report.status, "error");
     assert.match(report.error, args.length ? /does not exist/ : /^no specmint\.config/);
   }
@@ -342,7 +347,7 @@ test("report paths are relative to the config's folder, whichever way the config
     [dir, "./specmint.config.json"],
     [elsewhere, path.join(dir, "specmint.config.json")],
   ]) {
-    const report = JSON.parse(run(cwd, "-c", flag, "--force", "--reporter", "json").stdout) as { files: { path: string }[] };
+    const report = singleConfig<{ files: { path: string }[] }>(run(cwd, "-c", flag, "--force", "--reporter", "json").stdout);
     assert.deepEqual(
       report.files.map((file) => file.path),
       ["gen/types.ts", "gen/factories.ts"],
@@ -386,8 +391,7 @@ test("eslint's warnings on a successful run reach the text and json reports", ()
   assert.match(text.stderr, /generated file seen/);
   assert.doesNotMatch(text.stderr, /^warning:/m);
 
-  const report = JSON.parse(run(dir, "--force", "--reporter", "json").stdout) as LintReport;
-  assert.ok(validateReport(report), JSON.stringify(validateReport.errors));
+  const report = singleConfig<LintReport>(run(dir, "--force", "--reporter", "json").stdout);
   assert.match(report.passes[0].output ?? "", /generated file seen/);
 });
 
@@ -400,7 +404,7 @@ test("generated files eslint ignores are warned about and the run is not recorde
     for (let attempt = 0; attempt < 2; attempt++) {
       const { code, stdout, stderr } = run(dir, "--reporter", "json");
       assert.equal(code, 0, stderr);
-      const report = JSON.parse(stdout) as LintReport & { skipped: boolean };
+      const report = singleConfig<LintReport & { skipped: boolean }>(stdout);
       assert.equal(report.skipped, false);
       assert.equal(report.passes[0].status, status);
       assert.deepEqual(report.warnings, [
@@ -408,4 +412,68 @@ test("generated files eslint ignores are warned about and the run is not recorde
       ]);
     }
   }
+});
+
+function arrayProject(output: Record<string, unknown> = {}) {
+  const dir = project();
+  const configs = ["pets", "store"].map((name) => ({
+    name,
+    input: "spec.yaml",
+    cache: { dir: ".cache" },
+    output: { path: `gen/${name}`, clean: true, ...output },
+    plugins: { ts: true },
+  }));
+  writeFileSync(path.join(dir, "specmint.config.json"), JSON.stringify(configs));
+  return dir;
+}
+
+test("--reporter json prints one report listing every config of an array, also under --dry-run", () => {
+  const dir = arrayProject({ format: "prettier" });
+  for (const flags of [["--dry-run"], []]) {
+    const { code, stdout, stderr } = run(dir, "--reporter", "json", ...flags);
+    assert.equal(code, 0, stderr);
+    assert.equal(stdout.trim().split("\n").length, 1);
+    const report = JSON.parse(stdout) as {
+      dryRun: boolean;
+      configs: { name: string; files: { path: string }[]; passes: { status: string }[] }[];
+    };
+    assert.ok(validateReport(report), JSON.stringify(validateReport.errors));
+    assert.equal(report.dryRun, flags.length > 0);
+    assert.deepEqual(
+      report.configs.map((config) => [config.name, config.files.map((file) => file.path), config.passes.map((pass) => pass.status)]),
+      ["pets", "store"].map((name) => [name, [`gen/${name}/types.ts`], [flags.length > 0 ? "skipped" : "ran"]]),
+    );
+  }
+});
+
+test("a failing config of an array keeps the other configs in the one report", () => {
+  const dir = arrayProject({ postGenerate: ["test -d gen/store"] });
+  const { code, stdout } = run(dir, "--reporter", "json");
+  assert.equal(code, 1);
+  const report = JSON.parse(stdout) as { status: string; errors: string[]; configs: { name: string; error: string | null; files: unknown[] }[] };
+  assert.ok(validateReport(report), JSON.stringify(validateReport.errors));
+  assert.equal(report.status, "error");
+  assert.equal(report.errors.length, 1);
+  assert.match(report.errors[0], /^pets: output\.postGenerate: /);
+  assert.deepEqual(
+    report.configs.map((config) => [config.name, config.error, config.files.length]),
+    [
+      ["pets", report.errors[0], 1],
+      ["store", null, 1],
+    ],
+  );
+});
+
+test("createSpecmint keeps the files and warnings of a config whose output pass failed", async () => {
+  const dir = project();
+  const { createSpecmint } = (await import("specmint")) as typeof import("../src/index.mts");
+  const result = await createSpecmint(
+    { input: "spec.yaml", output: { path: "gen", format: "auto", postGenerate: ["exit 3"] }, plugins: { ts: true } },
+    { root: dir },
+  ).safeBuild();
+  assert.equal(result.errors.length, 1);
+  assert.match(result.errors[0], /^output\.postGenerate: `exit 3` exited with code 3/);
+  assert.deepEqual(result.files, [path.join(dir, "gen", "types.ts")]);
+  assert.equal(result.warnings.length, 1);
+  assert.equal(result.configs[0].error, result.errors[0]);
 });
