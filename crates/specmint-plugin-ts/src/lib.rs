@@ -858,6 +858,7 @@ struct StatusType<'a> {
     error_code: Option<String>,
     schema: &'a SchemaNode,
     variants: Vec<ContentVariant<'a>>,
+    blob: bool,
     headers: Option<ResponseHeaders<'a>>,
 }
 
@@ -1125,6 +1126,10 @@ impl<'a> OperationTypeNames<'a> {
                     type_name,
                     error_code,
                     schema,
+                    blob: matches!(
+                        returned_shape(operation, code, &operation.responses[code]),
+                        Some(BodyShape::Blob)
+                    ),
                     variants,
                     headers,
                 },
@@ -1327,6 +1332,36 @@ impl<'a> OperationTypeNames<'a> {
         self.body_variants
             .iter()
             .map(|variant| (variant.content_type, &variant.type_name, variant.shape))
+    }
+
+    pub fn is_blob_status(&self, code: &str) -> bool {
+        self.statuses
+            .iter()
+            .any(|status| status.code == code && status.blob)
+    }
+
+    pub fn may_be_blob(&self, code: &str) -> bool {
+        self.is_blob_status(code)
+            || self
+                .status_variants(code)
+                .any(|(_, _, shape)| matches!(shape, BodyShape::Blob))
+    }
+
+    pub fn status_value_name(&self, code: &str) -> Option<&TypeName> {
+        let status = self.statuses.iter().find(|status| status.code == code)?;
+        let default = self.operation.status_content(code);
+        let variant = status.variants.iter().find(|variant| {
+            default.is_some_and(|content| content.content_type == variant.content_type)
+        });
+        Some(variant.map_or(&status.type_name, |variant| &variant.type_name))
+    }
+
+    pub fn success_value_name(&self) -> Option<&TypeName> {
+        let code = self.success_status()?;
+        match self.status_variants(code).next() {
+            Some(_) => self.status_value_name(code),
+            None => self.success_alias_name(),
+        }
     }
 
     pub fn response_headers_name(&self, code: &str) -> Option<ResponseHeadersName<'_, 'a>> {
@@ -1717,21 +1752,33 @@ fn returned_schema<'a>(
     code: &str,
     declared: &'a SchemaNode,
 ) -> &'a SchemaNode {
-    static TEXT: LazyLock<SchemaNode> = LazyLock::new(|| SchemaNode::Primitive {
+    static TEXT: LazyLock<SchemaNode> = LazyLock::new(|| string_node(None));
+    static BINARY: LazyLock<SchemaNode> = LazyLock::new(|| string_node(Some("binary")));
+    match returned_shape(operation, code, declared) {
+        Some(BodyShape::Text) => &TEXT,
+        Some(BodyShape::Blob) => &BINARY,
+        _ => declared,
+    }
+}
+
+fn returned_shape<'a>(
+    operation: &'a OperationNode,
+    code: &str,
+    declared: &'a SchemaNode,
+) -> Option<BodyShape<'a>> {
+    let content = operation.status_content(code)?;
+    let schema = content.schema.as_ref().unwrap_or(declared);
+    Some(response_body_shape(&content.media_type(), schema))
+}
+
+fn string_node(format: Option<&str>) -> SchemaNode {
+    SchemaNode::Primitive {
         primitive: PrimitiveKind::String,
-        format: None,
+        format: format.map(str::to_string),
         constraints: Default::default(),
         nullable: false,
         description: None,
-    });
-    let text = operation.status_content(code).is_some_and(|content| {
-        let schema = content.schema.as_ref().unwrap_or(declared);
-        matches!(
-            response_body_shape(&content.media_type(), schema),
-            BodyShape::Text
-        )
-    });
-    if text { &TEXT } else { declared }
+    }
 }
 
 pub fn body_types_binary_as_blob(operation: &OperationNode) -> bool {
@@ -2309,23 +2356,48 @@ fn write_response_type(
 ) -> Result<()> {
     let type_name = &status.name;
     let export = emit.export;
-    if let (Some(values), Some(error_code_name), false) = (
+    let error_code = match (
         collect_error_code_values(status.schema),
         &status.error_code,
         emit.inline_enums,
     ) {
-        let reference = write_inline_enum(out, error_code_name, &values, schema_types, emit)?;
-        out.push('\n');
-        let rewritten = rewrite_error_code_refs(status.schema, &reference);
-        let rewritten = rewritten.without_write_only();
-        let ts = schema_to_ts(&rewritten, schema_types, false)?;
-        let _ = writeln!(out, "{export}type {type_name} = {ts};");
-        out.push('\n');
-        return Ok(());
-    }
-
-    let schema = status.schema.without_write_only();
-    let ts = schema_to_ts(&schema, schema_types, false)?;
+        (Some(values), Some(error_code_name), false) => {
+            let reference = write_inline_enum(out, error_code_name, &values, schema_types, emit)?;
+            out.push('\n');
+            Some(reference)
+        }
+        _ => None,
+    };
+    let written = |schema: &SchemaNode, schema_types: &SchemaTypeNames<'_>| {
+        let schema = match &error_code {
+            Some(reference) => rewrite_error_code_refs(schema, reference).without_write_only(),
+            None => schema.without_write_only(),
+        };
+        schema_to_ts(&schema, schema_types, false)
+    };
+    let ts = if status.variants.is_empty() {
+        if status.blob {
+            written(status.schema, &schema_types.with_binary_as_blob())?
+        } else {
+            written(status.schema, schema_types)?
+        }
+    } else {
+        let members = status
+            .variants
+            .iter()
+            .map(|variant| {
+                Ok(match variant.shape {
+                    BodyShape::Schema(schema) | BodyShape::Form(schema) => {
+                        written(schema, schema_types)?
+                    }
+                    BodyShape::Unknown => "unknown".to_string(),
+                    BodyShape::Text => "string".to_string(),
+                    BodyShape::Blob => "Blob".to_string(),
+                })
+            })
+            .collect::<Result<IndexSet<String>>>()?;
+        Vec::from_iter(members).join(" | ")
+    };
     let _ = writeln!(out, "{export}type {type_name} = {ts};");
     out.push('\n');
     Ok(())

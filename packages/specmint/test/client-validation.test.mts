@@ -81,6 +81,23 @@ paths:
         "200":
           description: ok
           content: { application/xml: { schema: { $ref: "#/components/schemas/Problem" } } }
+  /file:
+    get:
+      operationId: getFile
+      responses:
+        "200":
+          description: ok
+          content:
+            application/octet-stream: { schema: { type: string, format: binary } }
+  /avatar:
+    get:
+      operationId: getAvatar
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json: { schema: { $ref: "#/components/schemas/Problem" } }
+            image/png: { schema: { type: string, format: binary } }
   /search:
     post:
       operationId: search
@@ -457,3 +474,74 @@ for (const name of ["coerce", "coerceMini"] as const) {
     assert.deepEqual((await api.updatePet({ path: { petId: 1 }, body: { name: "Rex" } })).data, { id: 1, name: "2" });
   });
 }
+
+const agreement = ["full", "mini"]
+  .map((name) => {
+    const zod = name === "full" ? "zod" : "zod/mini";
+    const operations = ["ListPets", "GetNode", "GetFile", "GetReport", "GetAvatar"];
+    const lower = (operation: string) => `${operation[0].toLowerCase()}${operation.slice(1)}`;
+    return [
+      `import type * as ${name}Zod from "${zod}";`,
+      `import { ${operations.map((o) => `${lower(o)}ResponseSchema as ${name}${o}`).join(", ")} } from "./${name}/zod.ts";`,
+      `import type { ${operations.map((o) => `${o}Response as ${name}${o}Type`).join(", ")} } from "./${name}/types.ts";`,
+      ...operations.map((o) => `export const ${name}${o}Agrees: Same<${name}Zod.infer<typeof ${name}${o}>, ${name}${o}Type> = true;`),
+    ].join("\n");
+  })
+  .join("\n");
+
+test("each response type and its zod schema are assignable to each other for JSON, text, binary and mixed statuses", () => {
+  writeFileSync(
+    path.join(dir, "agreement.mts"),
+    `type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
+${agreement}
+import { getAvatar, getFile, getReport } from "./full/clients/index.ts";
+import type { Problem } from "./full/types.ts";
+export async function read(): Promise<void> {
+  const file: Blob | undefined = (await getFile()).data;
+  const avatar: Problem | Blob | undefined = (await getAvatar()).data;
+  const report: Problem | string | undefined = (await getReport()).data;
+  void [file, avatar, report];
+}
+`,
+  );
+  const result = spawnSync(
+    tsc,
+    ["--noEmit", "--strict", "--module", "nodenext", "--moduleResolution", "nodenext", "--target", "es2023", "--lib", "es2023,dom", "--allowImportingTsExtensions", "--verbatimModuleSyntax", "--skipLibCheck", "--pretty", "false", "--types", "node", "agreement.mts"],
+    { cwd: dir, encoding: "utf8" },
+  );
+  assert.equal(result.stdout + result.stderr, "");
+});
+
+test("faker and msw output type-checks for binary and mixed responses", () => {
+  writeFileSync(
+    path.join(dir, "msw.d.ts"),
+    [
+      "declare module 'msw' {",
+      "  export type HttpHandler = { readonly info: object };",
+      "  export type Info = { request: Request; params: Record<string, string | readonly string[] | undefined> };",
+      "  type Method = (path: string, resolver: (info: Info) => Response | Promise<Response>) => HttpHandler;",
+      "  export const http: { all: Method; get: Method; post: Method; put: Method; patch: Method; delete: Method; head: Method; options: Method };",
+      "  type Json = string | number | boolean | null | undefined | Json[] | { [key: string]: Json };",
+      "  export class HttpResponse extends Response {",
+      "    constructor(body?: BodyInit | null, init?: ResponseInit);",
+      "    static json<T>(body: T extends Blob ? never : T, init?: ResponseInit): HttpResponse;",
+      "  }",
+      "  export function delay(ms?: number): Promise<void>;",
+      "}",
+      "",
+    ].join("\n"),
+  );
+  for (const parser of ["data", "faker"]) {
+    const name = `mock-${parser}`;
+    const generated = generate(name, { plugins: { ts: true, faker: true, msw: { parser } } });
+    assert.equal(generated.status, 0, generated.stderr);
+    const files = tsFiles(path.join(dir, name));
+    for (const file of files) writeFileSync(file, readFileSync(file, "utf8").replace("// @ts-nocheck\n", ""));
+    const result = spawnSync(
+      tsc,
+      ["--noEmit", "--strict", "--noUnusedLocals", "--noUnusedParameters", "--module", "esnext", "--moduleResolution", "bundler", "--target", "es2023", "--lib", "es2023,dom", "--allowImportingTsExtensions", "--skipLibCheck", "--pretty", "false", "--types", "", "msw.d.ts", ...files],
+      { cwd: dir, encoding: "utf8" },
+    );
+    assert.equal(result.stdout + result.stderr, "");
+  }
+});

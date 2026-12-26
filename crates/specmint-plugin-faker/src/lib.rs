@@ -275,11 +275,16 @@ fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<Strin
 
     for names in operation_types.iter() {
         let operation = names.operation();
-        for (_, declared, schema) in names.status_names() {
+        for (code, declared, schema) in names.status_names() {
+            let status_ctx = if names.is_blob_status(code) {
+                &blob_ctx
+            } else {
+                &write_ctx
+            };
             let factory = factory_names.operation(declared);
-            let type_name = &declared.name;
+            let type_name = &names.status_value_name(code).unwrap_or(declared).name;
             let schema = schema.without_write_only();
-            write_schema_factory(&mut out, &factory, type_name, None, &schema, &write_ctx)?;
+            write_schema_factory(&mut out, &factory, type_name, None, &schema, status_ctx)?;
             out.push('\n');
         }
         if let Some(alias) = names.success_alias_name()
@@ -287,7 +292,7 @@ fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<Strin
                 .status_names()
                 .find(|(code, _, _)| Some(*code) == names.success_status())
         {
-            let type_name = &alias.name;
+            let type_name = &names.success_value_name().unwrap_or(alias).name;
             let factory = factory_names.operation(alias);
             let status_factory = factory_names.operation(status_type);
             let deep_partial = helpers.name(Helper::DeepPartial);
@@ -391,10 +396,15 @@ fn operation_type_names<'t>(
     operation_types: &'t OperationTypes<'_>,
 ) -> impl Iterator<Item = &'t TypeName> {
     operation_types.iter().flat_map(|names| {
+        let alias = names.success_alias_name().filter(|_| {
+            names
+                .success_status()
+                .is_some_and(|code| names.status_variants(code).next().is_none())
+        });
         names
             .status_names()
-            .map(|(_, type_name, _)| type_name)
-            .chain(names.success_alias_name())
+            .filter_map(|(code, _, _)| names.status_value_name(code))
+            .chain(alias)
             .chain(sent_body_name(names))
     })
 }

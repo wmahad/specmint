@@ -7,3 +7,5 @@ The zod plugin writes schemas for each operation, named after its types as in ku
 Request schemas never coerce: with `zod.coercion`, a component that would is also written uncoerced, as `petRequestSchema`. A required body that is left out is rejected, and a status with several content types is checked by the response's `Content-Type`.
 
 The ts type of a status whose body the client reads as text, such as an object schema under `application/xml` or `text/*`, is now `string` rather than the schema's type, and the faker factories and msw handlers for it follow.
+
+Likewise a binary response is now typed `Blob`, and a status with several content types is typed as the union of them, such as `Pet | string` for JSON and XML.

@@ -36,7 +36,7 @@ fn a_status_that_only_arrives_as_text_is_typed_as_a_string() {
     for line in [
         "export type GetNodeStatus200 = string;",
         "export type GetNodeStatus404 = string;",
-        "export type GetNodeStatus500 = Node;",
+        "export type GetNodeStatus500 = Node | string;",
         "export type GetNodeResponse = GetNodeStatus200;",
     ] {
         assert!(types.contains(line), "{line}\n{types}");
