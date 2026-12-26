@@ -1,0 +1,19 @@
+[package]
+name = "specmint-plugin-client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Client plugin: fetch client functions"
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+schemars.workspace = true
+serde.workspace = true
+specmint.workspace = true
+specmint-plugin-ts.workspace = true
+
+[dev-dependencies]
+regex.workspace = true
+serde_json.workspace = true
+specmint = { workspace = true, features = ["testing"] }

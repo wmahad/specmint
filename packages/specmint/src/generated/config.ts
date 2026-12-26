@@ -110,6 +110,7 @@ export interface Config {
     faker?: boolean | FakerOptions;
     msw?: boolean | MswOptions;
     zod?: boolean | ZodOptions;
+    client?: boolean | ClientOptions;
   };
 }
 export interface CacheConfig {
@@ -241,4 +242,10 @@ export interface CoercionPick {
   dates?: boolean;
   strings?: boolean;
   numbers?: boolean;
+}
+export interface ClientOptions {
+  output?: PluginOutput;
+  baseURL?: string;
+  naming?: AffixNamingPatch;
+  overrides?: AffixOverride[];
 }

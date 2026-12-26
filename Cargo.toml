@@ -6,6 +6,7 @@ members = [
     "crates/specmint-plugin-faker",
     "crates/specmint-plugin-msw",
     "crates/specmint-plugin-zod",
+    "crates/specmint-plugin-client",
     "crates/specmint-plugins",
     "crates/specmint-cli",
     "crates/specmint-napi",
@@ -25,6 +26,7 @@ schemars = "1.2.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 specmint = { path = "crates/specmint-core" }
+specmint-plugin-client = { path = "crates/specmint-plugin-client" }
 specmint-plugin-faker = { path = "crates/specmint-plugin-faker" }
 specmint-plugin-msw = { path = "crates/specmint-plugin-msw" }
 specmint-plugin-ts = { path = "crates/specmint-plugin-ts" }

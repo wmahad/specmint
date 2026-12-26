@@ -1,4 +1,5 @@
 import type {
+  ClientOptions,
   Config as GeneratedConfig,
   FakerOptions,
   Filter as GeneratedFilter,
@@ -7,7 +8,7 @@ import type {
   ZodOptions,
 } from "./generated/config.ts";
 
-export type { FakerOptions, MswOptions, TsOptions, ZodOptions };
+export type { ClientOptions, FakerOptions, MswOptions, TsOptions, ZodOptions };
 export type Filter = Omit<GeneratedFilter, "pattern"> & { pattern: string | RegExp };
 export type Config = Omit<GeneratedConfig, "include" | "exclude"> & { include?: Filter[]; exclude?: Filter[] };
 export type SpecmintConfig = Config;
@@ -40,7 +41,9 @@ export type PluginDependencyError<C> =
         ? NeedsTs<"msw">
         : [IsOn<P, "msw">, MswParserOf<P>, IsOn<P, "faker">] extends [true, "faker", false]
           ? MswNeedsFaker
-          : never
+          : [IsOn<P, "client">, IsOn<P, "ts">] extends [true, false]
+            ? NeedsTs<"client">
+            : never
     : never;
 
 type KnownPlugins = NonNullable<Config["plugins"]>;

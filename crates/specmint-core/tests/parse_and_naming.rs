@@ -1,4 +1,4 @@
-use specmint::adapter::{MediaType, ParameterLocation, SchemaNode, parse_openapi};
+use specmint::adapter::{MediaType, ParameterLocation, ParameterStyle, SchemaNode, parse_openapi};
 use specmint::config::{EnumMemberNamingRule, NamingConfig};
 use specmint::naming::{Naming, enum_member_name_with_rule};
 
@@ -280,4 +280,46 @@ fn only_type_names_escape_lowercase_predefined_names() {
     assert_eq!(naming.schema_type_name("string"), "_string");
     assert_eq!(naming.schema_value_name("string"), "string");
     assert_eq!(naming.schema_type_name("pet"), "pet");
+}
+
+#[test]
+fn a_parameter_keeps_a_style_explode_and_allow_reserved_that_differ_from_its_defaults() {
+    let spec = parse_openapi(
+        br##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths:
+  /a/{id}/{plain}:
+    get:
+      operationId: styled
+      parameters:
+        - { name: id, in: path, required: true, style: matrix, explode: true, schema: { type: array, items: { type: string } } }
+        - { name: plain, in: path, required: true, schema: { type: string } }
+        - { name: tags, in: query, explode: false, schema: { type: array, items: { type: string } } }
+        - { name: ids, in: query, style: pipeDelimited, schema: { type: array, items: { type: string } } }
+        - { name: filter, in: query, style: deepObject, allowReserved: true, schema: { type: object } }
+        - { name: q, in: query, schema: { type: string } }
+        - { name: X-Ids, in: header, explode: true, schema: { type: array, items: { type: string } } }
+      responses:
+        "204": { description: none }
+"##,
+    )
+    .unwrap();
+    let facts: Vec<_> = spec.operations[0]
+        .parameters
+        .iter()
+        .map(|p| (p.name.as_str(), p.style, p.explode, p.allow_reserved))
+        .collect();
+    assert_eq!(
+        facts,
+        [
+            ("id", Some(ParameterStyle::Matrix), Some(true), false),
+            ("plain", None, None, false),
+            ("tags", None, Some(false), false),
+            ("ids", Some(ParameterStyle::PipeDelimited), None, false),
+            ("filter", Some(ParameterStyle::DeepObject), None, true),
+            ("q", None, None, false),
+            ("X-Ids", None, Some(true), false),
+        ]
+    );
 }

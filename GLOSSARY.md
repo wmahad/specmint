@@ -1,6 +1,6 @@
 # specmint
 
-specmint turns an OpenAPI spec into TypeScript files that apps and tests use: types, test-data factories, mock request handlers and validation schemas.
+specmint turns an OpenAPI spec into TypeScript files that apps and tests use: types, test-data factories, mock request handlers, validation schemas and a client.
 
 ## Language
 
@@ -43,6 +43,10 @@ _Avoid_: module suffix, file extension
 **Handler**:
 A generated MSW request handler that answers one operation with the data a test passes, or with a factory's fake data when the msw plugin's parser is `faker`.
 _Avoid_: mock, stub, route
+
+**Client**:
+The generated functions that call the API, one per operation, with typed parameters and typed results, plus the small runtime they send requests through.
+_Avoid_: SDK, API wrapper, fetcher
 
 **Filter**:
 An `include` or `exclude` entry, `{ type, pattern }`, that picks which operations and schemas every plugin generates.

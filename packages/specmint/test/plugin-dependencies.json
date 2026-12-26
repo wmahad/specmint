@@ -34,6 +34,13 @@
   },
   {
     "plugins": {
+      "ts": true,
+      "client": true
+    },
+    "error": null
+  },
+  {
+    "plugins": {
       "faker": true
     },
     "error": "plugin[faker]: needs the `ts` plugin, which is off. Switch on `ts`."
@@ -88,5 +95,20 @@
       }
     },
     "error": "plugin[msw]: needs the `ts` plugin, which is off. Switch on `ts`."
+  },
+  {
+    "plugins": {
+      "client": true
+    },
+    "error": "plugin[client]: needs the `ts` plugin, which is off. Switch on `ts`."
+  },
+  {
+    "plugins": {
+      "ts": false,
+      "client": {
+        "baseURL": "https://petstore3.swagger.io/api/v3"
+      }
+    },
+    "error": "plugin[client]: needs the `ts` plugin, which is off. Switch on `ts`."
   }
 ]
