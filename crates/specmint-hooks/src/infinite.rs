@@ -2,15 +2,15 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::Value;
 
-use specmint::adapter::{OperationNode, ParameterLocation, ParameterNode, SchemaNode};
+use specmint::adapter::{
+    OperationNode, ParameterLocation, ParameterNode, PrimitiveKind, SchemaMap, SchemaNode,
+};
 use specmint::error::{Error, Result};
 use specmint::naming::{Slot, property_key, quote};
-use specmint_plugin_ts::{
-    BodyShape, EnumShape, OperationTypeNames, enum_values_of, response_body_shape,
-};
+use specmint_plugin_ts::{OperationTypeNames, TsType};
 
-use crate::HookReturnType;
-use crate::page_type::{Ty, Types};
+use crate::page_type::{Counter, Types};
+use crate::{HookReturnType, success_codes};
 
 const DEFAULT_QUERY_PARAM: &str = "id";
 
@@ -211,12 +211,12 @@ pub struct Paging {
     pub get_next_page_param: String,
     pub get_previous_page_param: Option<String>,
     pub value_import: Option<(String, Slot)>,
-    nullable: bool,
+    omits_null: bool,
 }
 
 impl Paging {
     pub fn page_value(&self) -> String {
-        let value = if self.nullable {
+        let value = if self.omits_null {
             "pageParam ?? undefined"
         } else {
             "pageParam"
@@ -240,6 +240,7 @@ pub(crate) struct PagingInput<'s> {
     pub plugin: &'s str,
     pub infinite: &'s Infinite,
     pub types: Types<'s>,
+    pub schemas: &'s SchemaMap,
     pub names: &'s OperationTypeNames<'s>,
     pub return_type: HookReturnType,
 }
@@ -250,19 +251,12 @@ impl PagingInput<'_> {
         Some(self.paging(parameter))
     }
 
-    fn parameter_type(&self, parameter: &ParameterNode) -> Ty {
-        if let Some(values) = enum_values_of(&parameter.schema)
-            && !self.types.styles.inlines_enums()
-            && let Some(name) = self
-                .names
-                .parameter_enum(ParameterLocation::Query, &parameter.name)
-            && self.types.styles.inline_enum_shape(values) == EnumShape::TsEnum
-        {
-            return self
-                .types
-                .ts_enum(&name.name, &name.name, &name.slot, values);
-        }
-        self.types.of(&parameter.schema)
+    fn parameter_type(&self, parameter: &ParameterNode) -> TsType {
+        self.names
+            .parameter_type(ParameterLocation::Query, parameter, &self.types.names)
+            .ok()
+            .flatten()
+            .unwrap_or(TsType::Keyword("unknown"))
     }
 
     fn paging(&self, parameter: &ParameterNode) -> std::result::Result<Paging, String> {
@@ -270,38 +264,71 @@ impl PagingInput<'_> {
         let key = |name: &str| format!("plugins.{}.infinite.{name}", self.plugin);
         let name = &parameter.name;
         let target = self.parameter_type(parameter);
+        let described = self.types.describe(&target);
         let initial = &infinite.initial_page_param;
-        let mut initial_page_param = infinite.initial_literal();
+        let configured = infinite.initial_literal();
+        let refused = || {
+            format!(
+                "its `{name}` query parameter is {described}, which {} `{configured}` is not",
+                key("initialPageParam"),
+            )
+        };
+        let counter = self.types.counter(&target);
         let mut value_import = None;
-        if !target.accepts(initial) {
-            let Some(member) = target.member(initial) else {
+        let initial_page_param = match initial {
+            Value::Null => configured.clone(),
+            Value::Number(number)
+                if counter == Some(Counter::Bigint) && (number.is_i64() || number.is_u64()) =>
+            {
+                Counter::Bigint.literal(number)
+            }
+            Value::Number(number)
+                if !(number.is_i64() || number.is_u64())
+                    && is_integer(&parameter.schema, self.schemas) =>
+            {
+                return Err(refused());
+            }
+            value if self.types.accepts(value, &target) => configured.clone(),
+            value => {
+                let Some(member) = self.types.member(value, &target) else {
+                    return Err(refused());
+                };
+                let slot = match &member.schema {
+                    Some(schema) => Slot::Schema(schema.clone()),
+                    None => self
+                        .names
+                        .parameter_enum(ParameterLocation::Query, name)
+                        .map_or(Slot::Reserved, |type_name| type_name.slot.clone()),
+                };
+                value_import = Some((member.type_name.clone(), slot));
+                member.expression
+            }
+        };
+        let counter = if infinite.counts_pages() {
+            let Some(counter) = counter else {
                 return Err(format!(
-                    "its `{name}` query parameter is {}, which {} `{initial_page_param}` is not",
-                    target.describe(),
-                    key("initialPageParam"),
-                ));
-            };
-            initial_page_param = member.expression.clone();
-            value_import = Some((member.type_name.clone(), member.slot.clone()));
-        }
-        if infinite.counts_pages() {
-            if !target.is_number() {
-                return Err(format!(
-                    "the default infinite page params count pages, but its `{name}` query parameter is {}; set {} or {}",
-                    target.describe(),
+                    "the default infinite page params count pages, but its `{name}` query parameter is {described}; set {} or {}",
                     key("nextParam"),
                     key("getNextPageParam")
                 ));
-            }
+            };
             if !initial.is_number() {
                 return Err(format!(
-                    "the default infinite page params count pages from {}, which is `{}`, not a number",
+                    "the default infinite page params count pages from {}, which is `{configured}`, not a number",
                     key("initialPageParam"),
-                    infinite.initial_literal()
                 ));
             }
+            Some(counter)
+        } else {
+            None
+        };
+        let nullable = initial.is_null();
+        if parameter.required && nullable && !self.types.holds_null(&target) {
+            return Err(format!(
+                "its `{name}` query parameter is required, so no page can be asked for without it; set {} to a value",
+                key("initialPageParam")
+            ));
         }
-        let bodies = success_bodies(self.names.operation());
         for (option, path) in [
             ("nextParam", infinite.read_next_param()),
             ("previousParam", infinite.read_previous_param()),
@@ -309,7 +336,7 @@ impl PagingInput<'_> {
             let Some(path) = path else {
                 continue;
             };
-            if let Err(problem) = self.check_path(&bodies, path, &target) {
+            if let Err(problem) = self.check_path(path, &target) {
                 return Err(format!("{} `{}` {problem}", key(option), path.join(".")));
             }
         }
@@ -317,14 +344,17 @@ impl PagingInput<'_> {
             HookReturnType::Data => root.to_string(),
             HookReturnType::Full => format!("{root}.data"),
         };
-        let initial_literal = infinite.initial_literal();
+        let one = match counter {
+            Some(Counter::Bigint) => "BigInt(1)",
+            _ => "1",
+        };
         let get_next_page_param = match (&infinite.get_next_page_param, &infinite.next_param) {
             (Some(source), _) => source.clone(),
             (None, Some(path)) => format!("(lastPage) => {}", accessor(&page("lastPage"), path)),
             (None, None) => {
                 let last = page("lastPage");
                 format!(
-                    "(lastPage, _allPages, lastPageParam) => Array.isArray({last}) && {last}.length === 0 ? undefined : lastPageParam + 1"
+                    "(lastPage, _allPages, lastPageParam) => Array.isArray({last}) && {last}.length === 0 ? undefined : lastPageParam + {one}"
                 )
             }
         };
@@ -338,11 +368,10 @@ impl PagingInput<'_> {
                 accessor(&page("firstPage"), path)
             )),
             (None, None) if infinite.counts_pages() => Some(format!(
-                "(_firstPage, _allPages, firstPageParam) => firstPageParam <= {initial_literal} ? undefined : firstPageParam - 1"
+                "(_firstPage, _allPages, firstPageParam) => firstPageParam <= {initial_page_param} ? undefined : firstPageParam - {one}"
             )),
             (None, None) => None,
         };
-        let nullable = initial.is_null();
         let base = format!(
             "NonNullable<NonNullable<{}['query']>[{}]>",
             self.names.options(),
@@ -359,157 +388,99 @@ impl PagingInput<'_> {
             get_next_page_param,
             get_previous_page_param,
             value_import,
-            nullable,
+            omits_null: nullable && !parameter.required,
         })
     }
 
-    fn check_path(
-        &self,
-        bodies: &[Body],
-        path: &[String],
-        target: &Ty,
-    ) -> std::result::Result<(), String> {
-        if bodies.is_empty() {
+    fn data_type(&self, code: &str) -> TsType {
+        if matches!(code, "204" | "205") {
+            return TsType::Keyword("undefined");
+        }
+        let members = self
+            .names
+            .response_members(code, &self.types.names)
+            .unwrap_or_default();
+        TsType::Union(members.into_iter().map(|(_, ty)| ty).collect())
+    }
+
+    fn check_path(&self, path: &[String], target: &TsType) -> std::result::Result<(), String> {
+        let operation = self.names.operation();
+        let codes = success_codes(&operation.responses);
+        if codes.is_empty() {
             return Err(
                 "reads the response, but the operation declares no success response".to_string(),
             );
         }
-        if has_no_content(bodies) {
-            return Err(
-                "reads the response, but the operation's success response has no content"
-                    .to_string(),
-            );
+        let bodies: Vec<(&String, TsType)> = codes
+            .into_iter()
+            .map(|code| (code, self.data_type(code)))
+            .collect();
+        if bodies.iter().any(|(_, body)| self.types.is_any(body)) {
+            return Ok(());
         }
-        let missing = || "is not in its response".to_string();
-        for body in bodies {
-            let shapes = match body {
-                Body::NoContent => continue,
-                Body::NoSchema => {
-                    return Err(
+        let no_content = || {
+            "reads the response, but the operation's success response has no content".to_string()
+        };
+        let mut present = bodies
+            .iter()
+            .filter(|(_, body)| !matches!(body, TsType::Keyword("undefined")))
+            .peekable();
+        if present.peek().is_none() {
+            return Err(no_content());
+        }
+        for (code, body) in present {
+            let Some(leaf) = self.types.leaf(body, path) else {
+                return Err(match operation.response_content.get(*code) {
+                    None if self.reads_no_content() => no_content(),
+                    None => "reads the response, but a success response has no content".to_string(),
+                    Some(contents) if contents.iter().all(|content| content.schema.is_none()) => {
                         "reads the response, but a success response has no schema".to_string()
-                    );
-                }
-                Body::Shapes(shapes) => shapes,
+                    }
+                    Some(_) => "is not in its response".to_string(),
+                });
             };
-            for shape in shapes {
-                let Shape::Schema(schema) = shape else {
-                    return Err(missing());
-                };
-                let leaf = self.types.leaf(schema, path).ok_or_else(missing)?;
-                if !leaf.fits_in(target) {
-                    return Err(format!(
-                        "is {} in its response, but the page query parameter is {}",
-                        leaf.describe(),
-                        target.describe()
-                    ));
-                }
+            if !self.types.fits(&leaf, target) {
+                return Err(format!(
+                    "is {} in its response, but the page query parameter is {}",
+                    self.types.describe(&leaf),
+                    self.types.describe(target)
+                ));
             }
         }
         Ok(())
     }
 
     pub fn counts_past_the_end(&self) -> bool {
-        success_bodies(self.names.operation())
-            .iter()
-            .any(|body| match body {
-                Body::NoContent | Body::NoSchema => false,
-                Body::Shapes(shapes) => shapes.iter().any(|shape| match shape {
-                    Shape::Schema(schema) => !self.types.of(schema).is_list(),
-                    Shape::Unknown => false,
-                    Shape::Text | Shape::Blob => true,
-                }),
-            })
+        let operation = self.names.operation();
+        success_codes(&operation.responses)
+            .into_iter()
+            .filter(|code| operation.response_content.contains_key(*code))
+            .any(|code| !self.types.is_list(&self.data_type(code)))
     }
 
     pub fn reads_no_content(&self) -> bool {
-        has_no_content(&success_bodies(self.names.operation()))
+        let operation = self.names.operation();
+        success_codes(&operation.responses)
+            .into_iter()
+            .all(|code| !operation.response_content.contains_key(code))
     }
 }
 
-enum Shape {
-    Schema(Box<SchemaNode>),
-    Text,
-    Blob,
-    Unknown,
-}
-
-enum Body {
-    NoContent,
-    NoSchema,
-    Shapes(Vec<Shape>),
-}
-
-fn has_no_content(bodies: &[Body]) -> bool {
-    bodies.iter().all(|body| matches!(body, Body::NoContent))
-}
-
-fn success_bodies(operation: &OperationNode) -> Vec<Body> {
-    let success: Vec<&String> = operation
-        .responses
-        .keys()
-        .filter(|code| code.starts_with('2'))
-        .collect();
-    let codes = if success.is_empty() {
-        operation
-            .responses
-            .keys()
-            .filter(|code| code.as_str() == "default")
-            .collect()
-    } else {
-        success
-    };
-    codes
-        .into_iter()
-        .map(|code| body(operation, code))
-        .collect()
-}
-
-fn body(operation: &OperationNode, code: &str) -> Body {
-    let Some(contents) = operation
-        .response_content
-        .get(code)
-        .filter(|contents| !contents.is_empty())
-    else {
-        return Body::NoContent;
-    };
-    let typed: Vec<_> = contents
-        .iter()
-        .filter_map(|content| Some((content, content.schema.as_ref()?)))
-        .collect();
-    let written = |shape: BodyShape<'_>| match shape {
-        BodyShape::Schema(schema) | BodyShape::Form(schema) => {
-            Shape::Schema(Box::new(schema.without_write_only()))
+fn is_integer(schema: &SchemaNode, schemas: &SchemaMap) -> bool {
+    let mut current = schema;
+    for _ in 0..=schemas.len() {
+        match current {
+            SchemaNode::Ref { name } => match schemas.get(name) {
+                Some(next) => current = next,
+                None => return false,
+            },
+            SchemaNode::Primitive { primitive, .. } => {
+                return *primitive == PrimitiveKind::Integer;
+            }
+            _ => return false,
         }
-        BodyShape::Text => Shape::Text,
-        BodyShape::Blob => Shape::Blob,
-        BodyShape::Unknown => Shape::Unknown,
-    };
-    match typed.as_slice() {
-        [] => Body::NoSchema,
-        [_] => {
-            let Some(declared) = operation.responses.get(code) else {
-                return Body::NoSchema;
-            };
-            let shape = operation.status_content(code).map(|content| {
-                response_body_shape(
-                    &content.media_type(),
-                    content.schema.as_ref().unwrap_or(declared),
-                )
-            });
-            Body::Shapes(vec![match shape {
-                Some(BodyShape::Text) => Shape::Text,
-                Some(BodyShape::Blob) => Shape::Blob,
-                _ => written(BodyShape::Schema(declared)),
-            }])
-        }
-        many => Body::Shapes(
-            many.iter()
-                .map(|(content, schema)| {
-                    written(response_body_shape(&content.media_type(), schema))
-                })
-                .collect(),
-        ),
     }
+    false
 }
 
 fn accessor(root: &str, path: &[String]) -> String {

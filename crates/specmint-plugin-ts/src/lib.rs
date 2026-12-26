@@ -25,6 +25,10 @@ use specmint::naming::{
 };
 use specmint::plugin::{OutputFile, Plugin, PluginContext};
 
+mod shape;
+
+pub use shape::{ArrayForm, EnumMember, ObjectField, ObjectType, TaggedType, TsType};
+
 pub struct TsPlugin;
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -584,6 +588,7 @@ pub struct SchemaTypeNames<'a> {
     expanding: Option<&'a Expanding<'a>>,
     widened: Rc<Cell<bool>>,
     used_refs: Option<Rc<RefCell<IndexSet<String>>>>,
+    local_enum: Option<(&'a str, &'a TsType)>,
 }
 
 impl<'a> SchemaTypeNames<'a> {
@@ -601,6 +606,7 @@ impl<'a> SchemaTypeNames<'a> {
             expanding: None,
             widened: Rc::default(),
             used_refs: None,
+            local_enum: None,
         }
     }
 
@@ -637,6 +643,42 @@ impl<'a> SchemaTypeNames<'a> {
 
     pub fn type_expression(&self, schema: &SchemaNode) -> Result<String> {
         schema_to_ts(schema, self, false)
+    }
+
+    pub fn type_of(&self, schema: &SchemaNode) -> Result<TsType> {
+        schema_to_type(schema, self, false)
+    }
+
+    pub fn declaration_of(&self, schema_name: &str) -> Result<Option<TsType>> {
+        let Some(schema) = self.schemas.get(schema_name) else {
+            return Ok(None);
+        };
+        let type_name = self.naming.schema_type_name(schema_name);
+        let ty = match (schema, self.styles.enum_shape(schema_name, schema)) {
+            (SchemaNode::Enum { values, .. }, Some(EnumShape::TsEnum)) => {
+                let members =
+                    self.styles
+                        .enum_members(self.naming, schema_name, &type_name, values);
+                enum_union(&type_name, Some(schema_name), values, &members)
+            }
+            (SchemaNode::Enum { values, .. }, Some(EnumShape::AsConstObject)) => {
+                literal_union(values)
+            }
+            (
+                SchemaNode::Object {
+                    nullable: false, ..
+                },
+                _,
+            ) if self.styles.syntax(schema_name) == ObjectSyntax::Interface => {
+                TsType::Object(Box::new(object_interface_type(schema, self, false)?))
+            }
+            _ => schema_to_type(schema, self, false)?,
+        };
+        Ok(Some(ty))
+    }
+
+    pub fn print(&self, ty: &TsType) -> String {
+        ty.print(self.styles.optional)
     }
 
     fn record_ref(&self, schema_name: &str) {
@@ -700,11 +742,7 @@ impl<'a> SchemaTypeNames<'a> {
             .styles
             .enum_members(self.naming, schema_name, &type_name, values)
             .swap_remove(position);
-        Some(if member.starts_with('\'') {
-            format!("{type_name}[{member}]")
-        } else {
-            format!("{type_name}.{member}")
-        })
+        Some(member_expression(&type_name, &member))
     }
 
     pub fn reference_adds_null(&self, schema_name: &str) -> bool {
@@ -1405,6 +1443,71 @@ impl<'a> OperationTypeNames<'a> {
             .iter()
             .map(|(type_name, _)| type_name)
             .find(|type_name| &type_name.name == name)
+    }
+
+    pub fn parameter_type(
+        &self,
+        location: ParameterLocation,
+        parameter: &ParameterNode,
+        schema_types: &SchemaTypeNames<'_>,
+    ) -> Result<Option<TsType>> {
+        let inline_enums = schema_types.styles.inlines_enums();
+        self.param_group(location)
+            .map(|group| parameter_type(group, parameter, schema_types, inline_enums))
+            .transpose()
+    }
+
+    pub fn response_members(
+        &self,
+        code: &str,
+        schema_types: &SchemaTypeNames<'_>,
+    ) -> Result<Vec<(String, TsType)>> {
+        let Some(status) = self.statuses.iter().find(|status| status.code == code) else {
+            return Ok(Vec::new());
+        };
+        let reused = |type_name: &TypeName| {
+            type_name.reused_component().map(|component| {
+                let ty = TsType::Reference {
+                    printed: type_name.name.clone(),
+                    target: component.to_string(),
+                };
+                (type_name.name.clone(), ty)
+            })
+        };
+        if !status.variants.is_empty() {
+            return status
+                .variants
+                .iter()
+                .map(|variant| match reused(&variant.type_name) {
+                    Some(member) => Ok(member),
+                    None => Ok((
+                        variant.name.clone(),
+                        variant_type(variant.shape, schema_types, None)?,
+                    )),
+                })
+                .collect();
+        }
+        if let Some(member) = reused(&status.type_name) {
+            return Ok(vec![member]);
+        }
+        let error_code = match (
+            collect_error_code_values(status.schema),
+            &status.error_code,
+            schema_types.styles.inlines_enums(),
+        ) {
+            (Some(values), Some(name), false) => {
+                Some(inline_enum_type(name, &values, schema_types))
+            }
+            _ => None,
+        };
+        let ty = status_type(
+            status,
+            schema_types,
+            error_code
+                .as_ref()
+                .map(|(reference, ty)| (reference.as_str(), ty)),
+        )?;
+        Ok(vec![(status.name.clone(), ty)])
     }
 
     pub fn options(&self) -> &str {
@@ -2352,6 +2455,30 @@ impl TsOptions {
     }
 }
 
+fn variant_type(
+    shape: BodyShape<'_>,
+    schema_types: &SchemaTypeNames<'_>,
+    request_strip_readonly: Option<bool>,
+) -> Result<TsType> {
+    let strip_readonly = request_strip_readonly.unwrap_or(false);
+    match shape {
+        BodyShape::Schema(schema) if request_strip_readonly.is_some() => {
+            schema_to_type(schema, schema_types, strip_readonly)
+        }
+        BodyShape::Schema(schema) => {
+            schema_to_type(&schema.without_write_only(), schema_types, false)
+        }
+        BodyShape::Form(schema) => {
+            schema_to_type(schema, &schema_types.with_binary_as_blob(), strip_readonly)
+        }
+        BodyShape::Unknown => Ok(TsType::Keyword(
+            schema_types.styles.mapping.empty_schema.as_str(),
+        )),
+        BodyShape::Text => Ok(TsType::Keyword("string")),
+        BodyShape::Blob => Ok(TsType::Keyword("Blob")),
+    }
+}
+
 fn write_content_variants(
     out: &mut String,
     variants: &[ContentVariant<'_>],
@@ -2359,30 +2486,12 @@ fn write_content_variants(
     request_strip_readonly: Option<bool>,
     emit: &OperationEmit<'_>,
 ) -> Result<()> {
-    let strip_readonly = request_strip_readonly.unwrap_or(false);
     for variant in variants
         .iter()
         .filter(|variant| emit.keeps(&variant.type_name))
     {
-        let ts = match variant.shape {
-            BodyShape::Schema(schema) if request_strip_readonly.is_some() => {
-                schema_to_ts(schema, schema_types, strip_readonly)?
-            }
-            BodyShape::Schema(schema) => {
-                schema_to_ts(&schema.without_write_only(), schema_types, false)?
-            }
-            BodyShape::Form(schema) => {
-                schema_to_ts(schema, &schema_types.with_binary_as_blob(), strip_readonly)?
-            }
-            BodyShape::Unknown => schema_types
-                .styles
-                .mapping
-                .empty_schema
-                .as_str()
-                .to_string(),
-            BodyShape::Text => "string".to_string(),
-            BodyShape::Blob => "Blob".to_string(),
-        };
+        let ty = variant_type(variant.shape, schema_types, request_strip_readonly)?;
+        let ts = schema_types.print(&ty);
         let _ = writeln!(out, "{}type {} = {ts};", emit.export, variant.name);
         out.push('\n');
     }
@@ -2494,14 +2603,15 @@ fn write_param_group(
 ) -> Result<()> {
     let mut fields = Vec::new();
     for p in parameters.iter().filter(|p| p.location == group.location) {
-        let ts = match (enum_values_of(&p.schema), group.enums.get(&p.name)) {
-            (Some(values), Some(enum_name)) if !emit.inline_enums => {
-                let reference = write_inline_enum(out, enum_name, values, schema_types, emit)?;
-                out.push('\n');
-                reference
-            }
-            _ => schema_to_ts(&p.schema, schema_types, false)?,
-        };
+        if let (Some(values), Some(enum_name)) =
+            (enum_values_of(&p.schema), group.enums.get(&p.name))
+            && !emit.inline_enums
+        {
+            write_inline_enum(out, enum_name, values, schema_types, emit)?;
+            out.push('\n');
+        }
+        let ty = parameter_type(group, p, schema_types, emit.inline_enums)?;
+        let ts = schema_types.print(&ty);
         fields.push((p.name.as_str(), !p.required, ts));
     }
 
@@ -2520,6 +2630,85 @@ fn write_param_group(
     Ok(())
 }
 
+fn parameter_type(
+    group: &ParamGroup,
+    parameter: &ParameterNode,
+    schema_types: &SchemaTypeNames<'_>,
+    inline_enums: bool,
+) -> Result<TsType> {
+    match (
+        enum_values_of(&parameter.schema),
+        group.enums.get(&parameter.name),
+    ) {
+        (Some(values), Some(enum_name)) if !inline_enums => {
+            let (printed, ty) = inline_enum_type(enum_name, values, schema_types);
+            Ok(TsType::Declared {
+                printed,
+                ty: Box::new(ty),
+            })
+        }
+        _ => schema_to_type(&parameter.schema, schema_types, false),
+    }
+}
+
+fn inline_enum_type(
+    type_name: &str,
+    values: &[EnumValue],
+    schema_types: &SchemaTypeNames<'_>,
+) -> (String, TsType) {
+    let styles = schema_types.styles;
+    match styles.inline_enum_shape(values) {
+        EnumShape::AsConstObject => (styles.enum_key_type_name(type_name), literal_union(values)),
+        EnumShape::TsEnum => {
+            let members = styles.enum_members(schema_types.naming, type_name, type_name, values);
+            (
+                type_name.to_string(),
+                enum_union(type_name, None, values, &members),
+            )
+        }
+        EnumShape::LiteralType => (type_name.to_string(), literal_union(values)),
+    }
+}
+
+fn status_type(
+    status: &StatusType<'_>,
+    schema_types: &SchemaTypeNames<'_>,
+    error_code: Option<(&str, &TsType)>,
+) -> Result<TsType> {
+    let written = |schema: &SchemaNode, schema_types: &SchemaTypeNames<'_>| {
+        let schema = match error_code {
+            Some((reference, _)) => rewrite_error_code_refs(schema, reference).without_write_only(),
+            None => schema.without_write_only(),
+        };
+        let schema_types = SchemaTypeNames {
+            local_enum: error_code,
+            ..schema_types.clone()
+        };
+        schema_to_type(&schema, &schema_types, false)
+    };
+    if status.variants.is_empty() {
+        return if status.blob {
+            written(status.schema, &schema_types.with_binary_as_blob())
+        } else {
+            written(status.schema, schema_types)
+        };
+    }
+    let mut seen = IndexSet::new();
+    let mut members = Vec::new();
+    for variant in &status.variants {
+        let member = match variant.shape {
+            BodyShape::Schema(schema) | BodyShape::Form(schema) => written(schema, schema_types)?,
+            BodyShape::Unknown => TsType::Keyword("unknown"),
+            BodyShape::Text => TsType::Keyword("string"),
+            BodyShape::Blob => TsType::Keyword("Blob"),
+        };
+        if seen.insert(schema_types.print(&member)) {
+            members.push(member);
+        }
+    }
+    Ok(TsType::Union(members))
+}
+
 fn write_response_type(
     out: &mut String,
     status: &StatusType<'_>,
@@ -2536,40 +2725,19 @@ fn write_response_type(
         (Some(values), Some(error_code_name), false) => {
             let reference = write_inline_enum(out, error_code_name, &values, schema_types, emit)?;
             out.push('\n');
-            Some(reference)
+            let (_, ty) = inline_enum_type(error_code_name, &values, schema_types);
+            Some((reference, ty))
         }
         _ => None,
     };
-    let written = |schema: &SchemaNode, schema_types: &SchemaTypeNames<'_>| {
-        let schema = match &error_code {
-            Some(reference) => rewrite_error_code_refs(schema, reference).without_write_only(),
-            None => schema.without_write_only(),
-        };
-        schema_to_ts(&schema, schema_types, false)
-    };
-    let ts = if status.variants.is_empty() {
-        if status.blob {
-            written(status.schema, &schema_types.with_binary_as_blob())?
-        } else {
-            written(status.schema, schema_types)?
-        }
-    } else {
-        let members = status
-            .variants
-            .iter()
-            .map(|variant| {
-                Ok(match variant.shape {
-                    BodyShape::Schema(schema) | BodyShape::Form(schema) => {
-                        written(schema, schema_types)?
-                    }
-                    BodyShape::Unknown => "unknown".to_string(),
-                    BodyShape::Text => "string".to_string(),
-                    BodyShape::Blob => "Blob".to_string(),
-                })
-            })
-            .collect::<Result<IndexSet<String>>>()?;
-        Vec::from_iter(members).join(" | ")
-    };
+    let ty = status_type(
+        status,
+        schema_types,
+        error_code
+            .as_ref()
+            .map(|(reference, ty)| (reference.as_str(), ty)),
+    )?;
+    let ts = schema_types.print(&ty);
     let _ = writeln!(out, "{export}type {type_name} = {ts};");
     out.push('\n');
     Ok(())
@@ -2648,7 +2816,7 @@ fn write_ts_enum(
     let _ = writeln!(out, "}}");
 }
 
-pub fn enum_values_of(schema: &SchemaNode) -> Option<&[EnumValue]> {
+fn enum_values_of(schema: &SchemaNode) -> Option<&[EnumValue]> {
     match schema {
         SchemaNode::Enum { values, .. } => Some(values.as_slice()),
         SchemaNode::AllOf { items, .. } if items.len() == 1 => enum_values_of(&items[0]),
@@ -2801,22 +2969,26 @@ fn write_declaration(
             },
             _,
         ) if schema_types.styles.syntax(schema_name) == ObjectSyntax::Interface => {
-            let body = object_interface_body(schema, schema_types, false)?;
-            let _ = writeln!(out, "export interface {type_name} {body}");
+            if let Some(ty) = schema_types.declaration_of(schema_name)? {
+                let body = schema_types.print(&ty);
+                let _ = writeln!(out, "export interface {type_name} {body}");
+            }
         }
         _ => {
-            let ts = schema_to_ts(schema, schema_types, false)?;
-            let _ = writeln!(out, "export type {type_name} = {ts};");
+            if let Some(ty) = schema_types.declaration_of(schema_name)? {
+                let ts = schema_types.print(&ty);
+                let _ = writeln!(out, "export type {type_name} = {ts};");
+            }
         }
     }
     Ok(())
 }
 
-fn object_interface_body(
+fn object_interface_type(
     schema: &SchemaNode,
     schema_types: &SchemaTypeNames<'_>,
     strip_readonly: bool,
-) -> Result<String> {
+) -> Result<ObjectType> {
     let SchemaNode::Object {
         properties,
         required,
@@ -2832,77 +3004,121 @@ fn object_interface_body(
         ));
     };
 
-    object_body(
+    let mut object = object_type(
         properties,
         required,
         readonly_properties,
         additional_properties.as_deref(),
         schema_types,
         strip_readonly,
-    )
+    )?;
+    object.interface = true;
+    Ok(object)
 }
 
-fn object_body(
+fn object_type(
     properties: &IndexMap<String, SchemaNode>,
     required: &[String],
     readonly_properties: &[String],
     additional_properties: Option<&SchemaNode>,
     schema_types: &SchemaTypeNames<'_>,
     strip_readonly: bool,
-) -> Result<String> {
-    let mut body = String::from("{\n");
+) -> Result<ObjectType> {
     let mut fields = Vec::new();
     for (prop, prop_schema) in properties {
         if strip_readonly && readonly_properties.iter().any(|r| r == prop) {
             continue;
         }
-        let optional = !required.iter().any(|r| r == prop);
-        let ts = schema_to_ts(prop_schema, schema_types, strip_readonly)?;
-        let key = property_key(prop);
-        if let Some(desc) = prop_schema_description(prop_schema) {
-            let _ = writeln!(body, "  /**");
-            let _ = writeln!(body, "   * {desc}");
-            let _ = writeln!(body, "   */");
+        fields.push(ObjectField {
+            name: prop.clone(),
+            key: property_key(prop),
+            optional: !required.iter().any(|r| r == prop),
+            ty: schema_to_type(prop_schema, schema_types, strip_readonly)?,
+            description: prop_schema_description(prop_schema).map(str::to_string),
+        });
+    }
+    let index = match additional_properties {
+        Some(SchemaNode::Unknown { .. }) => Some(TsType::Keyword(
+            schema_types.styles.mapping.unknown.as_str(),
+        )),
+        Some(additional) => {
+            let additional = schema_to_type(additional, schema_types, strip_readonly)?;
+            Some(index_type(additional, &fields, schema_types))
         }
-        let _ = writeln!(
-            body,
-            "  {};",
-            schema_types.styles.optional.field(&key, &ts, optional)
-        );
-        fields.push((optional, ts));
-    }
-    if let Some(additional) = additional_properties {
-        let ts = match additional {
-            SchemaNode::Unknown { .. } => schema_types.styles.mapping.unknown.as_str().to_string(),
-            other => schema_to_ts(other, schema_types, strip_readonly)?,
-        };
-        let index = index_type(ts, &fields, schema_types);
-        let _ = writeln!(body, "  [key: string]: {index};");
-    }
-    body.push('}');
-    Ok(body)
+        None => None,
+    };
+    Ok(ObjectType {
+        fields,
+        index,
+        interface: false,
+    })
 }
 
 fn index_type(
-    additional: String,
-    fields: &[(bool, String)],
+    additional: TsType,
+    fields: &[ObjectField],
     schema_types: &SchemaTypeNames<'_>,
-) -> String {
-    if additional == "any" || additional == "unknown" {
+) -> TsType {
+    let printed = schema_types.print(&additional);
+    if printed == "any" || printed == "unknown" {
         return additional;
     }
-    let nullable_additional = additional.strip_suffix(" | null").map(str::to_string);
+    let nullable_additional = printed.strip_suffix(" | null").map(str::to_string);
+    let mut seen = vec![printed];
     let mut parts = vec![additional];
-    for (_, ts) in fields {
-        if !parts.contains(ts) && nullable_additional.as_ref() != Some(ts) {
-            parts.push(ts.clone());
+    for field in fields {
+        let ts = schema_types.print(&field.ty);
+        if !seen.contains(&ts) && nullable_additional.as_ref() != Some(&ts) {
+            seen.push(ts);
+            parts.push(field.ty.clone());
             schema_types.widened.set(true);
         }
     }
-    if fields.iter().any(|(optional, _)| *optional) {
-        parts.push("undefined".into());
+    if fields.iter().any(|field| field.optional) {
+        parts.push(TsType::Keyword("undefined"));
     }
-    parts.join(" | ")
+    TsType::Union(parts)
+}
+
+fn member_expression(type_name: &str, member: &str) -> String {
+    if member.starts_with('\'') {
+        format!("{type_name}[{member}]")
+    } else {
+        format!("{type_name}.{member}")
+    }
+}
+
+fn enum_union(
+    type_name: &str,
+    schema: Option<&str>,
+    values: &[EnumValue],
+    members: &[String],
+) -> TsType {
+    TsType::Union(
+        values
+            .iter()
+            .zip(members)
+            .map(|(value, member)| {
+                TsType::Member(Box::new(EnumMember {
+                    type_name: type_name.to_string(),
+                    schema: schema.map(str::to_string),
+                    expression: member_expression(type_name, member),
+                    value: value.clone(),
+                }))
+            })
+            .collect(),
+    )
+}
+
+fn literal_union(values: &[EnumValue]) -> TsType {
+    TsType::Union(
+        values
+            .iter()
+            .filter(|value| !matches!(value, EnumValue::Null))
+            .cloned()
+            .map(TsType::Literal)
+            .collect(),
+    )
 }
 
 fn schema_to_ts(
@@ -2910,6 +3126,14 @@ fn schema_to_ts(
     schema_types: &SchemaTypeNames<'_>,
     strip_readonly: bool,
 ) -> Result<String> {
+    Ok(schema_types.print(&schema_to_type(schema, schema_types, strip_readonly)?))
+}
+
+fn schema_to_type(
+    schema: &SchemaNode,
+    schema_types: &SchemaTypeNames<'_>,
+    strip_readonly: bool,
+) -> Result<TsType> {
     let schemas = schema_types.schemas;
     match schema {
         SchemaNode::Ref { name } => {
@@ -2927,14 +3151,22 @@ fn schema_to_ts(
                     ..schema_types.clone()
                 };
                 let widened = schema_types.widened.get();
-                let expanded = schema_to_ts(resolved, &inner, true);
+                let expanded = schema_to_type(resolved, &inner, true);
                 schema_types.widened.set(widened);
                 return expanded;
             }
-            Ok(nullable_type(
-                &schema_types.render_ref(name),
-                schema_types.reference_adds_null(name),
-            ))
+            let printed = schema_types.render_ref(name);
+            let reference = match schema_types.local_enum {
+                Some((local, ty)) if local == name => TsType::Declared {
+                    printed,
+                    ty: Box::new(ty.clone()),
+                },
+                _ => TsType::Reference {
+                    printed,
+                    target: name.clone(),
+                },
+            };
+            Ok(reference.nullable(schema_types.reference_adds_null(name)))
         }
         SchemaNode::Primitive {
             primitive: PrimitiveKind::String,
@@ -2942,7 +3174,7 @@ fn schema_to_ts(
             nullable,
             ..
         } if schema_types.binary_as_blob && format == "binary" => {
-            Ok(nullable_type("Blob", *nullable))
+            Ok(TsType::Keyword("Blob").nullable(*nullable))
         }
         SchemaNode::Primitive {
             primitive,
@@ -2961,19 +3193,23 @@ fn schema_to_ts(
                 PrimitiveKind::Boolean => "boolean",
                 PrimitiveKind::Null => "null",
             };
-            Ok(nullable_type(base, *nullable))
+            Ok(TsType::Keyword(base).nullable(*nullable))
         }
         SchemaNode::Array {
             items, nullable, ..
         } => {
-            let inner = schema_to_ts(items, schema_types, strip_readonly)?;
+            let inner = schema_to_type(items, schema_types, strip_readonly)?;
             let shape = item_shape(items, schema_types, strip_readonly);
-            let array_ty = match (schema_types.styles.array, shape) {
-                (ArrayType::Generic, _) => format!("Array<{inner}>"),
-                (ArrayType::Array, ArrayItemShape::UnionOrIntersection) => format!("({inner})[]"),
-                (ArrayType::Array, ArrayItemShape::Plain) => format!("{inner}[]"),
+            let form = match (schema_types.styles.array, shape) {
+                (ArrayType::Generic, _) => ArrayForm::Generic,
+                (ArrayType::Array, ArrayItemShape::UnionOrIntersection) => ArrayForm::Grouped,
+                (ArrayType::Array, ArrayItemShape::Plain) => ArrayForm::Suffix,
             };
-            Ok(nullable_type(&array_ty, *nullable))
+            Ok(TsType::Array {
+                items: Box::new(inner),
+                form,
+            }
+            .nullable(*nullable))
         }
         SchemaNode::Object {
             properties,
@@ -2985,21 +3221,21 @@ fn schema_to_ts(
             ..
         } => {
             if properties.is_empty() {
-                let unknown = schema_types.styles.mapping.unknown.as_str();
+                let unknown = TsType::Keyword(schema_types.styles.mapping.unknown.as_str());
                 if let Some(additional) = additional_properties {
                     match additional.as_ref() {
                         SchemaNode::Unknown { .. } => {
-                            return Ok(nullable_type(unknown, *nullable));
+                            return Ok(unknown.nullable(*nullable));
                         }
                         other => {
-                            let ts = schema_to_ts(other, schema_types, strip_readonly)?;
-                            return Ok(nullable_type(&format!("Record<string, {ts}>"), *nullable));
+                            let value = schema_to_type(other, schema_types, strip_readonly)?;
+                            return Ok(TsType::Record(Box::new(value)).nullable(*nullable));
                         }
                     }
                 }
-                return Ok(nullable_type(unknown, *nullable));
+                return Ok(unknown.nullable(*nullable));
             }
-            let body = object_body(
+            let body = object_type(
                 properties,
                 required,
                 readonly_properties,
@@ -3007,44 +3243,44 @@ fn schema_to_ts(
                 schema_types,
                 strip_readonly,
             )?;
-            Ok(nullable_type(&body, *nullable))
+            Ok(TsType::Object(Box::new(body)).nullable(*nullable))
         }
         SchemaNode::Enum {
             values, nullable, ..
         } => {
-            let parts: Vec<String> = values
-                .iter()
-                .map(|v| match v {
-                    EnumValue::String(s) => quote(s),
-                    EnumValue::Number(n) => n.to_string(),
-                    EnumValue::Bool(b) => b.to_string(),
-                    EnumValue::Null => "null".into(),
-                })
-                .collect();
-            let union = if parts.is_empty() {
-                "never".into()
+            let union = if values.is_empty() {
+                TsType::Keyword("never")
             } else {
-                parts.join(" | ")
+                TsType::Union(
+                    values
+                        .iter()
+                        .map(|value| match value {
+                            EnumValue::Null => TsType::Keyword("null"),
+                            EnumValue::String(_) | EnumValue::Number(_) | EnumValue::Bool(_) => {
+                                TsType::Literal(value.clone())
+                            }
+                        })
+                        .collect(),
+                )
             };
-            Ok(nullable_type(&union, *nullable))
+            Ok(union.nullable(*nullable))
         }
         SchemaNode::AllOf { items, nullable } => {
             if items.len() == 1 {
-                let ts = schema_to_ts(&items[0], schema_types, strip_readonly)?;
-                return Ok(nullable_type(&ts, *nullable));
+                let ty = schema_to_type(&items[0], schema_types, strip_readonly)?;
+                return Ok(ty.nullable(*nullable));
             }
             let merged = merge_adjacent_allof_objects(items);
             let parts = merged
                 .iter()
                 .map(|i| {
-                    let ts = schema_to_ts(i, schema_types, strip_readonly)?;
-                    Ok(match item_shape(i, schema_types, strip_readonly) {
-                        ArrayItemShape::UnionOrIntersection => format!("({ts})"),
-                        ArrayItemShape::Plain => ts,
-                    })
+                    let ty = schema_to_type(i, schema_types, strip_readonly)?;
+                    let grouped = item_shape(i, schema_types, strip_readonly)
+                        == ArrayItemShape::UnionOrIntersection;
+                    Ok((ty, grouped))
                 })
                 .collect::<Result<Vec<_>>>()?;
-            Ok(nullable_type(&parts.join(" & "), *nullable))
+            Ok(TsType::Intersection(parts).nullable(*nullable))
         }
         SchemaNode::OneOf {
             items,
@@ -3069,11 +3305,7 @@ fn schema_to_ts(
                 })
                 .collect();
             if non_null.is_empty() {
-                return Ok(if saw_null {
-                    "null".into()
-                } else {
-                    "never".into()
-                });
+                return Ok(TsType::Keyword(if saw_null { "null" } else { "never" }));
             }
             let parts = discriminated_union_parts(
                 &non_null,
@@ -3081,9 +3313,11 @@ fn schema_to_ts(
                 schema_types,
                 strip_readonly,
             )?;
-            Ok(nullable_type(&parts.join(" | "), saw_null))
+            Ok(TsType::Union(parts).nullable(saw_null))
         }
-        SchemaNode::Unknown { .. } => Ok(schema_types.styles.mapping.empty_schema.as_str().into()),
+        SchemaNode::Unknown { .. } => Ok(TsType::Keyword(
+            schema_types.styles.mapping.empty_schema.as_str(),
+        )),
     }
 }
 
@@ -3179,11 +3413,11 @@ fn discriminated_union_parts(
     discriminator: Option<&Discriminator>,
     schema_types: &SchemaTypeNames<'_>,
     strip_readonly: bool,
-) -> Result<Vec<String>> {
+) -> Result<Vec<TsType>> {
     items
         .iter()
         .map(|item| {
-            let base = schema_to_ts(item, schema_types, strip_readonly)?;
+            let base = schema_to_type(item, schema_types, strip_readonly)?;
             let Some(disc) = discriminator else {
                 return Ok(base);
             };
@@ -3191,16 +3425,21 @@ fn discriminated_union_parts(
                 MemberTag::Free => return Ok(base),
                 MemberTag::Narrow(values) | MemberTag::Conflict(values) => values,
             };
-            let tag = schema_types.tag_type(item, &disc.property_name, &values);
-            Ok(format!(
-                "({base} & {{ {}: {tag} }})",
-                property_key(&disc.property_name)
-            ))
+            let printed = schema_types.tag_type(item, &disc.property_name, &values);
+            Ok(TsType::Tagged(Box::new(TaggedType {
+                base,
+                property: disc.property_name.clone(),
+                key: property_key(&disc.property_name),
+                tag: TsType::Declared {
+                    printed,
+                    ty: Box::new(literal_union(&values)),
+                },
+            })))
         })
         .collect()
 }
 
-pub fn merge_adjacent_allof_objects(items: &[SchemaNode]) -> Vec<SchemaNode> {
+fn merge_adjacent_allof_objects(items: &[SchemaNode]) -> Vec<SchemaNode> {
     let mut out: Vec<SchemaNode> = Vec::new();
     for item in items {
         match (out.last_mut(), item) {

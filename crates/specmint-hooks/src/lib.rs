@@ -1,6 +1,7 @@
 mod infinite;
 mod page_type;
 
+use indexmap::IndexMap;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -15,7 +16,7 @@ use specmint_plugin_client::{
     result_type_arguments, runtime_file, sends_body,
 };
 use specmint_plugin_ts::{
-    LocalOperationTypes, OperationTypeNames, OperationTypes, TsOptions, TypeStyles,
+    LocalOperationTypes, OperationTypeNames, OperationTypes, SchemaTypeNames, TsOptions, TypeStyles,
 };
 
 use infinite::PagingInput;
@@ -161,15 +162,6 @@ impl QueryVariant {
             Self::Suspense => "Suspense",
             Self::Infinite => "Infinite",
             Self::SuspenseInfinite => "SuspenseInfinite",
-        }
-    }
-
-    fn index(self) -> usize {
-        match self {
-            Self::Query => 0,
-            Self::Suspense => 1,
-            Self::Infinite => 2,
-            Self::SuspenseInfinite => 3,
         }
     }
 }
@@ -364,7 +356,7 @@ impl HookNames {
     }
 
     pub fn query(&self, variant: QueryVariant) -> &QueryNames {
-        &self.queries[variant.index()]
+        &self.queries[variant as usize]
     }
 }
 
@@ -688,22 +680,23 @@ fn key_url(path: &str) -> String {
     url
 }
 
-pub fn streaming_media_type(operation: &OperationNode) -> Option<String> {
-    let success: Vec<&String> = operation
-        .response_content
+fn success_codes<T>(responses: &IndexMap<String, T>) -> Vec<&String> {
+    let success: Vec<&String> = responses
         .keys()
         .filter(|code| code.starts_with('2'))
         .collect();
-    let codes: Vec<&String> = if success.is_empty() {
-        operation
-            .response_content
+    if success.is_empty() {
+        responses
             .keys()
             .filter(|code| code.as_str() == "default")
             .collect()
     } else {
         success
-    };
-    codes
+    }
+}
+
+pub fn streaming_media_type(operation: &OperationNode) -> Option<String> {
+    success_codes(&operation.response_content)
         .into_iter()
         .flat_map(|code| &operation.response_content[code])
         .map(|content| content.media_type().essence().to_string())
@@ -740,14 +733,17 @@ pub struct HookCore<'a> {
     ts: TsOptions,
     styles: TypeStyles,
     mapping: TypeMapping,
+    pagings: Vec<Option<PagingOutcome>>,
 }
+
+type PagingOutcome = std::result::Result<Paging, String>;
 
 impl<'a> HookCore<'a> {
     pub fn new(ctx: &PluginContext<'a>, settings: HookSettings) -> Result<Self> {
         let client = ClientOptions::from_config(ctx.config)?;
         check_return_type(settings.plugin, settings.return_type, client.return_type)?;
         let ts = TsOptions::from_config(ctx.config)?;
-        Ok(Self {
+        let mut core = Self {
             settings,
             ts_file: ts.output.path.clone(),
             styles: ts.styles()?,
@@ -759,7 +755,17 @@ impl<'a> HookCore<'a> {
             operations: &ctx.spec.operations,
             spec: ctx.spec,
             mapping: ctx.config.adapter.type_mapping(),
-        })
+            pagings: Vec::new(),
+        };
+        core.pagings = core
+            .operation_types
+            .iter()
+            .map(|types| match classify(&core.settings, types.operation()) {
+                Ok((HookKind::Query, _)) => core.paging_input(types)?.resolve(),
+                _ => None,
+            })
+            .collect();
+        Ok(core)
     }
 
     fn paging_input<'s>(&'s self, names: &'s OperationTypeNames<'a>) -> Option<PagingInput<'s>> {
@@ -767,10 +773,9 @@ impl<'a> HookCore<'a> {
             plugin: self.settings.plugin,
             infinite: self.settings.infinite.as_ref()?,
             types: Types {
-                naming: self.naming,
-                styles: &self.styles,
-                schemas: &self.spec.schemas,
+                names: SchemaTypeNames::new(self.naming, &self.styles, &self.spec.schemas),
             },
+            schemas: &self.spec.schemas,
             names,
             return_type: self.settings.return_type,
         })
@@ -784,13 +789,10 @@ impl<'a> HookCore<'a> {
             let Ok((kind, group)) = classify(&self.settings, operation) else {
                 continue;
             };
-            let paging = match kind {
-                HookKind::Query => self
-                    .paging_input(types)
-                    .and_then(|input| input.resolve())
-                    .and_then(std::result::Result::ok),
-                HookKind::Mutation => None,
-            };
+            let paging = self.pagings[index]
+                .as_ref()
+                .and_then(|outcome| outcome.as_ref().ok())
+                .cloned();
             let mut operation = HookOperation {
                 index,
                 types,
@@ -897,15 +899,9 @@ impl<'a> HookCore<'a> {
             })
             .collect();
         let mut matched = false;
-        for types in self.operation_types.iter() {
+        for (types, paging) in self.operation_types.iter().zip(&self.pagings) {
             let operation = types.operation();
-            let Ok((HookKind::Query, _)) = classify(&self.settings, operation) else {
-                continue;
-            };
-            let Some(input) = self.paging_input(types) else {
-                continue;
-            };
-            let Some(paging) = input.resolve() else {
+            let (Some(paging), Some(input)) = (paging, self.paging_input(types)) else {
                 continue;
             };
             matched = true;

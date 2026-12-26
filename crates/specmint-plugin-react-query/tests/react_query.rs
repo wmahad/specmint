@@ -539,7 +539,7 @@ fn infinite_queries_that_would_not_type_check_are_reported_and_left_out() {
         ),
         (
             json!({ "queryParam": "limit", "nextParam": "meta.next" }),
-            "reactQuery writes no infinite query for listPets: plugins.reactQuery.infinite.nextParam `meta.next` is a string in its response, but the page query parameter is an integer",
+            "reactQuery writes no infinite query for listPets: plugins.reactQuery.infinite.nextParam `meta.next` is a string in its response, but the page query parameter is a number",
         ),
     ];
     for (infinite, warning) in cases {
