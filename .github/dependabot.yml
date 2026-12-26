@@ -5,6 +5,10 @@ updates:
     schedule:
       interval: weekly
     ignore:
+      - dependency-name: notify
+        versions: [">=9"]
+      - dependency-name: notify-debouncer-full
+        versions: [">=0.8"]
       - dependency-name: notify-types
         versions: [">=2.3"]
     groups:
