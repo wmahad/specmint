@@ -205,6 +205,7 @@ pub fn operation_location(path: &str, method: &str) -> String {
 
 fn check_duplicate_operation_ids(spec: &OpenAPI, problems: &mut Vec<SpecProblem>) {
     let mut seen = BTreeSet::new();
+    let mut reported: BTreeMap<String, usize> = BTreeMap::new();
     for (path, method, op) in spec.operations() {
         let location = operation_location(path, method);
         let (id, message, location) = match &op.operation_id {
@@ -221,8 +222,18 @@ fn check_duplicate_operation_ids(spec: &OpenAPI, problems: &mut Vec<SpecProblem>
                 (id, message, location)
             }
         };
-        if !seen.insert(id) {
-            problems.push(SpecProblem::new(message, location));
+        if seen.insert(id.clone()) {
+            continue;
+        }
+        match reported.get(&id) {
+            Some(first) => problems[*first].message.push_str(&format!(
+                ", also repeated by {} {path}",
+                method.to_ascii_uppercase()
+            )),
+            None => {
+                reported.insert(id, problems.len());
+                problems.push(SpecProblem::new(message, location));
+            }
         }
     }
 }

@@ -268,3 +268,24 @@ paths:
         run.report().problems
     );
 }
+
+#[test]
+fn an_operation_id_used_three_times_is_still_one_problem_and_one_note() {
+    let spec = r#"openapi: 3.0.3
+info: { title: thrice, version: "1" }
+paths:
+  /a: { get: { operationId: thrice, responses: { "200": { description: ok } } } }
+  /b: { get: { operationId: thrice, responses: { "200": { description: ok } } } }
+  /c: { get: { operationId: thrice, responses: { "200": { description: ok } } } }
+"#;
+    let run = run(spec, serde_json::json!(true));
+    let report = run.report();
+    let problems: Vec<String> = report.problems.iter().map(ToString::to_string).collect();
+    assert_eq!(
+        problems,
+        [
+            "duplicate operationId `thrice`, also repeated by GET /c (at paths[\"/b\"].get.operationId)"
+        ]
+    );
+    assert_eq!(report.notes.len(), 1, "{:?}", report.notes);
+}
