@@ -126,7 +126,7 @@ jobs:
           "$RUNNER_TEMP/zig/bin/pip" install --require-hashes --only-binary=:all: -r .github/zig-requirements.txt
           "$RUNNER_TEMP/zig/bin/python" -m ziglang version
           echo "CARGO_ZIGBUILD_PYTHON_PATH=$RUNNER_TEMP/zig/bin/python" >> "$GITHUB_ENV"
-      - uses: taiki-e/install-action@v2.91.5
+      - uses: taiki-e/install-action@v2.91.7
         if: matrix.settings.flags == '-x'
         with:
           tool: cargo-zigbuild
