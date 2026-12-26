@@ -1033,8 +1033,8 @@
         "validator": {
           "$ref": "#/$defs/ClientValidator"
         },
-        "client": {
-          "$ref": "#/$defs/HttpClient"
+        "transport": {
+          "$ref": "#/$defs/ClientTransport"
         },
         "importPath": {
           "type": "string",
@@ -1094,7 +1094,7 @@
       ],
       "default": false
     },
-    "HttpClient": {
+    "ClientTransport": {
       "type": "string",
       "enum": [
         "fetch",

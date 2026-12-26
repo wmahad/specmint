@@ -64,7 +64,8 @@ components:
 "##;
 
 #[test]
-fn the_axios_transport_writes_the_same_files_and_functions_with_only_its_transport_differing() {
+fn the_axios_transport_writes_the_same_files_and_functions_with_only_its_transport_and_the_barrel_differing()
+ {
     let fetch = generate(PETSTORE, json!({ "ts": true, "client": true }));
     let axios = generate(
         PETSTORE,
@@ -79,7 +80,11 @@ fn the_axios_transport_writes_the_same_files_and_functions_with_only_its_transpo
         .filter(|(name, contents)| axios[*name] != **contents)
         .map(|(name, _)| name.as_str())
         .collect();
-    assert_eq!(differing, [".specmint/transport.ts"]);
+    assert_eq!(differing, [".specmint/transport.ts", "clients/index.ts"]);
+    assert_eq!(
+        axios["clients/index.ts"].replace("createAxiosTransport, getAxiosInstance, ", ""),
+        fetch["clients/index.ts"]
+    );
     let transport = &axios[".specmint/transport.ts"];
     assert!(
         transport.starts_with("import axios from 'axios';\n"),

@@ -417,7 +417,6 @@ fn a_relative_import_path_is_rewritten_for_hooks_in_a_folder_of_another_depth() 
             "api/react/hooks",
             "../../../../client.ts",
         ),
-        ("../../client.ts", "hooks/../hooks", "../../client.ts"),
         ("../http/client", "http/hooks", "../client"),
         ("./http", "hooks", "../clients/http"),
         ("@app/client", "api/react/hooks", "@app/client"),

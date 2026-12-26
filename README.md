@@ -167,7 +167,7 @@ still there as the last run left them (`--force` overrides).
 client: { transport: "axios" }
 ```
 
-`axios` 1.x is then a peer dependency of your app: specmint does not install it, so run `pnpm add axios`. Only `.specmint/transport.ts` changes. Results still carry a web `Request` and `Response`, a call's `options` are axios request config such as `{ timeout: 1000 }`, and `getAxiosInstance()` returns the axios instance, for interceptors and defaults. To send through an instance of your own, pass `transport: createAxiosTransport(instance)` to `client.setConfig` or to one call.
+`axios` 1.7 or later is then a peer dependency of your app: specmint does not install it, so run `pnpm add axios`. Only `.specmint/transport.ts` changes, and the barrel exports two more names from it. Results still carry a web `Request` and `Response`, a call's `options` are axios request config such as `{ timeout: 1000 }`, and `getAxiosInstance()` returns the axios instance, for interceptors and defaults. To send through an instance of your own, pass `transport: createAxiosTransport(instance)` to `client.setConfig` or to one call.
 
 ```ts
 client: { importPath: "../../client" }
