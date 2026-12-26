@@ -201,9 +201,14 @@ impl Declaration {
 pub struct NameCollision {
     message: String,
     location: String,
+    repeats_operation_id: bool,
 }
 
 impl NameCollision {
+    pub fn repeats_operation_id(&self) -> bool {
+        self.repeats_operation_id
+    }
+
     pub fn message(&self) -> String {
         self.message.clone()
     }
@@ -280,9 +285,13 @@ impl Naming {
             let round = self.clashes(&slots);
             if round.is_empty() {
                 distinct_within_each_slot(&slots, operations)?;
+                let mut repeated = HashSet::new();
                 self.collisions = clashes
                     .iter()
-                    .filter(|clash| !between_duplicate_operation_ids(clash, operations))
+                    .filter(|clash| {
+                        duplicate_operation_id(clash, operations)
+                            .is_none_or(|id| repeated.insert(id))
+                    })
                     .map(|clash| self.collision(clash, &slots, operations))
                     .collect();
                 return Ok(());
@@ -364,11 +373,19 @@ impl Naming {
                 .unwrap_or_default(),
             Slot::Reserved => String::new(),
         };
-        NameCollision {
-            message: format!(
+        let repeated = duplicate_operation_id(clash, operations);
+        let message = match repeated {
+            Some(id) => format!(
+                "several operations have the operationId `{id}`, so the names of the later ones get a number, such as `{assigned}`"
+            ),
+            None => format!(
                 "{originals} both name the identifier `{identifier}`; {renamed} is emitted as `{assigned}`"
             ),
+        };
+        NameCollision {
+            message,
             location,
+            repeats_operation_id: repeated.is_some(),
         }
     }
 
@@ -542,14 +559,14 @@ fn distinct_within_each_slot(
     Ok(())
 }
 
-fn between_duplicate_operation_ids(clash: &Clash, operations: &[OperationNode]) -> bool {
+fn duplicate_operation_id<'a>(clash: &Clash, operations: &'a [OperationNode]) -> Option<&'a str> {
     let (Slot::Operation { index: kept, .. }, Slot::Operation { index: renamed, .. }) =
         (&clash.kept, &clash.renamed)
     else {
-        return false;
+        return None;
     };
-    let id = |index: &usize| operations.get(*index).map(|op| &op.operation_id);
-    kept != renamed && id(kept) == id(renamed)
+    let id = |index: &usize| operations.get(*index).map(|op| op.operation_id.as_str());
+    id(renamed).filter(|renamed_id| kept != renamed && id(kept) == Some(*renamed_id))
 }
 
 fn origin(slot: &Slot, identifier: &str, operations: &[OperationNode]) -> String {

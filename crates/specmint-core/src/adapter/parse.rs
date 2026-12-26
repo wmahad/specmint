@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use crate::adapter::discriminator::{Inheritance, narrow_inherited_children};
 use crate::adapter::model::*;
+use crate::adapter::reuse::ComponentShapes;
 use crate::adapter::swagger::{convert_swagger, is_swagger};
 use crate::adapter::validate::{
     Origins, SpecFindings, discriminator_findings, index, inheritance_findings, key,
@@ -199,6 +200,8 @@ fn convert_spec_reporting(spec: OpenAPI) -> Result<(ParsedSpec, Inheritance)> {
             schemas,
             operations,
             security_schemes,
+            servers: spec.servers.iter().map(server_node).collect(),
+            base_url: None,
         },
         inheritance,
     ))
@@ -225,12 +228,18 @@ fn base_discriminator(schema: &ReferenceOr<Schema>) -> Option<Discriminator> {
 
 struct ComponentLookup<'a> {
     components: Option<&'a openapiv3::Components>,
+    shapes: ComponentShapes,
 }
 
 impl<'a> ComponentLookup<'a> {
     fn from_spec(spec: &'a OpenAPI) -> Self {
         Self {
             components: spec.components.as_ref(),
+            shapes: spec
+                .components
+                .as_ref()
+                .map(|components| ComponentShapes::new(&components.schemas))
+                .unwrap_or_default(),
         }
     }
 
@@ -268,6 +277,15 @@ impl<'a> ComponentLookup<'a> {
         let name = component_ref_name(reference, "schemas")?;
         let entry = self.components?.schemas.get(name)?;
         resolve_ref_or(entry, |r| self.schema(r))
+    }
+
+    fn identical_components(&self, schema: &ReferenceOr<Schema>) -> Vec<String> {
+        self.components
+            .map(|components| {
+                self.shapes
+                    .identical_components(schema, &components.schemas)
+            })
+            .unwrap_or_default()
     }
 
     fn schema_example(&self, schema: &ReferenceOr<Schema>) -> Option<Value> {
@@ -742,6 +760,26 @@ fn convert_security_scheme(scheme: &openapiv3::SecurityScheme) -> SecurityScheme
     }
 }
 
+fn server_node(server: &openapiv3::Server) -> ServerNode {
+    ServerNode {
+        url: server.url.clone(),
+        variables: server
+            .variables
+            .iter()
+            .flatten()
+            .map(|(name, variable)| {
+                (
+                    name.clone(),
+                    ServerVariable {
+                        default: variable.default.clone(),
+                        allowed: variable.enumeration.clone(),
+                    },
+                )
+            })
+            .collect(),
+    }
+}
+
 fn server_url(server: &openapiv3::Server) -> String {
     let mut url = server.url.clone();
     for (name, variable) in server.variables.iter().flatten() {
@@ -868,6 +906,11 @@ fn media_contents(
                     .schema
                     .as_ref()
                     .and_then(|schema| components.schema_example(schema)),
+                identical_components: media
+                    .schema
+                    .as_ref()
+                    .map(|schema| components.identical_components(schema))
+                    .unwrap_or_default(),
             })
         })
         .collect()
@@ -899,6 +942,7 @@ fn convert_response_headers(
             explode: None,
             allow_reserved: false,
             content_type: parameter_content_type(&header.format),
+            spec_name: None,
             examples: example_values(
                 header.example.as_ref(),
                 &header.examples,
@@ -980,6 +1024,7 @@ fn convert_parameter(
         explode: data.explode,
         allow_reserved,
         content_type: parameter_content_type(&data.format),
+        spec_name: None,
         examples: example_values(
             data.example.as_ref(),
             &data.examples,
@@ -1059,7 +1104,7 @@ fn primitive(
     }
 }
 
-fn synthesize_operation_id(method: &str, path: &str) -> String {
+pub(super) fn synthesize_operation_id(method: &str, path: &str) -> String {
     let cleaned: String = path
         .split('/')
         .filter(|s| !s.is_empty())
@@ -1579,7 +1624,7 @@ fn set_root_nullable(schema: &mut SchemaNode, nullable: bool) {
     }
 }
 
-fn ref_name(r: &str) -> String {
+pub(super) fn ref_name(r: &str) -> String {
     r.rsplit('/').next().unwrap_or(r).trim().to_string()
 }
 

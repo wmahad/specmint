@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 
-use crate::adapter::{SpecNote, SpecProblem, naming_problems, parse_and_validate};
+use crate::adapter::{
+    SpecNote, SpecProblem, apply_adapter_options, naming_findings, parse_and_validate,
+};
 use crate::config::{CacheConfig, Config, Validation};
 use crate::error::{Error, Result};
 use crate::generate::{ConfigSource, checked_input, findings_lines};
@@ -60,12 +62,15 @@ pub fn validate(opts: ValidateOptions) -> Result<ValidateReport> {
     let warnings = match &config {
         Some(config) => {
             let spec = config.spec_filter()?.apply(spec);
+            let (spec, mut adapted) = apply_adapter_options(spec, config)?;
+            findings.origins.locate(&mut adapted);
+            findings.merge(adapted);
             let registry = PluginRegistry::new(opts.plugins)?;
             let selection = registry.select(config, None, None)?;
             let naming = registry.naming(config, &spec, &selection)?;
-            let mut collisions = naming_problems(&naming);
-            findings.origins.locate_problems(&mut collisions);
-            findings.problems.extend(collisions);
+            let mut collisions = naming_findings(&naming, Validation::Warn);
+            findings.origins.locate(&mut collisions);
+            findings.merge(collisions);
             selection.warnings(&PluginContext {
                 config,
                 naming: &naming,
@@ -79,11 +84,14 @@ pub fn validate(opts: ValidateOptions) -> Result<ValidateReport> {
                 .map(|name| (name.to_string(), serde_json::Value::Bool(true)))
                 .collect();
             let defaults = Config::for_plugins(serde_json::json!({ "plugins": every_plugin }))?;
+            let (spec, mut adapted) = apply_adapter_options(spec, &defaults)?;
+            findings.origins.locate(&mut adapted);
+            findings.merge(adapted);
             let selection = registry.select(&defaults, None, None)?;
             let naming = registry.naming(&defaults, &spec, &selection)?;
-            let mut collisions = naming_problems(&naming);
-            findings.origins.locate_problems(&mut collisions);
-            findings.problems.extend(collisions);
+            let mut collisions = naming_findings(&naming, Validation::Warn);
+            findings.origins.locate(&mut collisions);
+            findings.merge(collisions);
             Vec::new()
         }
     };

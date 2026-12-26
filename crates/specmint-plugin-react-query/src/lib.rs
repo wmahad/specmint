@@ -327,6 +327,7 @@ impl Render<'_, '_, '_> {
         out.push_str(&self.operation.local_types.source);
         match self.operation.kind {
             HookKind::Query => {
+                out.push_str(self.operation.key_helper());
                 for (position, variant) in
                     self.operation.variants(self.hooks).into_iter().enumerate()
                 {

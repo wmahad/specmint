@@ -113,7 +113,9 @@ Handler helpers use the same status names (`listPetsHandlerResponse4xx`, `listPe
 
 The zod plugin names each operation's schemas after these types (`listPetsStatus200Schema`, `listPetsBodySchema`, `listPetsQuerySchema`), plus kubb's `listPetsQueryLimitSchema` per parameter and `listPetsErrorSchema` for the non-2xx responses.
 
-When an operation type's name is already taken by a schema or an earlier operation type, it gets the next free `_N` suffix (`ListPetsBody_2`). `ListPetsResponse` is left out when any of the operation's responses, at any status, references the schema of that name; handlers then use the success status type.
+When an operation type's name is already taken by a schema or an earlier operation type, it gets the next free `_N` suffix (`ListPetsBody_2`). That is a spec problem, so `"strict"` and `specmint validate` fail on it; with `adapter.validate: false` it is printed as a note. A repeated operationId is one problem, plus one note for the renames it causes.
+
+There is no rename when an inline JSON body or response is the same schema as the component that has the name: every plugin uses the component, and a note says so (`the request body of listPets reuses ListPetsBody (same schema)`). A `$ref` to that component shares it too, without a note. Same means everything that affects the output matches; key order and `description`, `title`, `summary` and `externalDocs` don't count. An enum component, a request body with read-only properties and a response with write-only ones are never shared, because the operation's type differs from the component's. `ListPetsResponse` is left out when any of the operation's responses, at any status, references the schema of that name; handlers then use the success status type.
 
 The ts plugin also writes kubb v5's `<Op>Options` and `<Op>Responses` types and the per-content-type types (`<Op>Body<Type>`, `<Op>Status<code><Type>`) for a body with several content types, or a response with several that have a schema, so factories, handlers and your own client code can name them.
 
@@ -137,6 +139,18 @@ A `oneOf` or `anyOf` with a discriminator narrows on its tag in every plugin: ea
 - `"propagate"`: in each member, so `CardPayment` has `method: 'card'` and the union is `CardPayment | WalletPayment`.
 
 Factories set the tag of the member they pick, and zod schemas check it.
+
+### Type mapping
+
+These `adapter` options take kubb v5's OAS adapter names and apply to every plugin, so types, zod schemas, factories, handlers and the client agree:
+
+- `dateType`: `"string"` (default) or `"date"`, which types `date-time` values as `Date`: zod turns a date-time string into a `Date`, factories return a `Date` and the client turns response strings into `Date`. In a union without a discriminator, a value is converted only when every member agrees, and the run warns otherwise. A `format: date` value stays a `string`.
+- `integerType`: `"number"` (default) or `"bigint"` for `int64` and `uint64`: zod writes `z.bigint()` behind a conversion from integers and digit strings, factories `faker.number.bigInt()`, handlers and request bodies send exact JSON numbers and the client turns response numbers into `bigint`. A response number above 2^53 stays exact where the engine gives `JSON.parse` revivers the source text (`context.source`); older engines round it. A React Query key holds a `bigint` as a string.
+- `unknownType` (open values such as `{}` or `additionalProperties: true`) and `emptySchemaType` (a response or body without a schema, default `unknownType`): `"unknown"` (default) or `"any"`.
+- `contentType`: the one media type to keep when an operation has several; a media range such as `*/*` that covers it is kept, a body with neither is left out and such a response gets `emptySchemaType`, each with a note.
+- `enums`: `"inline"` (default) or `"root"`, which lifts each inline enum to a named schema such as `PetStatusEnum`, reused where the same values appear under the same name.
+- `pathParamsCasing: "camelcase"` renames path parameters in generated code (`{ petId }`); requests still go to the spec's URL.
+- `server: { index, variables }` picks a top-level server and fills its variables, and the URL becomes the client's and handlers' default base URL. An index or variable the spec does not declare is a config error.
 
 ### MSW handlers
 
