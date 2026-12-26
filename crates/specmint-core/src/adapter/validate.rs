@@ -10,7 +10,9 @@ use crate::adapter::discriminator::{
     property_kind, resolve, usable_value,
 };
 use crate::adapter::model::{EnumValue, ParsedSpec, PrimitiveKind, SchemaMap, SchemaNode};
+use crate::adapter::parse::read_schema;
 use crate::adapter::parse::synthesize_operation_id;
+use crate::adapter::scope::Scope;
 use crate::config::Validation;
 use crate::naming::{Naming, is_identifier_name};
 
@@ -359,7 +361,7 @@ fn path_param_name(spec: &OpenAPI, param: &ReferenceOr<Parameter>) -> Option<Str
 
 fn check_refs(doc: &Value, findings: &mut SpecFindings) {
     let mut refs = Vec::new();
-    collect_refs(doc, String::new(), Scope::Node, &mut refs);
+    collect_refs(doc, String::new(), Scope::Document, &mut refs);
     for Found {
         reference,
         location,
@@ -421,43 +423,16 @@ enum Place<'a> {
     Extension(&'a str),
 }
 
-#[derive(Clone, Copy)]
-enum Scope<'a> {
-    Node,
-    NameMap(&'static str),
-    Example,
-    Data(&'static str),
-    Extension(&'a str),
-    ExtensionExamples(&'a str),
-    ExtensionExample(&'a str),
-}
-
-const NAME_MAPS: [&str; 17] = [
-    "properties",
-    "patternProperties",
-    "schemas",
-    "responses",
-    "parameters",
-    "examples",
-    "requestBodies",
-    "headers",
-    "securitySchemes",
-    "links",
-    "callbacks",
-    "content",
-    "paths",
-    "encoding",
-    "definitions",
-    "$defs",
-    "dependentSchemas",
-];
-
 fn collect_refs<'a>(value: &'a Value, loc: String, scope: Scope<'a>, out: &mut Vec<Found<'a>>) {
     match value {
         Value::Object(map) => {
             let place = match scope {
-                Scope::NameMap(_) => None,
-                Scope::Node | Scope::Example => Some(Place::Reference),
+                Scope::NameMap { .. } => None,
+                Scope::Document
+                | Scope::Components
+                | Scope::Node
+                | Scope::Link
+                | Scope::Example => Some(Place::Reference),
                 Scope::Data(kind) => Some(Place::Data(kind)),
                 Scope::Extension(name)
                 | Scope::ExtensionExamples(name)
@@ -471,68 +446,16 @@ fn collect_refs<'a>(value: &'a Value, loc: String, scope: Scope<'a>, out: &mut V
                 });
             }
             for (name, child) in map {
-                let child_scope = match scope {
-                    Scope::Data(_) => scope,
-                    Scope::Extension(ext) => match data_kind(name, child) {
-                        Some(kind) => Scope::Data(kind),
-                        None if name == "examples" && child.is_object() => {
-                            Scope::ExtensionExamples(ext)
-                        }
-                        None => scope,
-                    },
-                    Scope::ExtensionExamples(ext) => Scope::ExtensionExample(ext),
-                    Scope::ExtensionExample(_) if name == "value" => Scope::Data("example data"),
-                    Scope::ExtensionExample(ext) => Scope::Extension(ext),
-                    Scope::NameMap(kind) => {
-                        if name.starts_with("x-") && matches!(kind, "paths" | "responses") {
-                            Scope::Extension(name)
-                        } else if kind == "examples" {
-                            Scope::Example
-                        } else {
-                            Scope::Node
-                        }
-                    }
-                    Scope::Example if name == "value" => Scope::Data("example data"),
-                    Scope::Node | Scope::Example => {
-                        if let Some(kind) = data_kind(name, child) {
-                            Scope::Data(kind)
-                        } else if name.starts_with("x-") {
-                            Scope::Extension(name)
-                        } else {
-                            match NAME_MAPS.iter().find(|kind| **kind == name) {
-                                Some(kind) if child.is_object() => Scope::NameMap(kind),
-                                _ => Scope::Node,
-                            }
-                        }
-                    }
-                };
+                let child_scope = scope.field(name, child);
                 collect_refs(child, key(&loc, name), child_scope, out);
             }
         }
         Value::Array(items) => {
-            let item_scope = match scope {
-                Scope::Data(_) | Scope::Extension(_) => scope,
-                Scope::ExtensionExamples(ext) | Scope::ExtensionExample(ext) => {
-                    Scope::Extension(ext)
-                }
-                Scope::Node | Scope::NameMap(_) | Scope::Example => Scope::Node,
-            };
             for (i, child) in items.iter().enumerate() {
-                collect_refs(child, index(&loc, i), item_scope, out);
+                collect_refs(child, index(&loc, i), scope.entry(), out);
             }
         }
         _ => {}
-    }
-}
-
-fn data_kind(name: &str, child: &Value) -> Option<&'static str> {
-    match name {
-        "example" => Some("example data"),
-        "examples" if child.is_array() => Some("example data"),
-        "default" => Some("a default value"),
-        "enum" => Some("an enum value"),
-        "const" => Some("a const value"),
-        _ => None,
     }
 }
 
@@ -596,7 +519,7 @@ fn shown_values(values: &[EnumValue]) -> String {
 
 pub(crate) fn discriminator_findings(doc: &Value, spec: &ParsedSpec) -> SpecFindings {
     let mut findings = SpecFindings::default();
-    visit_schema_nodes(doc, String::new(), None, &mut |map, loc| {
+    visit_schema_nodes(doc, String::new(), Scope::Document, &mut |map, loc| {
         check_discriminator(map, loc, spec, &mut findings);
     });
     dedup(&mut findings.problems);
@@ -606,130 +529,123 @@ pub(crate) fn discriminator_findings(doc: &Value, spec: &ParsedSpec) -> SpecFind
 pub(crate) fn nullable_item_findings(doc: &Value, swagger: bool) -> SpecFindings {
     let keyword = if swagger { "x-nullable" } else { "nullable" };
     let mut findings = SpecFindings::default();
-    visit_schema_nodes(doc, String::new(), None, &mut |map, loc| {
-        let Some(items) = map.get("items").and_then(Value::as_object) else {
+    visit_schema_nodes(doc, String::new(), Scope::Document, &mut |map, loc| {
+        if !may_be_array(map) {
+            return;
+        }
+        let Some(items) = map.get("items") else {
             return;
         };
-        if let Some(message) = nullable_items_message(items, keyword) {
-            findings
-                .notes
-                .push(SpecNote::new(message, key(loc, "items")));
+        if read_schema(items).is_some_and(|items| allows_null(&items) && !allows_only_null(&items))
+        {
+            findings.notes.push(SpecNote::new(
+                nullable_items_message(items, keyword),
+                key(loc, "items"),
+            ));
         }
     });
     findings
 }
 
-fn nullable_items_message(items: &Map<String, Value>, keyword: &str) -> Option<String> {
-    let (cause, fix) = if is_reference(items) {
-        return None;
-    } else if declares_nullable(items) {
+fn may_be_array(schema: &Map<String, Value>) -> bool {
+    match schema.get("type") {
+        Some(Value::Array(kinds)) => kinds.iter().any(|kind| kind == "array"),
+        Some(kind) => kind == "array",
+        None => true,
+    }
+}
+
+fn nullable_items_message(items: &Value, keyword: &str) -> String {
+    let lists = |keyword: &str, null: Value| {
+        items
+            .get(keyword)
+            .and_then(Value::as_array)
+            .is_some_and(|values| values.contains(&null))
+    };
+    let instead = "make the array nullable instead".to_string();
+    let (cause, fix) = if items.get("nullable") == Some(&Value::Bool(true)) {
         (
             "are nullable".to_string(),
             format!("put `{keyword}: true` on the array instead of on its `items`"),
         )
-    } else if lists_null_type(items) {
+    } else if lists("type", Value::from("null")) {
         (
             "list `\"null\"` in their `type`".to_string(),
             "move `\"null\"` from the items' `type` into the array's `type`".to_string(),
         )
-    } else if lists_null_value(items) && !listed(items, "enum").iter().all(Value::is_null) {
+    } else if lists("enum", Value::Null) {
+        ("list `null` in their `enum`".to_string(), instead)
+    } else if items.get("allOf").is_some() {
         (
-            "list `null` in their `enum`".to_string(),
-            "make the array nullable instead".to_string(),
+            "allow `null` through every `allOf` member".to_string(),
+            instead,
         )
     } else {
-        let combiner = null_through(items)?;
-        let members = if combiner == "allOf" { "every" } else { "a" };
-        (
-            format!("allow `null` through {members} `{combiner}` member"),
-            "make the array nullable instead".to_string(),
-        )
+        let union = if items.get("oneOf").is_some() {
+            "oneOf"
+        } else {
+            "anyOf"
+        };
+        (format!("allow `null` through a `{union}` member"), instead)
     };
-    Some(format!(
+    format!(
         "array items {cause}, so the array can hold `null` entries; if the array itself can be null, {fix}"
-    ))
+    )
 }
 
-fn is_reference(schema: &Map<String, Value>) -> bool {
-    schema.get("$ref").is_some_and(Value::is_string)
+fn allows_null(schema: &SchemaNode) -> bool {
+    match schema {
+        SchemaNode::Primitive {
+            primitive: PrimitiveKind::Null,
+            ..
+        } => true,
+        SchemaNode::Object { nullable, .. }
+        | SchemaNode::Array { nullable, .. }
+        | SchemaNode::Enum { nullable, .. }
+        | SchemaNode::Primitive { nullable, .. } => *nullable,
+        SchemaNode::OneOf {
+            items, nullable, ..
+        }
+        | SchemaNode::AnyOf {
+            items, nullable, ..
+        } => *nullable || items.iter().any(allows_null),
+        SchemaNode::AllOf { items, nullable } => {
+            *nullable || (!items.is_empty() && items.iter().all(allows_null))
+        }
+        SchemaNode::Ref { .. } | SchemaNode::Unknown { .. } => false,
+    }
 }
 
-fn declares_nullable(schema: &Map<String, Value>) -> bool {
-    schema.get("nullable") == Some(&Value::Bool(true))
+fn allows_only_null(schema: &SchemaNode) -> bool {
+    match schema {
+        SchemaNode::Primitive { primitive, .. } => *primitive == PrimitiveKind::Null,
+        SchemaNode::OneOf { items, .. } | SchemaNode::AnyOf { items, .. } => {
+            !items.is_empty() && items.iter().all(allows_only_null)
+        }
+        SchemaNode::AllOf { items, .. } => items.iter().any(allows_only_null),
+        _ => false,
+    }
 }
 
-fn lists_null_type(schema: &Map<String, Value>) -> bool {
-    listed(schema, "type").iter().any(|kind| kind == "null")
-}
-
-fn lists_null_value(schema: &Map<String, Value>) -> bool {
-    listed(schema, "enum").iter().any(Value::is_null)
-}
-
-fn listed<'a>(schema: &'a Map<String, Value>, keyword: &str) -> &'a [Value] {
-    schema
-        .get(keyword)
-        .and_then(Value::as_array)
-        .map_or(&[], Vec::as_slice)
-}
-
-fn null_through(schema: &Map<String, Value>) -> Option<&'static str> {
-    let all_of = listed(schema, "allOf");
-    ["oneOf", "anyOf"]
-        .into_iter()
-        .find(|union| listed(schema, union).iter().any(allows_null))
-        .or_else(|| (!all_of.is_empty() && all_of.iter().all(allows_null)).then_some("allOf"))
-}
-
-fn allows_null(member: &Value) -> bool {
-    let Some(member) = member.as_object().filter(|member| !is_reference(member)) else {
-        return false;
-    };
-    member.get("type").is_some_and(|kind| kind == "null")
-        || member.get("const").is_some_and(Value::is_null)
-        || declares_nullable(member)
-        || lists_null_type(member)
-        || lists_null_value(member)
-        || null_through(member).is_some()
-}
-
-fn visit_schema_nodes<'a, F>(
-    value: &'a Value,
-    loc: String,
-    names: Option<&'static str>,
-    visit: &mut F,
-) where
+fn visit_schema_nodes<'a, F>(value: &'a Value, loc: String, scope: Scope<'a>, visit: &mut F)
+where
     F: FnMut(&'a Map<String, Value>, &str),
 {
+    if !scope.reaches_schemas() {
+        return;
+    }
     match value {
         Value::Object(map) => {
-            if names.is_none() {
+            if scope.is_node() {
                 visit(map, &loc);
             }
             for (name, child) in map {
-                let extension = name.starts_with("x-");
-                let skipped = match names {
-                    Some(kind) => extension && matches!(kind, "paths" | "responses"),
-                    None => {
-                        extension
-                            || matches!(
-                                name.as_str(),
-                                "example" | "examples" | "default" | "enum" | "const"
-                            )
-                    }
-                };
-                if skipped {
-                    continue;
-                }
-                let child_names = NAME_MAPS
-                    .into_iter()
-                    .find(|kind| names.is_none() && child.is_object() && kind == name);
-                visit_schema_nodes(child, key(&loc, name), child_names, visit);
+                visit_schema_nodes(child, key(&loc, name), scope.field(name, child), visit);
             }
         }
         Value::Array(items) => {
             for (i, child) in items.iter().enumerate() {
-                visit_schema_nodes(child, index(&loc, i), None, visit);
+                visit_schema_nodes(child, index(&loc, i), scope.entry(), visit);
             }
         }
         _ => {}

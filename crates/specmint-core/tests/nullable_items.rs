@@ -563,3 +563,171 @@ definitions:
     expected.sort();
     assert_eq!(found, expected);
 }
+
+#[test]
+fn a_component_response_named_x_is_a_response_in_3_0() {
+    let yaml = r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths: {}
+components:
+  responses:
+    x-err:
+      description: error
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              tags: { type: array, items: { type: string, nullable: true } }
+              gone: { $ref: "#/components/schemas/Missing" }
+              pet:
+                oneOf: [{ $ref: "#/components/schemas/Cat" }]
+                discriminator: { propertyName: kind, mapping: { a: Nothing } }
+  schemas:
+    Cat: { type: object, required: [kind], properties: { kind: { type: string } } }
+"##;
+    let schema = r#"components.responses["x-err"].content["application/json"].schema.properties"#;
+    let found = findings(yaml);
+    let problems: Vec<String> = found.problems.iter().map(ToString::to_string).collect();
+    assert_eq!(
+        problems,
+        [
+            format!(
+                "unresolved $ref `#/components/schemas/Missing` (no components/schemas/Missing) (at {schema}.gone)"
+            ),
+            format!(
+                "discriminator mapping `a` points at `Nothing`, which is not a schema (at {schema}.pet.discriminator.mapping.a)"
+            ),
+        ]
+    );
+    let notes: Vec<String> = found.notes.iter().map(ToString::to_string).collect();
+    assert_eq!(notes, [nullable_note(&format!("{schema}.tags.items"))]);
+    assert!(parse_and_validate(yaml.as_bytes(), Validation::Strict).is_err());
+}
+
+#[test]
+fn a_shared_response_named_x_is_a_response_in_swagger_2_0() {
+    let yaml = r##"
+swagger: "2.0"
+info: { title: t, version: "1" }
+produces: [application/json]
+paths:
+  /pets:
+    get:
+      operationId: listPets
+      responses:
+        x-shared: { $ref: "#/responses/Nothing" }
+        "400": { $ref: "#/responses/x-err" }
+responses:
+  x-err:
+    description: error
+    schema:
+      type: object
+      properties:
+        tags: { type: array, items: { type: string, x-nullable: true } }
+        gone: { $ref: "#/definitions/Missing" }
+"##;
+    let schema = r#"responses["x-err"].schema.properties"#;
+    let found = findings(yaml);
+    let problems: Vec<String> = found.problems.iter().map(ToString::to_string).collect();
+    assert_eq!(
+        problems,
+        [format!(
+            "unresolved $ref `#/definitions/Missing` (no definitions/Missing) (at {schema}.gone)"
+        )]
+    );
+    let notes: Vec<String> = found.notes.iter().map(ToString::to_string).collect();
+    assert_eq!(
+        notes,
+        [
+            r##"unresolved $ref `#/responses/Nothing` in extension `x-shared` (no responses/Nothing) (at paths["/pets"].get.responses["x-shared"])"##.to_string(),
+            keyword_note("x-nullable", &format!("{schema}.tags.items")),
+        ]
+    );
+}
+
+#[test]
+fn items_whose_generated_type_has_no_null_have_no_note() {
+    let yaml = r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:
+    EnumWins:
+      type: array
+      items: { type: string, enum: [a, b], oneOf: [{ type: "null" }, { type: string }] }
+    UnionWithProperties:
+      type: array
+      items: { oneOf: [{ type: "null" }, { type: object }], properties: { a: { type: string } } }
+    NotAnArray:
+      type: object
+      items: { type: string, nullable: true }
+    OnlyNullMember:
+      type: array
+      items: { oneOf: [{ type: "null" }] }
+    OnlyNullList:
+      type: array
+      items: { type: ["null"] }
+"##;
+    assert_eq!(notes(yaml), Vec::<String>::new());
+}
+
+#[test]
+fn items_of_several_types_with_null_are_a_note() {
+    let yaml = r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:
+    Values:
+      type: array
+      items: { type: [string, integer, "null"] }
+    Either:
+      type: [array, string]
+      items: { type: [string, "null"] }
+    Untyped:
+      items: { type: string, nullable: true }
+"##;
+    assert_eq!(
+        notes(yaml),
+        [
+            type_note("components.schemas.Values.items"),
+            type_note("components.schemas.Either.items"),
+            nullable_note("components.schemas.Untyped.items"),
+        ]
+    );
+}
+
+#[test]
+fn a_links_parameters_and_request_body_are_literal_values() {
+    let yaml = r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths:
+  /pets:
+    get:
+      operationId: listPets
+      responses:
+        "200":
+          description: ok
+          links:
+            next:
+              operationId: listPets
+              parameters: { filter: { items: { type: string, nullable: true } } }
+              requestBody: { items: { type: string, nullable: true }, pet: { $ref: "#/nowhere" } }
+components:
+  links:
+    parameters:
+      operationId: listPets
+      requestBody: { items: { type: string, nullable: true } }
+"##;
+    assert_eq!(
+        notes(yaml),
+        [
+            r##"$ref `#/nowhere` inside a link value is literal; OpenAPI doesn't follow it (at paths["/pets"].get.responses["200"].links.next.requestBody.pet)"##
+        ]
+    );
+}
