@@ -117,20 +117,20 @@ function generateAndPrint(
   only: number[],
   timings: boolean | undefined,
   onError: (text: string) => void,
-): boolean {
+): number[] {
   const silent = options.logLevel === "silent";
-  let ok = true;
+  const failed: number[] = [];
   generateEntries(binding, options, entries, only, {
     started: (entry) => {
       if (entry.name && !silent) console.error(`specmint: generating ${entry.name}`);
     },
     generated: (_entry, report) => printReport(report, silent, timings),
-    failed: (_entry, message) => {
+    failed: (entry, message) => {
       onError(message);
-      ok = false;
+      failed.push(entries.indexOf(entry));
     },
   });
-  return ok;
+  return failed;
 }
 
 async function watchAndGenerate(
@@ -167,14 +167,19 @@ async function watchAndGenerate(
   let json: string | undefined;
   let entries: Binding.ConfigEntryJs[] = [];
   let affected: number[] | undefined;
+  const failed = new Set<number>();
   const source = () => ({ configPath: options.configPath, configJson: json, input: options.input });
+  const run = (only: number[]) =>
+    generateAndPrint(binding, { ...options, configJson: json, force }, entries, only, timings, printError);
   for (let reload = 0; ; reload++) {
-    let ok: boolean;
+    let loaded = true;
     let targets: Binding.WatchTargetsJs;
     if (affected) {
       targets = binding.watchTargets(source());
       register(targets.files);
-      ok = generateAndPrint(binding, { ...options, configJson: json, force }, entries, affected, timings, printError);
+      for (const index of affected) failed.delete(index);
+      if (failed.size > 0) watcher.runFailed();
+      for (const index of run(affected)) failed.add(index);
     } else {
       let loadError: Error | undefined;
       try {
@@ -189,15 +194,17 @@ async function watchAndGenerate(
         if (loadError) throw loadError;
         entries = binding.configEntries(source());
         const all = allIndices(entries);
-        ok = generateAndPrint(binding, { ...options, configJson: json, force }, entries, all, timings, printError);
+        failed.clear();
+        for (const index of run(all)) failed.add(index);
       } catch (err) {
         entries = [];
         printError((err as Error).message);
-        ok = false;
+        failed.clear();
+        loaded = false;
       }
     }
     announce(targets.announcement);
-    if (!ok) watcher.runFailed();
+    if (!loaded || failed.size > 0) watcher.runFailed();
     force = undefined;
 
     while (changes.length === 0) await new Promise<void>((resolve) => (wake = resolve));
@@ -299,10 +306,10 @@ async function main(): Promise<void> {
 
   const binding = loadBinding();
   const entries = entriesOrFail(binding, { configPath, configJson: options.configJson, input: inputs[0] });
-  const ok = generateAndPrint(binding, options, entries, allIndices(entries), values.timings, (text) =>
+  const failed = generateAndPrint(binding, options, entries, allIndices(entries), values.timings, (text) =>
     console.error(`specmint: ${text}`),
   );
-  if (!ok) process.exitCode = 1;
+  if (failed.length > 0) process.exitCode = 1;
 }
 
 await main();

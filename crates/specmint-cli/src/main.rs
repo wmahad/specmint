@@ -152,11 +152,13 @@ fn run() -> anyhow::Result<ExitCode> {
             } else {
                 let entries = config_entries(&args)?;
                 let only: Vec<usize> = (0..entries.len()).collect();
-                Ok(if generate_entries(&args, &entries, &only, force) {
-                    ExitCode::SUCCESS
-                } else {
-                    ExitCode::FAILURE
-                })
+                Ok(
+                    if generate_entries(&args, &entries, &only, force).is_empty() {
+                        ExitCode::SUCCESS
+                    } else {
+                        ExitCode::FAILURE
+                    },
+                )
             }
         }
         Commands::Validate {
@@ -234,16 +236,16 @@ fn generate_entries(
     entries: &[ConfigEntry],
     only: &[usize],
     force: bool,
-) -> bool {
+) -> Vec<usize> {
     let loud = args.log_level.prints_more_than_errors();
     let schema_paths = match schema_paths(args.write_schema.as_deref(), entries) {
         Ok(paths) => paths,
         Err(err) => {
             print_error(&err);
-            return false;
+            return only.to_vec();
         }
     };
-    let mut ok = true;
+    let mut failed = Vec::new();
     for &index in only {
         let entry = &entries[index];
         if let (true, Some(name)) = (loud, &entry.name) {
@@ -256,10 +258,10 @@ fn generate_entries(
             schema_paths[index].clone(),
         ) {
             print_error(&Named(name_prefix(entry.name.as_deref()), err));
-            ok = false;
+            failed.push(index);
         }
     }
-    ok
+    failed
 }
 
 fn schema_paths(
@@ -379,27 +381,41 @@ fn watch_and_generate(args: &GenerateArgs, force: bool) -> anyhow::Result<ExitCo
     }
     let mut affected: Option<Vec<usize>> = None;
     let mut entries: Vec<ConfigEntry> = Vec::new();
+    let mut failed: BTreeSet<usize> = BTreeSet::new();
     loop {
         let targets = watch_targets(&ConfigSource::Path(args.config.clone()), args.input.clone());
         if let Err(err) = watcher.watch(&targets.files) {
             print_error(&err);
         }
-        let ok = match affected.take() {
-            Some(only) => generate_entries(args, &entries, &only, force),
+        let loaded = match affected.take() {
+            Some(only) => {
+                for index in &only {
+                    failed.remove(index);
+                }
+                if !failed.is_empty() {
+                    watcher.run_failed();
+                }
+                failed.extend(generate_entries(args, &entries, &only, force));
+                true
+            }
             None => match config_entries(args) {
                 Ok(loaded) => {
                     entries = loaded;
                     let only: Vec<usize> = (0..entries.len()).collect();
-                    generate_entries(args, &entries, &only, force)
+                    failed = generate_entries(args, &entries, &only, force)
+                        .into_iter()
+                        .collect();
+                    true
                 }
                 Err(err) => {
                     entries.clear();
+                    failed.clear();
                     print_error(err.as_ref());
                     false
                 }
             },
         };
-        if !ok {
+        if !loaded || !failed.is_empty() {
             watcher.run_failed();
         }
         force = false;

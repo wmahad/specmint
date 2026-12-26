@@ -321,3 +321,24 @@ test("the affected configs come from the targets as they were before the run, as
   assert.deepEqual(binding.watchAffected(targets, [path.join(dir, "other.yaml")]), []);
   assert.equal(binding.watchAffected(targets, [source.configPath]), null);
 });
+
+test("a failed config is retried by the same bytes after another config succeeds", async (t) => {
+  const dir = project([
+    { name: "pets", input: "spec.yaml", cache: { dir: ".cache" }, output: { path: "gen/pets" }, plugins: { ts: true } },
+    { name: "other", input: "other.yaml", cache: { dir: ".cache" }, output: { path: "gen/other" }, plugins: { ts: true } },
+  ]);
+  writeFileSync(path.join(dir, "spec.yaml"), "openapi: [");
+  copyFileSync(tinySpec, path.join(dir, "other.yaml"));
+  const watch = new Watch(dir);
+  t.after(() => watch.stop());
+  await watch.untilWatching();
+  await watch.quiet();
+
+  writeFileSync(path.join(dir, "other.yaml"), readFileSync(tinySpec, "utf8").replaceAll("Pet", "Animal"));
+  await watch.until((line) => "out" in line);
+  await watch.quiet();
+
+  writeFileSync(path.join(dir, "spec.yaml"), "openapi: [");
+  const seen = await watch.until((line) => "err" in line && line.err.startsWith("error: pets: "));
+  assert.deepEqual(seen.slice(0, 2), [{ err: "specmint: spec.yaml changed" }, { err: "specmint: generating pets" }]);
+});
