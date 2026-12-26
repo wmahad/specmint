@@ -211,9 +211,9 @@ const edgeFixture = path.join(path.dirname(fixture), "discriminator-edges.openap
 
 const edgeNarrowing = `
 import * as z from "zod";
-import type { Creature, Fleet, MappedLevel, Sedan, Signal, Wild } from "./gen/types";
-import { creatureSchema, fleetSchema, mappedLevelSchema, sedanSchema, signalSchema, wildSchema } from "./gen/zod";
-import { createCreature, createFleet, createMappedLevel, createSedan, createSignal, createWild } from "./gen/factories";
+import type { Creature, Fleet, Kennel, MappedLevel, Sedan, Signal, Van, Wild } from "./gen/types";
+import { creatureSchema, fleetSchema, kennelSchema, mappedLevelSchema, sedanSchema, signalSchema, vanSchema, wildSchema } from "./gen/zod";
+import { createCreature, createKennel, createVan, createFleet, createMappedLevel, createSedan, createSignal, createWild } from "./gen/factories";
 
 function unreachable(value: never): never {
   throw new Error(String(value));
@@ -256,7 +256,7 @@ export function fleet(value: Fleet): number | undefined {
     case "Car":
       return value.seats;
     case "Sedan":
-      return value.trunk;
+      return "trunk" in value ? value.trunk : undefined;
     default:
       return unreachable(value);
   }
@@ -276,6 +276,10 @@ export function signal(value: Signal): number | string | undefined {
 }
 
 export const sedanKind: "Sedan" = ({} as Sedan).kind;
+export const vanKind: "Van" = ({} as Van).kind;
+export const puppy: Kennel = { kind: "Puppy" };
+export const zodPuppy: z.infer<typeof kennelSchema> = { kind: "Puppy" };
+export const zodVanKind: "Van" = ({} as z.infer<typeof vanSchema>).kind;
 
 type ZodCreature = z.infer<typeof creatureSchema>;
 type ZodMappedLevel = z.infer<typeof mappedLevelSchema>;
@@ -309,7 +313,7 @@ export const zodSedanKind: "Sedan" = ({} as ZodSedan).kind;
 export const creatureFromZod: Creature = {} as ZodCreature;
 
 export function made(): unknown[] {
-  return [createCreature(), createWild(), createMappedLevel(), createFleet(), createSignal(), createSedan()];
+  return [createKennel(), createVan(), createCreature(), createWild(), createMappedLevel(), createFleet(), createSignal(), createSedan()];
 }
 `;
 
@@ -370,12 +374,14 @@ for (const mode of ["preserve", "propagate"]) {
       seen.add(schemas.wildSchema.parse(factories.createWild()).kind);
       seen.add(schemas.fleetSchema.parse(factories.createFleet()).kind);
       seen.add(schemas.signalSchema.parse(factories.createSignal()).kind);
+      seen.add(schemas.kennelSchema.parse(factories.createKennel()).kind);
+      assert.equal(schemas.vanSchema.parse(factories.createVan()).kind, "Van");
       assert.equal(schemas.sedanSchema.parse(factories.createSedan()).kind, "Sedan");
       assert.ok([1, 2].includes(schemas.mappedLevelSchema.parse(factories.createMappedLevel()).level));
     }
     assert.deepEqual(
       [...seen].sort(),
-      ["Bird", "Car", "Hawk", "Ping", "Sedan", "burst", "cat", "dog", "fox", "steady", "truck", "wolf"],
+      ["Bird", "Car", "Hawk", "Hound", "Ping", "Puppy", "Sedan", "Tabby", "burst", "cat", "dog", "fox", "steady", "truck", "wolf"],
     );
   });
 }

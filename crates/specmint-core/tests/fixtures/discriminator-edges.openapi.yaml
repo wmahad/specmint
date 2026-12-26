@@ -213,3 +213,29 @@ components:
             other: { type: string }
       discriminator:
         propertyName: kind
+    Kennel:
+      oneOf:
+        - $ref: "#/components/schemas/Hound"
+        - $ref: "#/components/schemas/Tabby"
+      discriminator:
+        propertyName: kind
+    Hound:
+      type: object
+      required: [kind]
+      properties:
+        kind: { type: string, enum: [Hound, Puppy] }
+    Tabby:
+      type: object
+      required: [kind]
+      properties:
+        kind: { type: string }
+    Van:
+      allOf:
+        - $ref: "#/components/schemas/Machine"
+        - anyOf:
+            - type: object
+              properties:
+                cargo: { type: integer }
+            - type: object
+              properties:
+                beds: { type: integer }

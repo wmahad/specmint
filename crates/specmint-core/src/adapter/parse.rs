@@ -6,10 +6,10 @@ use openapiv3::{
 };
 use serde_json::Value;
 
-use crate::adapter::discriminator::{InheritedConflict, narrow_inherited_children};
+use crate::adapter::discriminator::{Inheritance, narrow_inherited_children};
 use crate::adapter::model::*;
 use crate::adapter::validate::{
-    SpecFindings, discriminator_findings, inheritance_problems, problems_message, validate_openapi,
+    SpecFindings, discriminator_findings, inheritance_findings, problems_message, validate_openapi,
 };
 use crate::config::Validation;
 use crate::error::{Error, Result};
@@ -27,9 +27,11 @@ pub fn parse_and_validate(
         Validation::Off => SpecFindings::default(),
         Validation::Warn | Validation::Strict => validate_openapi(&spec, &doc),
     };
-    let (parsed, conflicts) = convert_spec_reporting(spec)?;
+    let (parsed, inheritance) = convert_spec_reporting(spec)?;
     if validation != Validation::Off {
-        findings.problems.extend(inheritance_problems(&conflicts));
+        let inherited = inheritance_findings(&inheritance);
+        findings.problems.extend(inherited.problems);
+        findings.notes.extend(inherited.notes);
         let discriminators = discriminator_findings(&doc, &parsed);
         findings.problems.extend(discriminators.problems);
         findings.notes.extend(discriminators.notes);
@@ -92,7 +94,7 @@ fn operation_callback_ref(doc: &Value) -> Option<String> {
     None
 }
 
-fn convert_spec_reporting(spec: OpenAPI) -> Result<(ParsedSpec, Vec<InheritedConflict>)> {
+fn convert_spec_reporting(spec: OpenAPI) -> Result<(ParsedSpec, Inheritance)> {
     let meta = SpecMeta {
         title: Some(spec.info.title.clone()),
         version: Some(spec.info.version.clone()),
@@ -109,7 +111,7 @@ fn convert_spec_reporting(spec: OpenAPI) -> Result<(ParsedSpec, Vec<InheritedCon
             }
         }
     }
-    let conflicts = narrow_inherited_children(&mut schemas, &bases);
+    let inheritance = narrow_inherited_children(&mut schemas, &bases);
 
     let components = ComponentLookup::from_spec(&spec);
 
@@ -135,7 +137,7 @@ fn convert_spec_reporting(spec: OpenAPI) -> Result<(ParsedSpec, Vec<InheritedCon
             schemas,
             operations,
         },
-        conflicts,
+        inheritance,
     ))
 }
 

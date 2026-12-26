@@ -35,7 +35,7 @@ impl Discriminator {
         let required = requires_property(member, property, schemas);
         let kind = property_kind(member, property, schemas);
         let Some(fixed) = fixed else {
-            if contains_union(target, schemas) {
+            if blocks_tag(target, property, schemas) {
                 return MemberTag::Free;
             }
             let values = self.named_values(name, kind);
@@ -46,15 +46,14 @@ impl Discriminator {
             };
         };
         let mapped = self.values_for(name, kind);
-        let implicit = usable_value(name, kind).filter(|value| fixed.contains(value));
-        let allowed: Vec<EnumValue> = if self.maps_to(name) && !mapped.is_empty() {
+        let allowed: Vec<EnumValue> = if mapped.is_empty() {
+            fixed.clone()
+        } else {
             mapped
                 .iter()
                 .filter(|value| fixed.contains(value))
                 .cloned()
                 .collect()
-        } else {
-            implicit.map_or_else(|| fixed.clone(), |value| vec![value])
         };
         if allowed.is_empty() {
             MemberTag::Conflict(mapped)
@@ -96,7 +95,7 @@ impl Discriminator {
 }
 
 fn inline_tag(member: &SchemaNode, property: &str, schemas: &SchemaMap) -> MemberTag {
-    if !matches!(member, SchemaNode::Object { .. }) {
+    if !matches!(member, SchemaNode::Object { .. } | SchemaNode::AllOf { .. }) {
         return MemberTag::Free;
     }
     match fixed_values(member, property, schemas) {
@@ -111,17 +110,27 @@ fn inline_tag(member: &SchemaNode, property: &str, schemas: &SchemaMap) -> Membe
     }
 }
 
-pub(crate) fn contains_union(schema: &SchemaNode, schemas: &SchemaMap) -> bool {
-    union_inside(schema, schemas, &mut Vec::new())
+pub(crate) fn blocks_tag(target: &SchemaNode, property: &str, schemas: &SchemaMap) -> bool {
+    matches!(target, SchemaNode::OneOf { .. } | SchemaNode::AnyOf { .. })
+        || fixing_variant_inside(target, property, schemas, &mut Vec::new())
 }
 
-fn union_inside<'s>(
+fn fixing_variant_inside<'s>(
     schema: &'s SchemaNode,
+    property: &str,
     schemas: &'s SchemaMap,
     seen: &mut Vec<&'s str>,
 ) -> bool {
     match schema {
-        SchemaNode::OneOf { .. } | SchemaNode::AnyOf { .. } => true,
+        SchemaNode::OneOf { items, .. } | SchemaNode::AnyOf { items, .. } => {
+            items.iter().any(|item| {
+                fixed_values(item, property, schemas).is_some()
+                    || fixing_variant_inside(item, property, schemas, seen)
+            })
+        }
+        SchemaNode::AllOf { items, .. } => items
+            .iter()
+            .any(|item| fixing_variant_inside(item, property, schemas, seen)),
         SchemaNode::Ref { name } => {
             if seen.contains(&name.as_str()) {
                 return false;
@@ -129,10 +138,7 @@ fn union_inside<'s>(
             seen.push(name);
             schemas
                 .get(name)
-                .is_some_and(|target| union_inside(target, schemas, seen))
-        }
-        SchemaNode::AllOf { items, .. } => {
-            items.iter().any(|item| union_inside(item, schemas, seen))
+                .is_some_and(|target| fixing_variant_inside(target, property, schemas, seen))
         }
         _ => false,
     }
@@ -144,10 +150,12 @@ pub fn propagate_discriminators(mut spec: ParsedSpec) -> ParsedSpec {
     for schema in spec_schemas(&spec) {
         collect_member_tags(schema, &snapshot, &mut targets);
     }
+    let children = descendants(&snapshot);
     for (name, properties) in &targets {
         if let Some(schema) = spec.schemas.get_mut(name) {
             for (property, values) in properties {
-                if !rules_out_a_child(name, property, values, &snapshot, &targets) {
+                let extending = children.get(name).map_or(&[][..], Vec::as_slice);
+                if !rules_out_a_child(extending, property, values, &snapshot, &targets) {
                     pin_property(schema, property, values.clone());
                 }
             }
@@ -159,31 +167,34 @@ pub fn propagate_discriminators(mut spec: ParsedSpec) -> ParsedSpec {
     spec
 }
 
+fn descendants(schemas: &SchemaMap) -> IndexMap<String, Vec<String>> {
+    let mut found: IndexMap<String, Vec<String>> = IndexMap::new();
+    for child in schemas.keys() {
+        for parent in ancestors(child, schemas) {
+            found.entry(parent).or_default().push(child.clone());
+        }
+    }
+    found
+}
+
 fn rules_out_a_child(
-    parent: &str,
+    children: &[String],
     property: &str,
     values: &[EnumValue],
     schemas: &SchemaMap,
     targets: &IndexMap<String, IndexMap<String, Vec<EnumValue>>>,
 ) -> bool {
-    schemas
-        .keys()
-        .filter(|child| {
-            ancestors(child, schemas)
-                .iter()
-                .any(|found| found == parent)
-        })
-        .any(|child| {
-            let member = SchemaNode::Ref {
-                name: child.clone(),
-            };
-            targets
-                .get(child)
-                .and_then(|properties| properties.get(property))
-                .cloned()
-                .or_else(|| fixed_values(&member, property, schemas))
-                .is_some_and(|own| !own.iter().any(|value| values.contains(value)))
-        })
+    children.iter().any(|child| {
+        let member = SchemaNode::Ref {
+            name: child.clone(),
+        };
+        targets
+            .get(child)
+            .and_then(|properties| properties.get(property))
+            .cloned()
+            .or_else(|| fixed_values(&member, property, schemas))
+            .is_some_and(|own| !own.iter().any(|value| values.contains(value)))
+    })
 }
 
 fn spec_schemas(spec: &ParsedSpec) -> impl Iterator<Item = &SchemaNode> {
@@ -645,6 +656,19 @@ pub(crate) struct InheritedConflict {
     pub bases: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct DroppedValues {
+    pub schema: String,
+    pub property: String,
+    pub values: Vec<EnumValue>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Inheritance {
+    pub conflicts: Vec<InheritedConflict>,
+    pub dropped: Vec<DroppedValues>,
+}
+
 pub(crate) fn ancestors(name: &str, schemas: &SchemaMap) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
     let mut pending = vec![name.to_string()];
@@ -683,7 +707,7 @@ struct OwnTag {
 pub(crate) fn narrow_inherited_children(
     schemas: &mut SchemaMap,
     bases: &IndexMap<String, Discriminator>,
-) -> Vec<InheritedConflict> {
+) -> Inheritance {
     let mut own: IndexMap<PinKey, OwnTag> = IndexMap::new();
     let mut dead: Vec<PinKey> = Vec::new();
     let mut conflicts = Vec::new();
@@ -751,10 +775,25 @@ pub(crate) fn narrow_inherited_children(
             }
         }
     }
+    let dropped = pins
+        .iter()
+        .filter_map(|((name, property), values)| {
+            let member = SchemaNode::Ref { name: name.clone() };
+            let left_out: Vec<EnumValue> = fixed_values(&member, property, schemas)?
+                .into_iter()
+                .filter(|value| !values.contains(value))
+                .collect();
+            (!left_out.is_empty()).then(|| DroppedValues {
+                schema: name.clone(),
+                property: property.clone(),
+                values: left_out,
+            })
+        })
+        .collect();
     for ((name, property), values) in pins {
         if let Some(schema) = schemas.get_mut(&name) {
             pin_property(schema, &property, values);
         }
     }
-    conflicts
+    Inheritance { conflicts, dropped }
 }

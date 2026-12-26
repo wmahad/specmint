@@ -242,7 +242,7 @@ fn a_discriminator_that_cannot_work_as_written_is_a_spec_problem_where_the_spec_
         findings.problems,
         [
             at(
-                "discriminator value `note` maps to `Memo`, whose `kind` allows only 'memo'",
+                "discriminator value `note` maps to `Memo`, whose `kind` allows only `memo`",
                 "components.schemas.Note.discriminator.mapping.note",
             ),
             at(
@@ -267,6 +267,9 @@ fn a_member_that_leaves_the_discriminator_property_undeclared_is_a_note() {
     assert_eq!(
         findings.notes,
         [SpecNote {
+            message: "`Triangle` also allows `triangle` for `shape`, which the mapping does not list for it; the union leaves it out".into(),
+            location: "components.schemas.Shape.oneOf[2]".into(),
+        }, SpecNote {
             message: "`Label` does not declare the discriminator property `kind`".into(),
             location: "components.schemas.Note.oneOf[1]".into(),
         }]
@@ -501,11 +504,7 @@ fn a_grandchild_gets_the_base_tag_and_its_parent_allows_it() {
     assert_eq!(pinned("Car"), tag(&["Car", "Sedan"]));
     assert_eq!(
         union_tags(&spec, &spec.schemas["Fleet"]),
-        [
-            MemberTag::Free,
-            MemberTag::Narrow(strings(&["Car"])),
-            MemberTag::Free
-        ]
+        [MemberTag::Free, MemberTag::Free, MemberTag::Free]
     );
     assert!(problem_at("components.schemas.Sedan").is_empty());
 }
@@ -538,4 +537,245 @@ fn propagate_pins_an_inline_member_in_place() {
         panic!("{:?}", spec.schemas["Signal"]);
     };
     assert_eq!(property(&items[1], "kind"), (&tag(&["burst"]), true));
+}
+
+fn parsed_with_findings(schemas: &str) -> (ParsedSpec, specmint::adapter::SpecFindings) {
+    let document = format!(
+        "openapi: 3.0.3\ninfo: {{ title: t, version: \"1\" }}\npaths: {{}}\ncomponents:\n  schemas:\n{schemas}"
+    );
+    parse_and_validate(document.as_bytes(), Validation::Warn).unwrap()
+}
+
+fn messages(findings: &specmint::adapter::SpecFindings) -> (Vec<String>, Vec<String>) {
+    (
+        findings.problems.iter().map(ToString::to_string).collect(),
+        findings.notes.iter().map(ToString::to_string).collect(),
+    )
+}
+
+#[test]
+fn an_unmapped_member_keeps_every_value_it_allows() {
+    let (spec, _) = parsed_with_findings(
+        r##"    Pet:
+      oneOf: [{ $ref: "#/components/schemas/Dog" }]
+      discriminator: { propertyName: kind }
+    Dog:
+      type: object
+      properties:
+        kind: { type: string, enum: [Dog, Puppy] }
+"##,
+    );
+    assert_eq!(
+        union_tags(&spec, &spec.schemas["Pet"]),
+        [MemberTag::Narrow(strings(&["Dog", "Puppy"]))]
+    );
+}
+
+#[test]
+fn a_mapping_that_leaves_out_a_value_the_member_allows_is_a_note() {
+    let (_, findings) = parsed_with_findings(
+        r##"    Pet:
+      oneOf: [{ $ref: "#/components/schemas/Dog" }]
+      discriminator: { propertyName: kind, mapping: { dog: Dog } }
+    Dog:
+      type: object
+      required: [kind]
+      properties:
+        kind: { type: string, enum: [dog, puppy] }
+"##,
+    );
+    assert_eq!(
+        messages(&findings).1,
+        [
+            "`Dog` also allows `puppy` for `kind`, which the mapping does not list for it; the union leaves it out (at components.schemas.Pet.oneOf[0])"
+        ]
+    );
+}
+
+#[test]
+fn a_child_with_inner_variants_keeps_its_base_tag() {
+    let (spec, findings) = parsed_with_findings(
+        r##"    Base:
+      type: object
+      required: [kind]
+      discriminator: { propertyName: kind }
+      properties:
+        kind: { type: string }
+    V:
+      allOf:
+        - $ref: "#/components/schemas/Base"
+        - oneOf:
+            - { type: object, properties: { a: { type: string } } }
+            - { type: object, properties: { b: { type: string } } }
+"##,
+    );
+    let SchemaNode::AllOf { items, .. } = &spec.schemas["V"] else {
+        panic!("{:?}", spec.schemas["V"]);
+    };
+    assert_eq!(
+        property(items.last().unwrap(), "kind"),
+        (&tag(&["V"]), true)
+    );
+    assert!(findings.notes.is_empty(), "{findings:?}");
+}
+
+#[test]
+fn a_child_whose_inner_variants_partly_fix_the_property_is_a_note() {
+    let (_, findings) = parsed_with_findings(
+        r##"    Base:
+      type: object
+      required: [kind]
+      discriminator: { propertyName: kind }
+      properties:
+        kind: { type: string }
+    V:
+      allOf:
+        - $ref: "#/components/schemas/Base"
+        - oneOf:
+            - { type: object, properties: { kind: { type: string, enum: [a] } } }
+            - { type: object, properties: { b: { type: string } } }
+"##,
+    );
+    assert_eq!(
+        messages(&findings).1,
+        [
+            "`V` has variants of which only some fix `kind`, so it stays untagged (at components.schemas.V)"
+        ]
+    );
+}
+
+#[test]
+fn an_inherited_child_whose_name_the_property_cannot_hold_is_a_problem() {
+    let (_, findings) = parsed_with_findings(
+        r##"    Base:
+      type: object
+      required: [level]
+      discriminator: { propertyName: level }
+      properties:
+        level: { type: integer }
+    Child:
+      allOf: [{ $ref: "#/components/schemas/Base" }]
+"##,
+    );
+    assert_eq!(
+        messages(&findings).0,
+        [
+            "`Child` has no mapping entry and its schema name cannot be a value of `level`, which is an integer; map a key it can use (at components.schemas.Child)"
+        ]
+    );
+}
+
+#[test]
+fn an_inherited_child_whose_name_is_another_schemas_mapping_key_is_a_problem() {
+    let (_, findings) = parsed_with_findings(
+        r##"    Base:
+      type: object
+      required: [kind]
+      discriminator: { propertyName: kind, mapping: { First: Second } }
+      properties:
+        kind: { type: string }
+    First:
+      allOf: [{ $ref: "#/components/schemas/Base" }]
+    Second:
+      allOf: [{ $ref: "#/components/schemas/Base" }]
+"##,
+    );
+    assert_eq!(
+        messages(&findings).0,
+        [
+            "`First` is tagged with its schema name, but the mapping key `First` already points at `Second`; the tag is ambiguous (at components.schemas.First)"
+        ]
+    );
+}
+
+#[test]
+fn an_inherited_child_narrowed_by_its_mapping_is_a_note() {
+    let (_, findings) = parsed_with_findings(
+        r##"    Base:
+      type: object
+      required: [kind]
+      discriminator: { propertyName: kind, mapping: { a: Child } }
+      properties:
+        kind: { type: string }
+    Child:
+      allOf:
+        - $ref: "#/components/schemas/Base"
+        - { type: object, properties: { kind: { type: string, enum: [a, b] } } }
+"##,
+    );
+    assert_eq!(
+        messages(&findings).1,
+        [
+            "`Child` also allows `b` for `kind`, which its discriminator tag leaves out (at components.schemas.Child)"
+        ]
+    );
+}
+
+#[test]
+fn an_all_of_cycle_is_tagged_once() {
+    let (spec, _) = parsed_with_findings(
+        r##"    Base:
+      type: object
+      required: [kind]
+      discriminator: { propertyName: kind }
+      properties:
+        kind: { type: string }
+    A:
+      allOf:
+        - $ref: "#/components/schemas/Base"
+        - $ref: "#/components/schemas/B"
+    B:
+      allOf: [{ $ref: "#/components/schemas/A" }]
+"##,
+    );
+    for (name, values) in [("A", ["A", "B"]), ("B", ["B", "A"])] {
+        let SchemaNode::AllOf { items, .. } = &spec.schemas[name] else {
+            panic!("{:?}", spec.schemas[name]);
+        };
+        assert_eq!(
+            property(items.last().unwrap(), "kind"),
+            (&tag(&values), true),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn an_inline_all_of_member_that_fixes_the_property_is_its_own_tag() {
+    let (spec, findings) = parsed_with_findings(
+        r##"    U:
+      oneOf:
+        - allOf:
+            - { type: object, properties: { kind: { type: string, enum: [a] } } }
+            - { type: object, properties: { n: { type: string } } }
+      discriminator: { propertyName: kind }
+"##,
+    );
+    assert_eq!(
+        union_tags(&spec, &spec.schemas["U"]),
+        [MemberTag::Narrow(strings(&["a"]))]
+    );
+    assert!(findings.notes.is_empty(), "{findings:?}");
+}
+
+#[test]
+fn propagate_leaves_a_tag_at_the_union_when_it_would_rule_out_a_child() {
+    let (spec, _) = parsed_with_findings(
+        r##"    U:
+      oneOf: [{ $ref: "#/components/schemas/Car" }]
+      discriminator: { propertyName: kind, mapping: { Car: Car } }
+    Base:
+      type: object
+      required: [kind]
+      discriminator: { propertyName: kind }
+      properties:
+        kind: { type: string }
+    Car:
+      allOf: [{ $ref: "#/components/schemas/Base" }, { type: object }]
+    Sedan:
+      allOf: [{ $ref: "#/components/schemas/Car" }, { type: object }]
+"##,
+    );
+    let parsed = spec.schemas["Car"].clone();
+    assert_eq!(propagate_discriminators(spec).schemas["Car"], parsed);
 }
