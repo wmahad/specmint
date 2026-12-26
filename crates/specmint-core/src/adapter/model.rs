@@ -623,6 +623,18 @@ pub enum EnumValue {
 }
 
 impl EnumValue {
+    pub fn matches(&self, value: &serde_json::Value) -> bool {
+        match (self, value) {
+            (Self::String(expected), serde_json::Value::String(value)) => expected == value,
+            (Self::Number(expected), serde_json::Value::Number(value)) => {
+                value.as_f64() == Some(*expected)
+            }
+            (Self::Bool(expected), serde_json::Value::Bool(value)) => expected == value,
+            (Self::Null, serde_json::Value::Null) => true,
+            _ => false,
+        }
+    }
+
     pub fn literal(&self) -> String {
         match self {
             EnumValue::String(value) => crate::naming::quote(value),

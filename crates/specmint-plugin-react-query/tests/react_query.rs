@@ -1241,6 +1241,20 @@ fn a_date_page_param_is_read_from_a_date_and_not_counted() {
         &json!({ "queryParam": "cursor" }),
     );
     assert!(infinite_ids(&files).is_empty());
+    let required = paged_spec(&[(
+        "dated",
+        "required: true, schema: { type: string, format: date-time }",
+        next,
+    )]);
+    let infinite =
+        json!({ "queryParam": "cursor", "initialPageParam": null, "nextParam": "until" });
+    let (_, warnings) = paged(&required, &json!(true), &adapter, &infinite);
+    assert_eq!(
+        warnings,
+        [
+            "reactQuery writes no infinite query for dated: its `cursor` query parameter is required, so no page can be asked for without it, and plugins.reactQuery.infinite.initialPageParam cannot hold a Date"
+        ]
+    );
 }
 
 #[test]

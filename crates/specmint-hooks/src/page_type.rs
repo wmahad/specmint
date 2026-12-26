@@ -45,16 +45,6 @@ fn keyword_of(value: &EnumValue) -> &'static str {
     }
 }
 
-fn matches_value(expected: &EnumValue, value: &Value) -> bool {
-    match (expected, value) {
-        (EnumValue::String(expected), Value::String(value)) => expected == value,
-        (EnumValue::Number(expected), Value::Number(value)) => value.as_f64() == Some(*expected),
-        (EnumValue::Bool(expected), Value::Bool(value)) => expected == value,
-        (EnumValue::Null, Value::Null) => true,
-        _ => false,
-    }
-}
-
 fn is_canonical_index(segment: &str) -> bool {
     segment
         .parse::<u32>()
@@ -156,6 +146,10 @@ impl Types<'_> {
         } else {
             None
         }
+    }
+
+    pub fn fits_no_json(&self, ty: &TsType) -> bool {
+        self.every(ty, 0, &|ty| matches!(ty, TsType::Keyword("Date" | "Blob")))
     }
 
     pub fn is_list(&self, ty: &TsType) -> bool {
@@ -463,8 +457,8 @@ impl Types<'_> {
                 parts.iter().all(|(ty, _)| self.accepts_at(value, ty, next))
             }
             TsType::Tagged(tagged) => self.accepts_at(value, &tagged.base, next),
-            TsType::Literal(expected) => matches_value(expected, value),
-            TsType::Member(member) => value.is_number() && matches_value(&member.value, value),
+            TsType::Literal(expected) => expected.matches(value),
+            TsType::Member(member) => value.is_number() && member.value.matches(value),
             TsType::Array { items, .. } => value.as_array().is_some_and(|values| {
                 values
                     .iter()
@@ -503,9 +497,7 @@ impl Types<'_> {
         }
         let next = depth + 1;
         match target {
-            TsType::Member(member) => {
-                matches_value(&member.value, value).then(|| member.as_ref().clone())
-            }
+            TsType::Member(member) => member.value.matches(value).then(|| member.as_ref().clone()),
             TsType::Nullable(inner) | TsType::Declared { ty: inner, .. } => {
                 self.member_at(value, inner, next)
             }

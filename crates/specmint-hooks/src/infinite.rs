@@ -324,10 +324,17 @@ impl PagingInput<'_> {
         };
         let nullable = initial.is_null();
         if parameter.required && nullable && !self.types.holds_null(&target) {
-            return Err(format!(
-                "its `{name}` query parameter is required, so no page can be asked for without it; set {} to a value",
-                key("initialPageParam")
-            ));
+            let problem = format!(
+                "its `{name}` query parameter is required, so no page can be asked for without it"
+            );
+            return Err(if self.types.fits_no_json(&target) {
+                format!(
+                    "{problem}, and {} cannot hold {described}",
+                    key("initialPageParam")
+                )
+            } else {
+                format!("{problem}; set {} to a value", key("initialPageParam"))
+            });
         }
         for (option, path) in [
             ("nextParam", infinite.read_next_param()),
