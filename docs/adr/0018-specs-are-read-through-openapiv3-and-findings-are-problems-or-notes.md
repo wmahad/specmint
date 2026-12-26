@@ -7,7 +7,7 @@ Validation runs on the typed model (duplicate operation ids, path-parameter mism
 | Finding | Severity |
 |---|---|
 | A duplicate operationId, a path template without a path parameter, a version other than 3.0.x | spec problem |
-| Two schemas that would declare the same name (ADR 0003), using the naming of the plugins on in the config, or core's default naming without one | spec problem |
+| Two declarations that would share a name in an output file (ADR 0003), using the naming of the plugins on in the config, or every plugin's default naming without one | spec problem |
 | A local `$ref` in a reference position, to any component kind or as a deep JSON pointer, that points at nothing | spec problem |
 | A `$ref` inside literal data (`example`, `examples.<name>.value`, a JSON Schema `examples` array, `default`, `enum`, `const`), including such data nested inside an `x-*` extension, whether or not it resolves | note |
 | A `$ref` inside an `x-*` extension that doesn't resolve | note |

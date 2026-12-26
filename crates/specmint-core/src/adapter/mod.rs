@@ -8,6 +8,7 @@ pub use discriminator::{MemberTag, declared_property, fixed_values, propagate_di
 pub use filter::SpecFilter;
 pub use model::*;
 pub use parse::{parse_and_validate, parse_openapi};
+pub(crate) use validate::operation_location;
 pub use validate::{
     SpecFindings, SpecNote, SpecProblem, naming_problems, problems_message, validate_openapi,
 };

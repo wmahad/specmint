@@ -117,7 +117,7 @@ fn index(base: &str, i: usize) -> String {
     format!("{base}[{i}]")
 }
 
-fn operation_location(path: &str, method: &str) -> String {
+pub(crate) fn operation_location(path: &str, method: &str) -> String {
     key(&key("paths", path), method)
 }
 

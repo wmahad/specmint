@@ -1,13 +1,14 @@
 mod case;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
+use indexmap::IndexMap;
 use regex::Regex;
 
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use crate::adapter::{EnumValue, MediaType};
+use crate::adapter::{EnumValue, MediaType, OperationNode, ParsedSpec, operation_location};
 use crate::config::{
     AffixNamingPatch, AffixNamingRule, CaseStyle, EnumMemberNamingRule, IdentNamingRule,
     NamingConfig, NamingOverride, OverrideKind, OverrideMatch,
@@ -128,75 +129,92 @@ impl AffixNames {
 pub struct Naming {
     config: NamingConfig,
     overrides: OverrideSet<NamingOverride>,
-    resolved: HashMap<String, ResolvedSchemaName>,
+    suffixes: HashMap<Slot, usize>,
     collisions: Vec<NameCollision>,
 }
 
-type DeclaredNameFn = dyn Fn(&str, &str, &str) -> String + Send + Sync;
-
-pub struct SchemaNamer {
-    scope: &'static str,
-    name: Box<DeclaredNameFn>,
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Slot {
+    Reserved,
+    Schema(String),
+    Operation { index: usize, part: String },
 }
 
-impl SchemaNamer {
-    pub fn new(
-        scope: &'static str,
-        name: impl Fn(&str, &str, &str) -> String + Send + Sync + 'static,
-    ) -> Self {
-        Self {
-            scope,
-            name: Box::new(name),
+impl Slot {
+    pub fn operation(index: usize, part: impl Into<String>) -> Self {
+        Self::Operation {
+            index,
+            part: part.into(),
+        }
+    }
+
+    fn rank(&self) -> u8 {
+        match self {
+            Self::Reserved => 0,
+            Self::Schema(_) => 1,
+            Self::Operation { .. } => 2,
         }
     }
 }
 
-type IdentifierKey = (&'static str, String);
-
-fn identifier_keys(
-    schema_name: &str,
-    base: &str,
-    dedupe: &str,
-    namers: &[SchemaNamer],
-) -> Vec<IdentifierKey> {
-    let type_name = as_type_name(&format!("{base}{dedupe}"));
-    let camel = to_case(&type_name, CaseStyle::CamelCase);
-    let object = case::enum_object_name(&type_name);
-    let mut keys = vec![("", type_name), ("", camel), ("", object)];
-    keys.extend(
-        namers
-            .iter()
-            .map(|namer| (namer.scope, (namer.name)(schema_name, base, dedupe))),
-    );
-    keys
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Scope {
+    SchemaIdentifiers,
+    File(String),
+    FileNames(String),
 }
 
-#[derive(Debug, Clone)]
-struct ResolvedSchemaName {
-    base: String,
-    dedupe: String,
+impl Scope {
+    fn key(&self, name: &str) -> (Self, String) {
+        let name = match self {
+            Self::FileNames(_) => name.to_ascii_lowercase(),
+            Self::SchemaIdentifiers | Self::File(_) => name.to_string(),
+        };
+        (self.clone(), name)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Declaration {
+    pub scope: Scope,
+    pub name: String,
+    pub slot: Slot,
+}
+
+impl Declaration {
+    pub fn new(scope: Scope, name: impl Into<String>, slot: Slot) -> Self {
+        Self {
+            scope,
+            name: name.into(),
+            slot,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NameCollision {
-    pub kept: String,
-    pub renamed: String,
-    pub identifier: String,
-    pub assigned: String,
+    message: String,
+    location: String,
 }
 
 impl NameCollision {
     pub fn message(&self) -> String {
-        format!(
-            "schemas `{}` and `{}` both name the identifier `{}`; `{}` is emitted as `{}`",
-            self.kept, self.renamed, self.identifier, self.renamed, self.assigned
-        )
+        self.message.clone()
     }
 
     pub fn location(&self) -> String {
-        format!("components.schemas[{:?}]", self.renamed)
+        self.location.clone()
     }
 }
+
+struct Clash {
+    renamed: Slot,
+    kept: Slot,
+    identifier: String,
+    position: usize,
+}
+
+const MAX_SUFFIX_ROUNDS: usize = 10_000;
 
 impl Naming {
     pub fn new(config: NamingConfig) -> Result<Self> {
@@ -204,67 +222,155 @@ impl Naming {
         Ok(Self {
             config,
             overrides,
-            resolved: HashMap::new(),
+            suffixes: HashMap::new(),
             collisions: Vec::new(),
         })
     }
 
-    pub fn with_schemas<'a>(self, names: impl IntoIterator<Item = &'a str>) -> Self {
-        self.with_declared_schemas(names, &[])
+    pub fn with_schemas<'a>(mut self, names: impl IntoIterator<Item = &'a str>) -> Self {
+        let names: Vec<&str> = names.into_iter().collect();
+        self.settle(&names, &[], &mut |_| Ok(Vec::new()))
+            .expect("schema identifiers always take a suffix");
+        self
     }
 
-    pub fn with_declared_schemas<'a>(
+    pub fn with_declarations(
         mut self,
-        names: impl IntoIterator<Item = &'a str>,
-        namers: &[SchemaNamer],
-    ) -> Self {
-        let mut owners: HashMap<IdentifierKey, &str> = HashMap::new();
-        let mut losers = Vec::new();
-        for name in names {
-            let base = self.natural_schema_base(name);
-            let keys = identifier_keys(name, &base, "", namers);
-            let clash = keys
+        spec: &ParsedSpec,
+        mut declare: impl FnMut(&Naming) -> Result<Vec<Declaration>>,
+    ) -> Result<Self> {
+        let names: Vec<&str> = spec.schemas.keys().map(String::as_str).collect();
+        self.settle(&names, &spec.operations, &mut declare)?;
+        Ok(self)
+    }
+
+    fn schema_identifiers(&self, name: &str) -> impl Iterator<Item = Declaration> {
+        let type_name = self.schema_type_name(name);
+        let camel = to_case(&type_name, CaseStyle::CamelCase);
+        let object = case::enum_object_name(&type_name);
+        [type_name, camel, object].into_iter().map(|identifier| {
+            Declaration::new(
+                Scope::SchemaIdentifiers,
+                identifier,
+                Slot::Schema(name.to_string()),
+            )
+        })
+    }
+
+    fn settle(
+        &mut self,
+        schemas: &[&str],
+        operations: &[OperationNode],
+        declare: &mut dyn FnMut(&Naming) -> Result<Vec<Declaration>>,
+    ) -> Result<()> {
+        let mut clashes: Vec<Clash> = Vec::new();
+        for _ in 0..MAX_SUFFIX_ROUNDS {
+            let mut declarations: Vec<Declaration> = schemas
                 .iter()
-                .find_map(|key| owners.get(key).map(|owner| (key.1.clone(), *owner)));
-            match clash {
-                None => {
-                    for key in keys {
-                        owners.entry(key).or_insert(name);
-                    }
-                    self.resolved.insert(
-                        name.to_string(),
-                        ResolvedSchemaName {
-                            base,
-                            dedupe: String::new(),
-                        },
-                    );
+                .flat_map(|name| self.schema_identifiers(name))
+                .collect();
+            declarations.extend(declare(self)?);
+            let slots = by_slot(declarations);
+            let round = self.clashes(&slots);
+            if round.is_empty() {
+                distinct_within_each_slot(&slots, operations)?;
+                self.collisions = clashes
+                    .iter()
+                    .filter(|clash| !between_duplicate_operation_ids(clash, operations))
+                    .map(|clash| self.collision(clash, &slots, operations))
+                    .collect();
+                return Ok(());
+            }
+            for clash in round {
+                let level = self.suffixes.entry(clash.renamed.clone()).or_insert(1);
+                *level += 1;
+                if !clashes.iter().any(|seen| seen.renamed == clash.renamed) {
+                    clashes.push(clash);
                 }
-                Some((identifier, owner)) => losers.push((name, base, identifier, owner)),
             }
         }
-        for (name, base, identifier, owner) in losers {
-            let mut counter = 2;
-            let dedupe = loop {
-                let dedupe = format!("_{counter}");
-                let keys = identifier_keys(name, &base, &dedupe, namers);
-                if keys.iter().all(|key| !owners.contains_key(key)) {
-                    for key in keys {
-                        owners.entry(key).or_insert(name);
-                    }
-                    break dedupe;
-                }
-                counter += 1;
-            };
-            self.collisions.push(NameCollision {
-                kept: owner.to_string(),
-                renamed: name.to_string(),
-                identifier,
-                assigned: as_type_name(&format!("{base}{dedupe}")),
+        Err(Error::config(
+            "cannot give every declaration a distinct name; check the naming options",
+        ))
+    }
+
+    fn clashes(&self, slots: &IndexMap<Slot, Vec<Declaration>>) -> Vec<Clash> {
+        let mut order: Vec<(&Slot, &Vec<Declaration>)> = slots.iter().collect();
+        order.sort_by_key(|(slot, _)| (self.suffixes.get(*slot).copied(), slot.rank()));
+        let mut owners: HashMap<(Scope, String), &Slot> = HashMap::new();
+        let mut clashes = Vec::new();
+        for (slot, declarations) in order {
+            let clash = declarations.iter().enumerate().find_map(|(position, d)| {
+                let owner = owners.get(&d.scope.key(&d.name))?;
+                Some(Clash {
+                    renamed: slot.clone(),
+                    kept: (*owner).clone(),
+                    identifier: d.name.clone(),
+                    position,
+                })
             });
-            self.resolved
-                .insert(name.to_string(), ResolvedSchemaName { base, dedupe });
+            match clash {
+                Some(clash) => clashes.push(clash),
+                None => {
+                    for d in declarations {
+                        owners.insert(d.scope.key(&d.name), slot);
+                    }
+                }
+            }
         }
-        self
+        clashes
+    }
+
+    fn collision(
+        &self,
+        clash: &Clash,
+        slots: &IndexMap<Slot, Vec<Declaration>>,
+        operations: &[OperationNode],
+    ) -> NameCollision {
+        let identifier = &clash.identifier;
+        let assigned = match &clash.renamed {
+            Slot::Schema(name) => self.schema_type_name(name),
+            slot => slots
+                .get(slot)
+                .and_then(|declarations| declarations.get(clash.position))
+                .map(|declaration| declaration.name.clone())
+                .unwrap_or_else(|| identifier.clone()),
+        };
+        let (originals, renamed) = match (&clash.kept, &clash.renamed) {
+            (Slot::Schema(kept), Slot::Schema(renamed)) => (
+                format!("schemas `{kept}` and `{renamed}`"),
+                format!("`{renamed}`"),
+            ),
+            (kept, renamed) => (
+                format!(
+                    "{} and {}",
+                    origin(kept, identifier, operations),
+                    origin(renamed, identifier, operations)
+                ),
+                "the latter".to_string(),
+            ),
+        };
+        let location = match &clash.renamed {
+            Slot::Schema(name) => format!("components.schemas[{name:?}]"),
+            Slot::Operation { index, .. } => operations
+                .get(*index)
+                .map(|op| operation_location(&op.path, &op.method))
+                .unwrap_or_default(),
+            Slot::Reserved => String::new(),
+        };
+        NameCollision {
+            message: format!(
+                "{originals} both name the identifier `{identifier}`; {renamed} is emitted as `{assigned}`"
+            ),
+            location,
+        }
+    }
+
+    pub fn dedupe(&self, slot: &Slot) -> String {
+        self.suffixes
+            .get(slot)
+            .map(|level| format!("_{level}"))
+            .unwrap_or_default()
     }
 
     pub fn collisions(&self) -> &[NameCollision] {
@@ -280,16 +386,6 @@ impl Naming {
             return rename.clone();
         }
         apply_ident_rule(name, &self.schema_rule(name))
-    }
-
-    fn resolved_schema(&self, name: &str) -> ResolvedSchemaName {
-        self.resolved
-            .get(name)
-            .cloned()
-            .unwrap_or_else(|| ResolvedSchemaName {
-                base: self.natural_schema_base(name),
-                dedupe: String::new(),
-            })
     }
 
     fn schema_rule(&self, schema_name: &str) -> IdentNamingRule {
@@ -336,16 +432,19 @@ impl Naming {
     }
 
     pub fn schema_value_name(&self, name: &str) -> String {
-        let resolved = self.resolved_schema(name);
-        format!("{}{}", resolved.base, resolved.dedupe)
+        format!(
+            "{}{}",
+            self.schema_value_base(name),
+            self.schema_dedupe_suffix(name)
+        )
     }
 
     pub fn schema_value_base(&self, name: &str) -> String {
-        self.resolved_schema(name).base
+        self.natural_schema_base(name)
     }
 
     pub fn schema_dedupe_suffix(&self, name: &str) -> String {
-        self.resolved_schema(name).dedupe
+        self.dedupe(&Slot::Schema(name.to_string()))
     }
 
     pub fn enum_members(
@@ -384,5 +483,64 @@ impl Naming {
 impl CaseStyle {
     pub fn convert(self, input: &str) -> String {
         to_case(input, self)
+    }
+}
+
+fn by_slot(declarations: Vec<Declaration>) -> IndexMap<Slot, Vec<Declaration>> {
+    let mut slots: IndexMap<Slot, Vec<Declaration>> = IndexMap::new();
+    for declaration in declarations {
+        slots
+            .entry(declaration.slot.clone())
+            .or_default()
+            .push(declaration);
+    }
+    slots
+}
+
+fn distinct_within_each_slot(
+    slots: &IndexMap<Slot, Vec<Declaration>>,
+    operations: &[OperationNode],
+) -> Result<()> {
+    for (slot, declarations) in slots {
+        if *slot == Slot::Reserved {
+            continue;
+        }
+        let mut seen = HashSet::new();
+        for declaration in declarations {
+            if declaration.scope != Scope::SchemaIdentifiers
+                && !seen.insert(declaration.scope.key(&declaration.name))
+            {
+                return Err(Error::config(format!(
+                    "the naming options give {} two declarations named `{}` in one file; give them different prefixes, suffixes or cases",
+                    origin(slot, &declaration.name, operations),
+                    declaration.name
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn between_duplicate_operation_ids(clash: &Clash, operations: &[OperationNode]) -> bool {
+    let (Slot::Operation { index: kept, .. }, Slot::Operation { index: renamed, .. }) =
+        (&clash.kept, &clash.renamed)
+    else {
+        return false;
+    };
+    let id = |index: &usize| operations.get(*index).map(|op| &op.operation_id);
+    kept != renamed && id(kept) == id(renamed)
+}
+
+fn origin(slot: &Slot, identifier: &str, operations: &[OperationNode]) -> String {
+    match slot {
+        Slot::Reserved => format!("the generated code's own `{identifier}`"),
+        Slot::Schema(name) => format!("schema `{name}`"),
+        Slot::Operation { index, part } => {
+            let id = operations
+                .get(*index)
+                .map(|op| op.operation_id.as_str())
+                .unwrap_or_default();
+            format!("the {part} of operation `{id}`")
+        }
     }
 }

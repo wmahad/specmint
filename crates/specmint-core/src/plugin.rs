@@ -5,7 +5,7 @@ use crate::adapter::ParsedSpec;
 use crate::banner;
 use crate::config::{Config, GenerateMode};
 use crate::error::{Error, Result};
-use crate::naming::{Naming, SchemaNamer};
+use crate::naming::{Declaration, Naming};
 
 pub struct OutputFile {
     pub relative_path: PathBuf,
@@ -58,7 +58,7 @@ pub trait Plugin: Send + Sync {
         Ok(Vec::new())
     }
 
-    fn schema_namers(&self, _config: &Config) -> Result<Vec<SchemaNamer>> {
+    fn declared_names(&self, _ctx: &PluginContext<'_>) -> Result<Vec<Declaration>> {
         Ok(Vec::new())
     }
 
@@ -72,12 +72,19 @@ pub fn naming_for<'p>(
     config: &Config,
     spec: &ParsedSpec,
 ) -> Result<Naming> {
-    let mut namers = Vec::new();
-    for plugin in plugins {
-        namers.extend(plugin.schema_namers(config)?);
-    }
-    Ok(Naming::new(config.naming.clone())?
-        .with_declared_schemas(spec.schemas.keys().map(String::as_str), &namers))
+    let plugins: Vec<&dyn Plugin> = plugins.into_iter().collect();
+    Naming::new(config.naming.clone())?.with_declarations(spec, |naming| {
+        let ctx = PluginContext {
+            config,
+            naming,
+            spec,
+        };
+        let mut declarations = Vec::new();
+        for plugin in &plugins {
+            declarations.extend(plugin.declared_names(&ctx)?);
+        }
+        Ok(declarations)
+    })
 }
 
 pub fn run_plugin(
@@ -88,7 +95,7 @@ pub fn run_plugin(
     run_plugin_with_naming(plugin, config, spec, &naming_for([plugin], config, spec)?)
 }
 
-pub fn run_plugin_with_naming(
+pub(crate) fn run_plugin_with_naming(
     plugin: &dyn Plugin,
     config: &Config,
     spec: &ParsedSpec,
@@ -109,7 +116,7 @@ pub fn run_plugin_as_written(
     run_plugin_as_written_with_naming(plugin, config, spec, &naming_for([plugin], config, spec)?)
 }
 
-pub fn run_plugin_as_written_with_naming(
+pub(crate) fn run_plugin_as_written_with_naming(
     plugin: &dyn Plugin,
     config: &Config,
     spec: &ParsedSpec,
@@ -152,12 +159,20 @@ impl PluginRegistry {
         self.plugins.iter().map(|p| p.name())
     }
 
-    pub fn naming(&self, config: &Config, spec: &ParsedSpec) -> Result<Naming> {
+    pub fn naming(
+        &self,
+        config: &Config,
+        spec: &ParsedSpec,
+        selection: &Selection<'_>,
+    ) -> Result<Naming> {
         naming_for(
             self.plugins
                 .iter()
                 .map(|plugin| plugin.as_ref())
-                .filter(|plugin| config.plugins.is_on(plugin.name())),
+                .filter(|plugin| {
+                    config.plugins.is_on(plugin.name())
+                        || selection.names().any(|name| name == plugin.name())
+                }),
             config,
             spec,
         )

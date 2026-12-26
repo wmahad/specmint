@@ -300,3 +300,71 @@ components:
     );
     assert_eq!(run(&config_path).unwrap().problems, report.problems);
 }
+
+fn validated(yaml: &str, plugins: Option<serde_json::Value>) -> specmint::Result<Vec<String>> {
+    let dir = tempdir().unwrap();
+    let spec = dir.path().join("spec.yaml");
+    std::fs::write(&spec, yaml).unwrap();
+    let config_path = dir.path().join("specmint.config.json");
+    let with_config = plugins.is_some();
+    if let Some(plugins) = plugins {
+        let config = serde_json::json!({
+            "input": spec,
+            "cache": { "dir": dir.path().join("cache") },
+            "output": { "path": dir.path().join("gen") },
+            "plugins": plugins,
+        });
+        std::fs::write(&config_path, config.to_string()).unwrap();
+    }
+    let report = validate(ValidateOptions {
+        config: with_config.then_some(ConfigSource::Path(config_path)),
+        input: (!with_config).then(|| spec.display().to_string()),
+        cache_dir_without_config: dir.path().join("cache"),
+        plugins: specmint_plugins::builtin(),
+    })?;
+    Ok(report
+        .problems
+        .into_iter()
+        .map(|problem| problem.message)
+        .collect())
+}
+
+const TWIN_OPERATIONS: &str = r##"openapi: 3.0.3
+info: { title: twins, version: "1" }
+paths:
+  /a:
+    get: { operationId: get_pet, responses: { "204": { description: none } } }
+  /b:
+    get: { operationId: getPet, responses: { "204": { description: none } } }
+"##;
+
+#[test]
+fn validate_without_a_config_reports_operation_names_that_collide() {
+    let problems = validated(TWIN_OPERATIONS, None).unwrap();
+    assert!(
+        problems.iter().any(|problem| problem.contains(
+            "the msw handler of operation `get_pet` and the msw handler of operation `getPet`"
+        )),
+        "{problems:?}"
+    );
+}
+
+#[test]
+fn a_naming_that_gives_one_schema_two_equal_names_in_a_file_is_a_config_error() {
+    let yaml = r##"openapi: 3.0.3
+info: { title: clash, version: "1" }
+paths: {}
+components:
+  schemas:
+    Pet: { type: object, properties: { id: { type: string } } }
+"##;
+    let plugins = serde_json::json!({
+        "ts": true,
+        "faker": { "naming": { "prefix": "" } },
+    });
+    let error = validated(yaml, Some(plugins)).unwrap_err().to_string();
+    assert!(
+        error.contains("schema `Pet` two declarations named `Pet`"),
+        "{error}"
+    );
+}

@@ -430,8 +430,8 @@ components:
         "{types}"
     );
     assert!(
-        types.contains("export type FindPetsQueryStatus2Key = ")
-            && types.contains("  status?: FindPetsQueryStatus2Key;"),
+        types.contains("export type FindPetsQueryStatus_2Key = ")
+            && types.contains("  status?: FindPetsQueryStatus_2Key;"),
         "{types}"
     );
 }

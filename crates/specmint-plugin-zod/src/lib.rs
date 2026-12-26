@@ -16,8 +16,8 @@ use specmint::config::{
 use specmint::cycles::{CycleKind, Cycles};
 use specmint::error::Result;
 use specmint::naming::{
-    Naming, SchemaNamer, apply_affix_rule, apply_affix_rule_with_suffix, property_key, quote,
-    regex_literal,
+    Declaration, Naming, Scope, Slot, apply_affix_rule, apply_affix_rule_with_suffix, property_key,
+    quote, regex_literal,
 };
 use specmint::plugin::{OutputFile, Plugin, PluginContext};
 use specmint_plugin_ts::{SchemaTypeNames, TsOptions, TsPlugin};
@@ -195,18 +195,26 @@ impl Plugin for ZodPlugin {
         ZodOptions::from_config(config).map(|_| ())
     }
 
-    fn schema_namers(&self, config: &Config) -> Result<Vec<SchemaNamer>> {
-        let options = ZodOptions::from_config(config)?;
-        let rule = default_naming().apply_patch(&options.naming);
-        let mut namers = vec![SchemaNamer::new(self.name(), move |_, base, dedupe| {
-            apply_affix_rule_with_suffix(base, dedupe, &rule)
-        })];
-        if options.inferred {
-            namers.push(SchemaNamer::new("zod inferred types", |_, base, dedupe| {
-                inferred_type_name(&format!("{base}{dedupe}"))
-            }));
+    fn declared_names(&self, ctx: &PluginContext<'_>) -> Result<Vec<Declaration>> {
+        let options = ZodOptions::from_config(ctx.config)?;
+        let scope = Scope::File(options.output.path.clone());
+        let mut declarations = vec![Declaration::new(scope.clone(), "z", Slot::Reserved)];
+        for name in ctx.spec.schemas.keys() {
+            let slot = Slot::Schema(name.clone());
+            declarations.push(Declaration::new(
+                scope.clone(),
+                options.schema_name_for(ctx.naming, name),
+                slot.clone(),
+            ));
+            if options.inferred {
+                declarations.push(Declaration::new(
+                    scope.clone(),
+                    inferred_type_name(&ctx.naming.schema_value_name(name)),
+                    slot,
+                ));
+            }
         }
-        Ok(namers)
+        Ok(declarations)
     }
 
     fn output_files(&self, config: &Config) -> Result<Vec<PathBuf>> {

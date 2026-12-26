@@ -1,10 +1,9 @@
 use std::path::PathBuf;
 
 use crate::adapter::{SpecNote, SpecProblem, naming_problems, parse_and_validate};
-use crate::config::{CacheConfig, NamingConfig, Validation};
+use crate::config::{CacheConfig, Config, Validation};
 use crate::error::{Error, Result};
 use crate::generate::{ConfigSource, checked_input, findings_lines};
-use crate::naming::Naming;
 use crate::plugin::{Plugin, PluginContext, PluginRegistry};
 use crate::source::SourceLoader;
 
@@ -63,7 +62,7 @@ pub fn validate(opts: ValidateOptions) -> Result<ValidateReport> {
             let spec = config.spec_filter()?.apply(spec);
             let registry = PluginRegistry::new(opts.plugins)?;
             let selection = registry.select(config, None, None)?;
-            let naming = registry.naming(config, &spec)?;
+            let naming = registry.naming(config, &spec, &selection)?;
             findings.problems.extend(naming_problems(&naming));
             selection.warnings(&PluginContext {
                 config,
@@ -72,8 +71,14 @@ pub fn validate(opts: ValidateOptions) -> Result<ValidateReport> {
             })?
         }
         None => {
-            let naming = Naming::new(NamingConfig::default())?
-                .with_schemas(spec.schemas.keys().map(String::as_str));
+            let registry = PluginRegistry::new(opts.plugins)?;
+            let every_plugin: serde_json::Map<String, serde_json::Value> = registry
+                .names()
+                .map(|name| (name.to_string(), serde_json::Value::Bool(true)))
+                .collect();
+            let defaults = Config::for_plugins(serde_json::json!({ "plugins": every_plugin }))?;
+            let selection = registry.select(&defaults, None, None)?;
+            let naming = registry.naming(&defaults, &spec, &selection)?;
             findings.problems.extend(naming_problems(&naming));
             Vec::new()
         }

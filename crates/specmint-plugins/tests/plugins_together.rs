@@ -230,7 +230,7 @@ components:
         );
     }
     assert!(
-        types.contains("export type AddThingBody2 = string;"),
+        types.contains("export type AddThingBody_2 = string;"),
         "{types}"
     );
     assert!(

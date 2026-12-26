@@ -212,7 +212,7 @@ fn function_names_follow_the_naming_rule_and_overrides() {
 }
 
 #[test]
-fn a_function_named_like_a_runtime_import_imports_it_under_another_name() {
+fn a_function_named_like_a_runtime_export_is_suffixed_so_the_barrel_keeps_both() {
     let yaml = r##"
 openapi: 3.0.3
 info: { title: t, version: "1" }
@@ -222,24 +222,19 @@ paths:
       operationId: client
       responses:
         "204": { description: none }
+  /create:
+    get:
+      operationId: createClient
+      responses:
+        "204": { description: none }
 "##;
     let files = files(
         &[&ClientPlugin],
         &spec(yaml),
         &config(json!({ "plugins": { "ts": true, "client": true } })),
     );
-    let operation = &files["clients/client.ts"];
-    assert!(
-        operation.contains(
-            "import { client as specmintClient, resolveThrowOnError, withUnwrap } from '../.specmint/client';"
-        ),
-        "{operation}"
-    );
-    assert!(operation.contains("export function client<"), "{operation}");
-    assert!(
-        operation.contains("const { client: apiClient = specmintClient, ...config } = options;"),
-        "{operation}"
-    );
+    assert!(files["clients/client_2.ts"].contains("export function client_2<"));
+    assert!(files["clients/createClient_2.ts"].contains("export function createClient_2<"));
 }
 
 fn warnings(yaml: &str) -> Vec<String> {
@@ -266,7 +261,7 @@ fn each_operation_that_is_not_get_is_reported_on_its_own_line() {
 }
 
 #[test]
-fn a_function_name_that_is_taken_or_not_allowed_is_renamed_and_reported() {
+fn a_function_name_that_is_taken_or_not_allowed_is_suffixed() {
     let yaml = r##"
 openapi: 3.0.3
 info: { title: t, version: "1" }
@@ -285,18 +280,12 @@ paths:
         &spec(yaml),
         &config(json!({ "plugins": { "ts": true, "client": true } })),
     );
-    assert!(files["clients/index2.ts"].contains("export function index2<"));
+    assert!(files["clients/index_2.ts"].contains("export function index_2<"));
     assert!(files["clients/getThing.ts"].contains("url: '/b'"));
-    assert!(files["clients/getThing2.ts"].contains("url: '/c'"));
+    assert!(files["clients/getThing_2.ts"].contains("url: '/c'"));
     assert!(files["clients/_delete.ts"].contains("export function _delete<"));
-    assert!(files["clients/index.ts"].contains("export { index2 } from './index2';"));
-    assert_eq!(
-        warnings(yaml),
-        [
-            "the client function for index is named index2, because index is not available",
-            "the client function for getThing is named getThing2, because getThing is not available",
-        ]
-    );
+    assert!(files["clients/index.ts"].contains("export { index_2 } from './index_2';"));
+    assert_eq!(warnings(yaml), Vec::<String>::new());
 }
 
 #[test]
