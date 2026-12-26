@@ -102,13 +102,19 @@ components:
 fn mini_true_writes_the_functional_forms_and_imports_zod_mini() {
     let zod = zod_with(TINY, json!({ "mini": true }));
     assert!(zod.starts_with("import * as z from 'zod/mini';\n"), "{zod}");
-    assert!(zod.contains("tag: z.optional(z.nullable(z.string()))"), "{zod}");
+    assert!(
+        zod.contains("tag: z.optional(z.nullable(z.string()))"),
+        "{zod}"
+    );
     assert!(!zod.contains(".optional()"), "{zod}");
 }
 
 #[test]
 fn mini_true_with_an_import_path_of_your_own_imports_z_by_name_and_writes_the_functional_forms() {
-    let zod = zod_with(TINY, json!({ "mini": true, "importPath": "@acme/zod-mini" }));
+    let zod = zod_with(
+        TINY,
+        json!({ "mini": true, "importPath": "@acme/zod-mini" }),
+    );
     assert!(
         zod.starts_with("import { z } from '@acme/zod-mini';\n"),
         "{zod}"
@@ -154,7 +160,9 @@ fn compile_is_off_by_default() {
 fn compile_wraps_each_schema_and_operation_schema_in_z_compile() {
     let zod = zod_with(TINY, json!({ "compile": true }));
     assert!(
-        zod.contains("export const errorSchema = z.compile(z.object({\n  message: z.string()\n}));"),
+        zod.contains(
+            "export const errorSchema = z.compile(z.object({\n  message: z.string()\n}));"
+        ),
         "{zod}"
     );
     assert!(
@@ -168,7 +176,7 @@ fn compile_wraps_each_schema_and_operation_schema_in_z_compile() {
 }
 
 #[test]
-fn compile_leaves_an_alias_of_another_schema_as_it_is() {
+fn compile_writes_an_alias_as_the_compiled_schema_it_names() {
     let zod = zod_with(TINY, json!({ "compile": true }));
     assert!(
         zod.contains("export const createPetStatus201Schema = petSchema;"),
@@ -176,7 +184,7 @@ fn compile_leaves_an_alias_of_another_schema_as_it_is() {
     );
     let zod = zod_with(ROOTS, json!({ "compile": true }));
     assert!(
-        zod.contains("export const aliasSchema = z.lazy(() => shapeSchema);"),
+        zod.contains("export const aliasSchema = shapeSchema;"),
         "{zod}"
     );
 }
@@ -221,14 +229,20 @@ fn compile_strict_passes_strict_to_z_compile() {
 #[test]
 fn compile_with_strict_false_compiles_without_strict() {
     let zod = zod_with(TINY, json!({ "compile": { "strict": false } }));
-    assert!(zod.contains("export const errorSchema = z.compile(z.object({"), "{zod}");
+    assert!(
+        zod.contains("export const errorSchema = z.compile(z.object({"),
+        "{zod}"
+    );
     assert!(!zod.contains("strict: true"), "{zod}");
 }
 
 #[test]
 fn compile_leaves_recursive_schemas_and_their_users_uncompiled_and_warns() {
     let zod = zod_with(CYCLE, json!({ "compile": true }));
-    assert!(zod.contains("export const tagSchema = z.compile(z.object({"), "{zod}");
+    assert!(
+        zod.contains("export const tagSchema = z.compile(z.object({"),
+        "{zod}"
+    );
     assert!(!zod.contains("forestSchema = z.compile"), "{zod}");
     assert!(!zod.contains("nodeSchema = z.compile"), "{zod}");
     assert!(!zod.contains("holderSchema = z.compile"), "{zod}");
@@ -242,11 +256,18 @@ fn compile_leaves_recursive_schemas_and_their_users_uncompiled_and_warns() {
 }
 
 #[test]
-fn compile_leaves_a_coerced_root_and_a_union_reaching_one_uncompiled_but_compiles_coerced_properties() {
+fn compile_leaves_a_coerced_root_and_a_union_reaching_one_uncompiled_but_compiles_coerced_properties()
+ {
     let options = json!({ "compile": { "strict": true }, "coercion": true });
     let zod = zod_with(ROOTS, options.clone());
-    assert!(zod.contains("export const countSchema = z.coerce.number()"), "{zod}");
-    assert!(zod.contains("export const eitherSchema = z.union(["), "{zod}");
+    assert!(
+        zod.contains("export const countSchema = z.coerce.number()"),
+        "{zod}"
+    );
+    assert!(
+        zod.contains("export const eitherSchema = z.union(["),
+        "{zod}"
+    );
     assert!(
         zod.contains("export const shapeSchema = z.compile(z.object({"),
         "{zod}"
@@ -273,7 +294,10 @@ fn compile_leaves_an_xor_union_uncompiled_and_warns() {
     let options = json!({ "compile": true, "oneOfType": "xor" });
     let zod = zod_with(ROOTS, options.clone());
     assert!(zod.contains("export const eitherSchema = z.xor(["), "{zod}");
-    assert!(zod.contains("export const countSchema = z.compile(z.int());"), "{zod}");
+    assert!(
+        zod.contains("export const countSchema = z.compile(z.int());"),
+        "{zod}"
+    );
     assert!(
         zod_warnings(ROOTS, options).contains(
             &"Either is a z.xor union, which z.compile cannot compile, so zod.ts leaves it uncompiled".to_string()
@@ -368,7 +392,9 @@ fn a_type_guard_of_an_annotated_cycle_narrows_to_its_type() {
         "{zod}"
     );
     assert!(
-        zod.contains("export const isNode = (data: unknown): data is z.input<typeof nodeSchema> => "),
+        zod.contains(
+            "export const isNode = (data: unknown): data is z.input<typeof nodeSchema> => "
+        ),
         "{zod}"
     );
 }
@@ -383,10 +409,12 @@ fn type_guards_follow_inferred_types_and_come_after_them() {
 
 #[test]
 fn a_type_guard_that_clashes_with_a_schema_name_is_renamed() {
-    let zod = zod_with(GUARD_CLASH, json!({ "typeGuards": true, "naming": { "suffix": "" } }));
+    let zod = zod_with(
+        GUARD_CLASH,
+        json!({ "typeGuards": true, "naming": { "suffix": "" } }),
+    );
     let declared = |name: &str| {
-        zod.matches(&format!("export const {name} "))
-            .count()
+        zod.matches(&format!("export const {name} ")).count()
             + zod.matches(&format!("export const {name}:")).count()
     };
     assert_eq!(declared("isPet"), 1, "{zod}");
@@ -397,4 +425,145 @@ fn compile_and_type_guards_together_guard_the_compiled_schema() {
     let zod = zod_with(TINY, json!({ "typeGuards": true, "compile": true }));
     assert!(zod.contains("export const petSchema = z.compile("), "{zod}");
     assert!(zod.contains("=> petSchema.validate(data);"), "{zod}");
+}
+
+const NESTED: &str = r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:
+    User:
+      type: object
+      required: [shape]
+      properties:
+        shape: { $ref: "#/components/schemas/Alias" }
+    Either:
+      oneOf:
+        - $ref: "#/components/schemas/Alias"
+        - type: string
+    Tagged:
+      oneOf:
+        - $ref: "#/components/schemas/Alias"
+        - $ref: "#/components/schemas/Other"
+      discriminator: { propertyName: kind }
+    Alias: { $ref: "#/components/schemas/Shape" }
+    Shape:
+      type: object
+      required: [kind]
+      properties:
+        kind: { type: string }
+    Other:
+      type: object
+      required: [kind]
+      properties:
+        kind: { type: string }
+"##;
+
+#[test]
+fn compile_reads_the_schemas_a_schema_refers_to_without_a_lazy() {
+    let zod = zod_with(NESTED, json!({ "compile": true }));
+    assert!(zod.contains("shape: aliasSchema\n"), "{zod}");
+    assert!(!zod.contains("z.lazy("), "{zod}");
+}
+
+#[test]
+fn a_union_member_that_is_an_alias_is_made_strict_or_tagged_through_the_object_it_names() {
+    let zod = zod_with(NESTED, json!({}));
+    assert!(
+        zod.contains("z.union([z.lazy(() => shapeSchema.strict()), z.string()])"),
+        "{zod}"
+    );
+    assert!(
+        zod.contains("z.lazy(() => shapeSchema.extend({ kind: z.literal('Alias') }))"),
+        "{zod}"
+    );
+    let mini = zod_with(NESTED, json!({ "mini": true }));
+    assert!(
+        mini.contains("z.lazy(() => z.extend(shapeSchema, { kind: z.literal('Alias') }))"),
+        "{mini}"
+    );
+}
+
+const SHARED_TAG: &str = r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:
+    One:
+      oneOf:
+        - $ref: "#/components/schemas/A"
+        - $ref: "#/components/schemas/B"
+      discriminator: { propertyName: t }
+    A:
+      type: object
+      required: [t]
+      properties:
+        t: { type: string, enum: [a, b] }
+    B:
+      type: object
+      required: [t]
+      properties:
+        t: { type: string, enum: [b, c] }
+    NullTag:
+      anyOf:
+        - type: object
+          required: [t]
+          properties: { t: { type: string, nullable: true, enum: [a] } }
+        - type: object
+          required: [t]
+          properties: { t: { type: string, nullable: true, enum: [b] } }
+      discriminator: { propertyName: t }
+"##;
+
+#[test]
+fn members_that_share_a_tag_are_a_plain_union_and_a_warning() {
+    let zod = zod_with(SHARED_TAG, json!({}));
+    assert!(!zod.contains("z.discriminatedUnion"), "{zod}");
+    assert!(zod.contains("export const oneSchema = z.union(["), "{zod}");
+    assert_eq!(
+        zod_warnings(SHARED_TAG, json!({})),
+        [
+            "One has more than one member whose t can be 'b', which z.discriminatedUnion rejects, so zod.ts writes it as a union without the discriminator",
+            "NullTag has more than one member whose t can be null, which z.discriminatedUnion rejects, so zod.ts writes it as a union without the discriminator",
+        ]
+    );
+}
+
+const PROTOTYPE_KEY: &str = r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:
+    Magic:
+      type: object
+      properties:
+        __proto__: { type: string }
+    User:
+      type: object
+      properties:
+        magic: { $ref: "#/components/schemas/Magic" }
+"##;
+
+#[test]
+fn compile_leaves_an_object_with_a_proto_property_uncompiled_and_compiles_its_users() {
+    let options = json!({ "compile": { "strict": true } });
+    let zod = zod_with(PROTOTYPE_KEY, options.clone());
+    assert!(
+        zod.contains("export const magicSchema = z.object("),
+        "{zod}"
+    );
+    assert!(
+        zod.contains("export const userSchema = z.compile("),
+        "{zod}"
+    );
+    let warnings = zod_warnings(PROTOTYPE_KEY, options);
+    assert!(
+        warnings.contains(
+            &"Magic has a property named `__proto__`, which z.compile cannot compile, so zod.ts leaves it uncompiled".to_string()
+        ),
+        "{warnings:?}"
+    );
 }

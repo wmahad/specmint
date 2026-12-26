@@ -104,6 +104,38 @@ components:
         - type: object
           properties:
             code: { type: integer }
+    ItemAlias: { $ref: "#/components/schemas/Item" }
+    ProblemAlias: { $ref: "#/components/schemas/Problem" }
+    AliasHolder:
+      type: object
+      required: [item]
+      properties:
+        item: { $ref: "#/components/schemas/ItemAlias" }
+        either: { type: array, items: { $ref: "#/components/schemas/AliasChoice" } }
+    AliasChoice:
+      oneOf:
+        - $ref: "#/components/schemas/ProblemAlias"
+        - $ref: "#/components/schemas/Count"
+    AliasAnimal:
+      oneOf:
+        - $ref: "#/components/schemas/CatAlias"
+        - $ref: "#/components/schemas/Dog"
+      discriminator: { propertyName: type }
+    CatAlias: { $ref: "#/components/schemas/Cat" }
+    SharedTag:
+      oneOf:
+        - type: object
+          required: [t]
+          properties: { t: { type: string, enum: [a, b] }, x: { type: string } }
+        - type: object
+          required: [t]
+          properties: { t: { type: string, enum: [b, c] }, y: { type: string } }
+      discriminator: { propertyName: t }
+    Magic:
+      type: object
+      properties:
+        __proto__: { type: string }
+        plain: { type: string }
     Tree:
       type: object
       properties:
@@ -254,6 +286,11 @@ for (const mode of Object.keys(modes) as Mode[]) {
     eitherSchema: [1, "https://a.example", "nope", -1],
     animalSchema: [{ type: "Cat", meows: true }, { type: "Dog", barks: true }, { type: "Cow" }, { type: "Cat", meows: 1 }],
     basedSchema: [{ message: "x", code: 1 }, { message: "x", code: "1" }, { code: 1 }],
+    aliasHolderSchema: [{ item: valid, either: [{ message: "x" }, 1] }, { item: valid, either: [{ message: "x", extra: 1 }] }, { item: {} }],
+    aliasChoiceSchema: [{ message: "x" }, { message: "x", extra: 1 }, 3, -1],
+    aliasAnimalSchema: [{ type: "CatAlias", meows: true }, { type: "Dog" }, { type: "Cat" }],
+    sharedTagSchema: [{ t: "a", x: "1" }, { t: "b" }, { t: "c", y: "1" }, { t: "d" }, { t: "a", y: "1" }],
+    magicSchema: [{ plain: "x" }, { plain: 1 }],
     treeSchema: [{}, { children: [{ children: [] }] }, { children: [{ children: 1 }] }],
     forestSchema: [[], [[[]]], [1]],
     putItemPathSchema: [{ id: 1 }, { id: 0 }, {}],
@@ -281,14 +318,14 @@ for (const mode of Object.keys(modes) as Mode[]) {
   test(`${mode}: compile puts the fast path on the schemas it can compile and leaves the recursive ones alone`, async () => {
     const plain = await load("plain");
     const strict = await load("strict");
-    for (const name of ["itemSchema", "ownerSchema", "countSchema", "choiceSchema", "animalSchema", "basedSchema", "putItemPathSchema", "putItemStatus200Schema"]) {
+    for (const name of ["itemSchema", "ownerSchema", "countSchema", "choiceSchema", "animalSchema", "basedSchema", "putItemPathSchema", "putItemStatus200Schema", "itemAliasSchema", "aliasHolderSchema", "aliasChoiceSchema", "aliasAnimalSchema", "sharedTagSchema"]) {
       assert.equal(typeof strict[name]._zod.bag.validator, "function", name);
       assert.equal(plain[name]._zod.bag.validator, undefined, name);
     }
-    for (const name of ["treeSchema", "forestSchema", "getTreeStatus200Schema"]) {
+    for (const name of ["treeSchema", "forestSchema", "getTreeStatus200Schema", "magicSchema"]) {
       assert.equal(strict[name]._zod.bag.validator, undefined, name);
     }
-    assert.match(warnings.get(`${mode}-strict`) ?? "", /Tree and Forest are recursive or reach a recursive schema, which z\.compile cannot compile, so gen\/zod\.ts leaves them uncompiled/);
+    assert.match(warnings.get(`${mode}-strict`) ?? "", /Tree and Forest are recursive or reach a recursive schema, which z\.compile cannot compile, so zod\.ts leaves them uncompiled/);
   });
 
   test(`${mode}: strict compile loads with coerced and z.xor roots left uncompiled and still coerces`, async () => {
@@ -305,16 +342,16 @@ for (const mode of Object.keys(modes) as Mode[]) {
   });
 
   for (const variant of ["plain", "strict"] as const) {
-    test(`${mode} ${variant}: the is guards answer like safeParse and the assert functions throw a ZodError`, async () => {
+    test(`${mode} ${variant}: the is guards answer like safeParse and the assert functions throw Zod's error`, async () => {
       const schemas = await load(variant);
-      for (const [guard, schema] of [["Item", "itemSchema"], ["Owner", "ownerSchema"], ["Tree", "treeSchema"], ["Forest", "forestSchema"], ["Animal", "animalSchema"], ["Choice", "choiceSchema"]] as const) {
+      for (const [guard, schema] of [["Item", "itemSchema"], ["Owner", "ownerSchema"], ["Tree", "treeSchema"], ["Forest", "forestSchema"], ["Animal", "animalSchema"], ["Choice", "choiceSchema"], ["AliasHolder", "aliasHolderSchema"], ["SharedTag", "sharedTagSchema"]] as const) {
         for (const value of corpus[schema]) {
           const ok = schemas[schema].safeParse(value).success;
           assert.equal(schemas[`is${guard}`](value), ok, `is${guard} ${JSON.stringify(value)}`);
           if (ok) {
             assert.equal(schemas[`assert${guard}`](value), undefined);
           } else {
-            assert.throws(() => schemas[`assert${guard}`](value), { name: "ZodError" });
+            assert.throws(() => schemas[`assert${guard}`](value), { name: mode === "mini" ? "$ZodError" : "ZodError" });
           }
         }
       }
@@ -337,4 +374,30 @@ test("mini: true with importPath zod stops the run with a config error naming th
 test("the generated zod.ts of mini: true imports zod/mini", () => {
   const zod = readFileSync(path.join(project("mini", "plain"), "gen", "zod.ts"), "utf8");
   assert.match(zod, /^import \* as z from 'zod\/mini';$/m);
+});
+
+test("a named root barrel re-exports the guards beside their schemas and type-checks", () => {
+  const root = path.join(dir, "barrel");
+  mkdirSync(root);
+  writeFileSync(
+    path.join(root, "specmint.config.json"),
+    JSON.stringify({
+      input: "../spec.yaml",
+      output: { path: "gen", defaultBanner: false, extension: { ".ts": ".ts" }, barrel: { type: "named" } },
+      plugins: { ts: true, zod: { mini: true, compile: true, typeGuards: true } },
+    }),
+  );
+  const generated = spawnSync(process.execPath, [cli, "--force"], { cwd: root, encoding: "utf8" });
+  assert.equal(generated.status, 0, generated.stderr);
+  writeFileSync(
+    path.join(root, "check.mts"),
+    `import { assertItem, isItem, type Item } from "./gen/index.ts";
+export const read = (value: unknown): Item | undefined => (isItem(value) ? value : undefined);
+export function demand(value: unknown): Item {
+  assertItem(value);
+  return value;
+}
+`,
+  );
+  typecheck(root, ["check.mts"]);
 });

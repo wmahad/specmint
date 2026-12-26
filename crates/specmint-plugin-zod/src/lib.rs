@@ -202,6 +202,8 @@ fn default_output() -> PluginOutput {
 
 const RESERVED_NAMES: [&str; 4] = ["z", "Blob", "Record", "RegExp"];
 
+const PROTOTYPE_KEY: &str = "__proto__";
+
 const ZOD_PACKAGE_PATHS: [&str; 2] = ["zod", "zod/mini"];
 
 fn inferred_type_name(type_name: &str) -> String {
@@ -283,7 +285,8 @@ impl ZodOptions {
     }
 
     fn is_mini(&self, output: &OutputConfig) -> bool {
-        self.mini || specmint::write::import_specifier(output, self.import_path()) == ZOD_PACKAGE_PATHS[1]
+        self.mini
+            || specmint::write::import_specifier(output, self.import_path()) == ZOD_PACKAGE_PATHS[1]
     }
 
     fn type_annotation(&self, output: &OutputConfig) -> &'static str {
@@ -393,13 +396,21 @@ impl Plugin for ZodPlugin {
                 Finding::OpenMember { schema, member, reason } => Some(format!(
                     "{schema} has a oneOf whose member {member} {reason}, so {path} writes that member open: it accepts keys no member declares and a value that matches more than one member"
                 )),
+                Finding::SharedTag { schema, property, tag } => Some(format!(
+                    "{schema} has more than one member whose {property} can be {tag}, which z.discriminatedUnion rejects, so {path} writes it as a union without the discriminator"
+                )),
                 Finding::Uncompiled { schema, refusal } => {
                     uncompiled.entry(refusal).or_default().push(schema);
                     None
                 }
             })
             .collect();
-        for refusal in [Refusal::Recursive, Refusal::Coerced, Refusal::Exclusive] {
+        for refusal in [
+            Refusal::Recursive,
+            Refusal::Coerced,
+            Refusal::Exclusive,
+            Refusal::PrototypeKey,
+        ] {
             let Some(names) = uncompiled.get(&refusal) else {
                 continue;
             };
@@ -411,6 +422,8 @@ impl Plugin for ZodPlugin {
                 (Refusal::Coerced, false) => "coerce their value",
                 (Refusal::Exclusive, true) => "is a z.xor union",
                 (Refusal::Exclusive, false) => "are z.xor unions",
+                (Refusal::PrototypeKey, true) => "has a property named `__proto__`",
+                (Refusal::PrototypeKey, false) => "have a property named `__proto__`",
             };
             let pronoun = if one { "it" } else { "them" };
             warnings.push(format!(
@@ -474,7 +487,7 @@ fn has_proto_property(schema: &SchemaNode) -> bool {
             additional_properties,
             ..
         } => {
-            properties.contains_key("__proto__")
+            properties.contains_key(PROTOTYPE_KEY)
                 || properties.values().any(has_proto_property)
                 || additional_properties
                     .as_deref()
@@ -618,6 +631,11 @@ enum Finding {
         member: String,
         reason: OpenReason,
     },
+    SharedTag {
+        schema: String,
+        property: String,
+        tag: String,
+    },
     Uncompiled {
         schema: String,
         refusal: Refusal,
@@ -749,19 +767,26 @@ fn render_zod(plugin: &PluginContext<'_>, zod: &ZodOptions) -> Result<(String, V
             findings: &findings,
             request,
         };
-        let expr = schema_to_zod(schema, ctx)?;
+        let refusal = refusal(schema, &ctx);
+        let alias = matches!(schema, SchemaNode::Ref { .. });
+        let refs_are_declared_first = zod.compiles() && refusal != Some(Refusal::Recursive);
+        let expr = schema_to_zod(
+            schema,
+            ZodCtx {
+                eager_refs: refs_are_declared_first,
+                ..ctx
+            },
+        )?;
         let is_annotated = annotated.contains(&String::as_str(name));
         let annotation = if is_annotated {
             format!(": {}<{}>", zod.type_annotation(output), local_name(name))
         } else {
             String::new()
         };
-        let refusal = refusal(schema, &ctx);
         let label = match request {
             Some(_) => zod_name.clone(),
             None => name.clone(),
         };
-        let alias = matches!(schema, SchemaNode::Ref { .. });
         let expr = compile_expr(expr, refusal, alias, label, &zod_name, &mut refusals, &ctx);
         let _ = writeln!(out, "export const {zod_name}{annotation} = {expr};");
         if request.is_some() {
@@ -781,7 +806,13 @@ fn render_zod(plugin: &PluginContext<'_>, zod: &ZodOptions) -> Result<(String, V
         } else {
             format!("z.input<typeof {zod_name}>")
         };
-        write_guards(&mut out, zod.guard_names(naming, name), &zod_name, &target, ctx.mini);
+        write_guards(
+            &mut out,
+            zod.guard_names(naming, name),
+            &zod_name,
+            &target,
+            ctx.mini,
+        );
         out.push('\n');
     }
 
@@ -836,6 +867,7 @@ enum Refusal {
     Recursive,
     Coerced,
     Exclusive,
+    PrototypeKey,
 }
 
 fn dependency_order(schemas: &SchemaMap) -> Vec<&String> {
@@ -928,43 +960,41 @@ fn write_guards(
 }
 
 fn reaches_cycle(schema: &SchemaNode, ctx: &ZodCtx<'_>) -> bool {
-    closure(collect_refs(schema).into_iter().collect(), ctx.cycles.schemas())
-        .iter()
-        .any(|name| ctx.cycles.is_circular(name))
+    closure(
+        collect_refs(schema).into_iter().collect(),
+        ctx.cycles.schemas(),
+    )
+    .iter()
+    .any(|name| ctx.cycles.is_circular(name))
 }
 
 fn refusal(schema: &SchemaNode, ctx: &ZodCtx<'_>) -> Option<Refusal> {
     if reaches_cycle(schema, ctx) {
         return Some(Refusal::Recursive);
     }
-    root_refusal(schema, ctx, &mut HashSet::new())
+    root_refusal(schema, ctx)
 }
 
-fn root_refusal<'s>(
-    schema: &'s SchemaNode,
-    ctx: &ZodCtx<'s>,
-    seen: &mut HashSet<&'s str>,
-) -> Option<Refusal> {
+fn root_refusal<'s>(schema: &'s SchemaNode, ctx: &ZodCtx<'s>) -> Option<Refusal> {
     match schema {
         SchemaNode::Ref { name } => {
-            let (target, schema) = ctx.cycles.resolved_schema(name)?;
-            if !seen.insert(target) {
-                return None;
-            }
-            root_refusal(schema, ctx, seen)
+            let (_, target) = ctx.cycles.resolved_schema(name)?;
+            root_refusal(target, ctx)
         }
-        SchemaNode::Primitive { .. } => {
-            coerces(schema, ctx.coercion()).then_some(Refusal::Coerced)
-        }
+        SchemaNode::Primitive { .. } => coerces(schema, ctx.coercion()).then_some(Refusal::Coerced),
+        SchemaNode::Object { properties, .. } => properties
+            .contains_key(PROTOTYPE_KEY)
+            .then_some(Refusal::PrototypeKey),
         SchemaNode::OneOf { items, .. } | SchemaNode::AnyOf { items, .. } => {
             if items.len() > 1 && union_kind(schema, ctx).1 == UnionKind::Xor {
                 return Some(Refusal::Exclusive);
             }
-            items.iter().find_map(|item| root_refusal(item, ctx, seen))
+            items.iter().find_map(|item| root_refusal(item, ctx))
         }
-        SchemaNode::AllOf { items, .. } => {
-            items.iter().find_map(|item| root_refusal(item, ctx, seen))
-        }
+        SchemaNode::AllOf { items, .. } => match items.as_slice() {
+            [only] => root_refusal(only, ctx),
+            _ => absorbing_part(items, ctx).and_then(|index| root_refusal(&items[index], ctx)),
+        },
         _ => None,
     }
 }
@@ -1343,6 +1373,16 @@ fn union_to_zod(schema: &SchemaNode, ctx: ZodCtx<'_>) -> Result<String> {
         return Ok("z.never()".into());
     }
     let (tags, kind) = union_kind(schema, &ctx);
+    if items.len() > 1
+        && let Some(discriminator) = discriminator
+        && let Some(tag) = shared_tag(items, &tags, discriminator, &ctx)
+    {
+        ctx.report(Finding::SharedTag {
+            schema: ctx.component.to_string(),
+            property: discriminator.property_name.clone(),
+            tag,
+        });
+    }
     if kind == UnionKind::OpenStrictUnion && items.iter().any(|item| strictable(item, &ctx)) {
         ctx.report(Finding::OpenUnion(ctx.component.to_string()));
     }
@@ -1690,7 +1730,14 @@ fn catchall_expr(expr: String, additional: String, ctx: &ZodCtx<'_>) -> String {
     }
 }
 
+fn object_name<'s>(name: &'s str, ctx: &ZodCtx<'s>) -> &'s str {
+    ctx.cycles
+        .resolved_schema(name)
+        .map_or(name, |(target, _)| target)
+}
+
 fn extended_ref(name: &str, shape: &str, ctx: ZodCtx<'_>) -> String {
+    let name = object_name(name, &ctx);
     if ctx.mini {
         let base = ctx.component_name(name);
         lazy(format!("z.extend({base}, {shape})"), ctx)
@@ -1700,6 +1747,7 @@ fn extended_ref(name: &str, shape: &str, ctx: ZodCtx<'_>) -> String {
 }
 
 fn chained_strict_ref(name: &str, shape: Option<&str>, ctx: ZodCtx<'_>) -> Option<String> {
+    let name = object_name(name, &ctx);
     let extend = shape
         .map(|shape| format!(".extend({shape})"))
         .unwrap_or_default();
@@ -1786,7 +1834,9 @@ fn union_kind<'s>(schema: &'s SchemaNode, ctx: &ZodCtx<'s>) -> (Vec<MemberTag>, 
         _ => return (Vec::new(), UnionKind::Union),
     };
     let tags = member_tags(items, discriminator.as_ref(), ctx);
-    if let Some(discriminator) = discriminator {
+    if let Some(discriminator) = discriminator
+        && shared_tag(items, &tags, discriminator, ctx).is_none()
+    {
         let property = discriminator.property_name.as_str();
         let discriminable = |(item, tag): (&'s SchemaNode, &MemberTag)| match tag {
             MemberTag::Free => {
@@ -1810,6 +1860,27 @@ fn union_kind<'s>(schema: &'s SchemaNode, ctx: &ZodCtx<'s>) -> (Vec<MemberTag>, 
         OneOfType::Union => UnionKind::OpenStrictUnion,
     };
     (tags, kind)
+}
+
+fn shared_tag<'s>(
+    items: &'s [SchemaNode],
+    tags: &[MemberTag],
+    discriminator: &Discriminator,
+    ctx: &ZodCtx<'s>,
+) -> Option<String> {
+    let mut claimed: HashSet<String> = HashSet::new();
+    items.iter().zip(tags).find_map(|(item, tag)| {
+        let values: HashSet<String> = match tag {
+            MemberTag::Narrow(values) => values.iter().map(EnumValue::literal).collect(),
+            _ => object_arm(item, ctx)
+                .map(|arm| arm.accepted_tags(&discriminator.property_name, ctx))
+                .unwrap_or_default(),
+        };
+        let mut shared: Vec<String> = values.intersection(&claimed).cloned().collect();
+        shared.sort();
+        claimed.extend(values);
+        shared.into_iter().next()
+    })
 }
 
 fn extendable<'s>(item: &'s SchemaNode, ctx: &ZodCtx<'s>) -> bool {
@@ -1856,10 +1927,7 @@ fn strict_ref(
     {
         return strict;
     }
-    let target = ctx
-        .cycles
-        .resolved_schema(name)
-        .map_or(name, |(target, _)| target);
+    let target = object_name(name, &ctx);
     let own = Spread::of(component_shape(target, object, ctx), object);
     strict_spreads(spreads, vec![own], tag, ctx)
 }
@@ -1910,6 +1978,25 @@ impl<'s> ObjectArm<'s> {
                 .get(property)
                 .and_then(|property| resolve(property, ctx))
                 .is_some_and(|property| matches!(property, SchemaNode::Enum { .. }))
+    }
+
+    fn accepted_tags(&self, property: &str, ctx: &ZodCtx<'s>) -> HashSet<String> {
+        let SchemaNode::Object { properties, .. } = self.object else {
+            return HashSet::new();
+        };
+        let Some(SchemaNode::Enum {
+            values, nullable, ..
+        }) = properties
+            .get(property)
+            .and_then(|property| resolve(property, ctx))
+        else {
+            return HashSet::new();
+        };
+        values
+            .iter()
+            .map(EnumValue::literal)
+            .chain(nullable.then(|| "null".to_string()))
+            .collect()
     }
 
     fn closed(&self) -> bool {
