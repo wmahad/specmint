@@ -1,3 +1,4 @@
+use indexmap::{IndexMap, IndexSet};
 use regex::Regex;
 use serde_json::Value;
 use specmint::adapter::{
@@ -105,6 +106,157 @@ fn check(
                 .iter()
                 .any(|item| check(value, item, schemas, path, depth + 1).is_none());
             (!fits).then(|| format!("`{path}` matches none of its union members"))
+        }
+    }
+}
+
+pub struct Typing {
+    pub ts_enums: bool,
+    pub required_keys: bool,
+}
+
+pub fn needs_assertion(
+    value: &Value,
+    schema: &SchemaNode,
+    schemas: &SchemaMap,
+    typing: &Typing,
+) -> bool {
+    let members = Members::of(schema, schemas);
+    if members.discriminated || (typing.ts_enums && members.enumerated) {
+        return true;
+    }
+    match value {
+        Value::Array(entries) => members.items.iter().any(|items| {
+            entries
+                .iter()
+                .any(|entry| needs_assertion(entry, items, schemas, typing))
+        }),
+        Value::Object(fields) => fields.iter().any(|(name, field)| {
+            let declared: Vec<&SchemaNode> = members
+                .objects
+                .iter()
+                .filter_map(|(properties, additional)| properties.get(name).or(*additional))
+                .collect();
+            let undeclared = declared.is_empty()
+                && !members.open
+                && members
+                    .objects
+                    .iter()
+                    .any(|(properties, _)| !properties.is_empty());
+            undeclared
+                || declared
+                    .iter()
+                    .any(|schema| needs_assertion(field, schema, schemas, typing))
+        }),
+        _ => false,
+    }
+}
+
+pub fn literal(value: &Value, schema: &SchemaNode, schemas: &SchemaMap, typing: &Typing) -> String {
+    if !typing.required_keys {
+        return value.to_string();
+    }
+    let members = Members::of(schema, schemas);
+    match value {
+        Value::Array(entries) => {
+            let entries: Vec<String> = entries
+                .iter()
+                .map(|entry| match members.items.first() {
+                    Some(items) => literal(entry, items, schemas, typing),
+                    None => entry.to_string(),
+                })
+                .collect();
+            format!("[{}]", entries.join(","))
+        }
+        Value::Object(fields) => {
+            let mut entries: Vec<String> = fields
+                .iter()
+                .map(|(name, field)| {
+                    let schema = members
+                        .objects
+                        .iter()
+                        .find_map(|(properties, additional)| properties.get(name).or(*additional));
+                    let field = match schema {
+                        Some(schema) => literal(field, schema, schemas, typing),
+                        None => field.to_string(),
+                    };
+                    format!("{}:{field}", Value::from(name.as_str()))
+                })
+                .collect();
+            let omitted: IndexSet<&String> = members
+                .objects
+                .iter()
+                .flat_map(|(properties, _)| properties.keys())
+                .filter(|name| !fields.contains_key(name.as_str()))
+                .collect();
+            entries.extend(
+                omitted
+                    .iter()
+                    .map(|name| format!("{}:undefined", Value::from(name.as_str()))),
+            );
+            format!("{{{}}}", entries.join(","))
+        }
+        _ => value.to_string(),
+    }
+}
+
+#[derive(Default)]
+struct Members<'a> {
+    objects: Vec<(&'a IndexMap<String, SchemaNode>, Option<&'a SchemaNode>)>,
+    items: Vec<&'a SchemaNode>,
+    open: bool,
+    enumerated: bool,
+    discriminated: bool,
+}
+
+impl<'a> Members<'a> {
+    fn of(schema: &'a SchemaNode, schemas: &'a SchemaMap) -> Self {
+        let mut members = Self::default();
+        members.add(schema, schemas, 0);
+        members
+    }
+
+    fn add(&mut self, schema: &'a SchemaNode, schemas: &'a SchemaMap, depth: usize) {
+        if depth > MAX_DEPTH {
+            return;
+        }
+        match schema {
+            SchemaNode::Ref { name } => {
+                if let Some(target) = schemas.get(name) {
+                    self.add(target, schemas, depth + 1);
+                }
+            }
+            SchemaNode::Object {
+                properties,
+                additional_properties,
+                ..
+            } => self
+                .objects
+                .push((properties, additional_properties.as_deref())),
+            SchemaNode::Array { items, .. } => self.items.push(items),
+            SchemaNode::Enum { .. } => self.enumerated = true,
+            SchemaNode::Unknown { .. } => self.open = true,
+            SchemaNode::Primitive { .. } => {}
+            SchemaNode::AllOf { items, .. } => {
+                for item in items {
+                    self.add(item, schemas, depth + 1);
+                }
+            }
+            SchemaNode::OneOf {
+                items,
+                discriminator,
+                ..
+            }
+            | SchemaNode::AnyOf {
+                items,
+                discriminator,
+                ..
+            } => {
+                self.discriminated |= discriminator.is_some();
+                for item in items {
+                    self.add(item, schemas, depth + 1);
+                }
+            }
         }
     }
 }

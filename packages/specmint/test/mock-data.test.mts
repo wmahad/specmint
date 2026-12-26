@@ -88,6 +88,7 @@ type Variant = {
   name: string;
   faker: Record<string, unknown>;
   msw: Record<string, unknown>;
+  ts?: Record<string, unknown>;
 };
 
 const variants: Variant[] = ["faker", "dayjs", "moment"].flatMap((dateParser) =>
@@ -114,7 +115,7 @@ function generate(variant: Variant, document = spec): { project: string; stderr:
     JSON.stringify({
       input: "spec.yaml",
       output: { path: "gen", defaultBanner: false, extension: { ".ts": ".ts" } },
-      plugins: { ts: true, faker: variant.faker, msw: variant.msw },
+      plugins: { ts: variant.ts ?? true, faker: variant.faker, msw: variant.msw },
     }),
   );
   const generated = spawnSync(process.execPath, [cli, "--force"], { cwd: project, encoding: "utf8" });
@@ -286,7 +287,7 @@ for (const name of ["dayjs-inferred", "dayjs-schema"]) {
       server.use(handlers.getCountHandler(faker ? undefined : "5"));
       const count = await fetch("http://api.test/count");
       assert.equal(count.headers.get("content-type"), "text/plain");
-      assert.match(await count.text(), faker ? /^[A-Za-z0-9]+$/ : /^5$/);
+      assert.match(await count.text(), faker ? /^\d+$/ : /^5$/);
 
       server.use(handlers.listPetsHandler());
       const list = await fetch("http://api.test/pets");
@@ -534,5 +535,76 @@ test("edge handlers never crash, send literal bodies, and pick the first usable 
     /`many` of .*`\$\.tags` should have at most 2 items/,
   ]) {
     assert.match(stderr, warning);
+  }
+});
+
+const scalarSpec = `
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths:
+  /int:
+    get: { operationId: getInt, responses: { "200": { description: ok, content: { text/plain: { schema: { type: integer, minimum: 10, maximum: 20 } } } } } }
+  /num:
+    get: { operationId: getNum, responses: { "200": { description: ok, content: { text/plain: { schema: { type: number, minimum: 1, maximum: 2 } } } } } }
+  /bool:
+    get: { operationId: getBool, responses: { "200": { description: ok, content: { text/plain: { schema: { type: boolean } } } } } }
+  /ref:
+    get: { operationId: getRef, responses: { "200": { description: ok, content: { text/plain: { schema: { $ref: "#/components/schemas/Level" } } } } } }
+  /exampled:
+    get: { operationId: getExampled, responses: { "200": { description: ok, content: { text/plain: { schema: { type: integer }, example: 42 } } } } }
+  /extra:
+    get:
+      operationId: getExtra
+      responses:
+        "200": { description: ok, content: { application/json: { schema: { $ref: "#/components/schemas/Item" }, example: { id: 1, undeclared: x, state: on } } } }
+        default: { description: other, content: { application/json: { schema: { $ref: "#/components/schemas/Item" }, example: { id: 2 } } } }
+components:
+  schemas:
+    Level: { type: integer, minimum: 3, maximum: 4 }
+    Item:
+      type: object
+      required: [id]
+      properties:
+        id: { type: integer }
+        note: { type: string }
+        state: { type: string, enum: [on, off] }
+`;
+
+const scalarVariants = [
+  { name: "scalar", faker: {}, msw: { parser: "faker" } },
+  { name: "scalar-strict", faker: {}, msw: { parser: "faker" }, ts: { optionalType: "undefined", enum: { type: "enum" } } },
+];
+const scalarProjects = new Map(scalarVariants.map((variant) => [variant.name, generate(variant, scalarSpec)]));
+
+for (const { name } of scalarVariants) {
+  test(`${name}: examples type-check without a double cast`, () => {
+    const { project } = scalarProjects.get(name)!;
+    assert.doesNotMatch(readFileSync(path.join(project, "gen", "handlers.ts"), "utf8"), /as unknown as/);
+    typecheck(project, tsFiles(path.join(project, "gen")));
+  });
+}
+
+test("text bodies of integer, number and boolean schemas are stringified values within bounds", async () => {
+  const { project, stderr } = scalarProjects.get("scalar")!;
+  assert.doesNotMatch(stderr, /getExampled/);
+  const factories = await import(pathToFileURL(path.join(project, "gen", "factories.ts")).href);
+  for (let index = 0; index < 30; index++) {
+    const int = factories.createGetIntResponse();
+    assert.match(int, /^\d+$/);
+    assert.ok(Number(int) >= 10 && Number(int) <= 20, int);
+    const num = factories.createGetNumResponse();
+    assert.ok(Number(num) >= 1 && Number(num) <= 2, num);
+    assert.match(factories.createGetBoolResponse(), /^(true|false)$/);
+    assert.match(factories.createGetRefResponse(), /^[34]$/);
+  }
+  const handlers = await import(pathToFileURL(path.join(project, "gen", "handlers.ts")).href);
+  const { setupServer } = await import("msw/node");
+  const server = setupServer(handlers.getExampledHandler(), handlers.getExtraHandler());
+  server.listen();
+  try {
+    assert.equal(await (await fetch("http://api.test/exampled")).text(), "42");
+    assert.deepEqual(await (await fetch("http://api.test/extra")).json(), { id: 1, undeclared: "x", state: "on" });
+  } finally {
+    server.close();
   }
 });

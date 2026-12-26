@@ -366,7 +366,7 @@ fn a_spec_example_is_the_default_body_before_faker_data_with_the_spec_headers() 
     );
     assert!(
         handlers.contains(
-            "        const body: GetPetStatus200 = normalized.data ?? ({\"name\":\"Rex\",\"status\":\"sold\"} as unknown as GetPetStatus200);\n        return HttpResponse.json(body, { status: 200, headers: { 'X-Rate-Limit': '100', 'X-Mode': 'fast' } });"
+            "        const body: GetPetStatus200 = normalized.data ?? {\"name\":\"Rex\",\"status\":\"sold\"};\n        return HttpResponse.json(body, { status: 200, headers: { 'X-Rate-Limit': '100', 'X-Mode': 'fast' } });"
         ),
         "{handlers}"
     );
@@ -386,7 +386,7 @@ fn a_spec_example_is_the_default_body_before_faker_data_with_the_spec_headers() 
 fn handlers_send_each_media_type_with_its_msw_helper_and_content_type() {
     let handlers = one_file_with_defaults(&MswPlugin, EXAMPLES);
     for line in [
-        "const body: GetGreetingStatus200 = normalized.data ?? (\"hello\" as unknown as GetGreetingStatus200);\n        return HttpResponse.text(body, { status: 200 });",
+        "const body: GetGreetingStatus200 = normalized.data ?? \"hello\";\n        return HttpResponse.text(body, { status: 200 });",
         "  201: (data: GetGreetingStatus201) => HttpResponse.text(data, { status: 201 }),",
         "  202: (data: GetGreetingStatus202) => HttpResponse.xml(data, { status: 202, headers: { 'Content-Type': 'application/xml' } }),",
         "  203: (data: GetGreetingStatus203) => new HttpResponse(data, { status: 203, headers: { 'Content-Type': 'application/octet-stream' } }),",

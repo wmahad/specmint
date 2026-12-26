@@ -5,7 +5,8 @@ use specmint::adapter::{
 use specmint::cycles::resolve_ref_name;
 use specmint::naming::quote;
 
-use crate::examples::mismatch;
+use crate::examples::{Typing, literal, mismatch, needs_assertion};
+use specmint_plugin_ts::text_scalar_schema;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Sender {
@@ -41,7 +42,7 @@ struct TextVariant {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExampleBody {
-    Typed(String),
+    Typed { literal: String, asserted: bool },
     Literal(String),
 }
 
@@ -56,6 +57,7 @@ pub fn plan(
     schema: &SchemaNode,
     schemas: &SchemaMap,
     fallback: &str,
+    typing: &Typing,
 ) -> Planned {
     let mut warnings = Vec::new();
     let place = format!("the {code} response of {}", operation.operation_id);
@@ -93,7 +95,9 @@ pub fn plan(
             ExampleChoice {
                 content,
                 schema,
+                scalar: text_scalar_schema(operation, code, schemas),
                 schemas,
+                typing,
                 sender,
                 encoding,
                 place: &place,
@@ -156,7 +160,9 @@ fn warn_other_media_examples(
 struct ExampleChoice<'a> {
     content: &'a MediaContent,
     schema: &'a SchemaNode,
+    scalar: Option<&'a SchemaNode>,
     schemas: &'a SchemaMap,
+    typing: &'a Typing,
     sender: Sender,
     encoding: Encoding,
     place: &'a str,
@@ -255,15 +261,27 @@ impl ExampleChoice<'_> {
         {
             return Ok(ExampleBody::Literal(quote(text)));
         }
-        if let Some(reason) = mismatch(value, checked, self.schemas) {
+        let scalar = self
+            .scalar
+            .filter(|_| matches!(value, Value::Number(_) | Value::Bool(_)));
+        if let Some(reason) = mismatch(value, scalar.unwrap_or(checked), self.schemas) {
             return Err(reason);
         }
         let text_body = self.sender != Sender::Json && self.encoding == Encoding::AsIs;
-        Ok(ExampleBody::Typed(match value {
-            Value::String(_) => value.to_string(),
-            _ if text_body => quote(&value.to_string()),
-            _ => value.to_string(),
-        }))
+        Ok(match value {
+            Value::String(_) => ExampleBody::Typed {
+                literal: value.to_string(),
+                asserted: needs_assertion(value, checked, self.schemas, self.typing),
+            },
+            _ if scalar.is_some() || text_body => ExampleBody::Typed {
+                literal: quote(&value.to_string()),
+                asserted: false,
+            },
+            _ => ExampleBody::Typed {
+                literal: literal(value, checked, self.schemas, self.typing),
+                asserted: needs_assertion(value, checked, self.schemas, self.typing),
+            },
+        })
     }
 }
 

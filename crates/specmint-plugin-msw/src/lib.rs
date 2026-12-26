@@ -5,6 +5,7 @@ use indexmap::IndexSet;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use crate::examples::Typing;
 use crate::responses::ExampleBody;
 use specmint::adapter::{SchemaMap, SchemaNode};
 use specmint::config::{
@@ -20,7 +21,9 @@ use specmint::plugin::{ActiveDependency, OutputFile, Plugin, PluginContext};
 mod examples;
 mod responses;
 use specmint_plugin_faker::FakerOptions;
-use specmint_plugin_ts::{OperationTypeNames, OperationTypes, TsOptions, TypeName};
+use specmint_plugin_ts::{
+    EnumStyle, OperationTypeNames, OperationTypes, OptionalType, TsOptions, TypeName,
+};
 
 pub struct MswPlugin;
 
@@ -258,6 +261,8 @@ impl Plugin for MswPlugin {
     fn warnings(&self, ctx: &PluginContext<'_>, _selected: &[&str]) -> Result<Vec<String>> {
         let use_faker = MswOptions::from_config(ctx.config)?.parser == MswParser::Faker;
         let operation_types = OperationTypes::new(ctx.naming, ctx.spec);
+        let typing = typing(&TsOptions::from_config(ctx.config)?);
+        let typing = &typing;
         Ok(operation_types
             .iter()
             .flat_map(|names| {
@@ -265,7 +270,7 @@ impl Plugin for MswPlugin {
                     .statuses()
                     .filter(|(code, _, _)| *code != "204")
                     .flat_map(move |(code, _, schema)| {
-                        plan_status(names, code, schema, &ctx.spec.schemas, use_faker)
+                        plan_status(names, code, schema, &ctx.spec.schemas, use_faker, typing)
                             .0
                             .warnings
                     })
@@ -290,6 +295,7 @@ fn plan_status<'t>(
     schema: &SchemaNode,
     schemas: &SchemaMap,
     use_faker: bool,
+    typing: &Typing,
 ) -> (responses::Planned, Option<&'t TypeName>) {
     let factory_type = success_type(names).filter(|_| {
         use_faker
@@ -301,11 +307,32 @@ fn plan_status<'t>(
     } else {
         "falls back to the data it is given"
     };
-    let mut planned = responses::plan(names.operation(), code, schema, schemas, fallback);
+    let mut planned = responses::plan(names.operation(), code, schema, schemas, fallback, typing);
     if names.may_be_blob(code) {
         planned.plan.accept_blob();
     }
     (planned, factory_type)
+}
+
+fn typing(ts: &TsOptions) -> Typing {
+    Typing {
+        ts_enums: matches!(
+            ts.enum_options.style,
+            EnumStyle::Enum | EnumStyle::ConstEnum
+        ) || ts
+            .overrides
+            .iter()
+            .any(|entry| entry.enum_options.is_some()),
+        required_keys: ts.optional_type == OptionalType::Undefined,
+    }
+}
+
+fn typed_example(literal: &str, asserted: bool, type_name: &str) -> String {
+    if asserted {
+        format!("({literal} as {type_name})")
+    } else {
+        literal.to_string()
+    }
 }
 
 fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
@@ -317,6 +344,7 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
     let factories = FakerOptions::from_config(ctx.config)?;
     let factories_file = factories.import_path(&ctx.config.output);
     let factory_names = factories.names()?;
+    let typing = typing(&ts_options);
     let handler_names_for = msw_cfg.handler_names()?;
 
     let mut imported_types: IndexSet<String> = IndexSet::new();
@@ -398,7 +426,7 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
                 let status_num: u16 = code.parse().unwrap_or(200);
                 let primary_case = code == primary_code;
                 let (planned, factory_type) =
-                    plan_status(names, code, schema, &spec.schemas, use_faker);
+                    plan_status(names, code, schema, &spec.schemas, use_faker, &typing);
                 let plan = planned.plan;
                 let status = status_num.to_string();
                 let _ = writeln!(out, "      case {code}: {{");
@@ -416,8 +444,8 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
                         let _ = writeln!(out, "      }}");
                         continue;
                     }
-                    (Some(ExampleBody::Typed(example)), _) => {
-                        Some(format!("({example} as unknown as {type_name})"))
+                    (Some(ExampleBody::Typed { literal, asserted }), _) => {
+                        Some(typed_example(literal, *asserted, type_name))
                     }
                     (None, Some(factory_type)) => {
                         let factory = factory_names.operation(factory_type);
@@ -452,24 +480,25 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
             let _ = writeln!(out, "      default: {{");
             match names.statuses().find(|(code, _, _)| *code == "default") {
                 Some((code, type_name, schema)) => {
-                    let plan = plan_status(names, code, schema, &spec.schemas, false)
+                    let plan = plan_status(names, code, schema, &spec.schemas, false, &typing)
                         .0
                         .plan;
                     let given = GivenData::new(Some(type_name));
                     if let Some(ExampleBody::Literal(literal)) = &plan.example {
                         write_literal_return(&mut out, &plan, &given, literal, "Number(status)");
                     } else {
-                        let fallback = match &plan.example {
-                            Some(ExampleBody::Typed(example)) => {
-                                Some(format!("({example} as unknown as {type_name})"))
-                            }
-                            _ => plan.sends_json().then(|| "null".to_string()),
+                        let (annotation, fallback) = match &plan.example {
+                            Some(ExampleBody::Typed { literal, asserted }) => (
+                                format!(": {type_name}"),
+                                Some(typed_example(literal, *asserted, type_name)),
+                            ),
+                            _ => (String::new(), plan.sends_json().then(|| "null".to_string())),
                         };
                         match fallback {
                             Some(fallback) => {
                                 let _ = writeln!(
                                     out,
-                                    "        const body = {} ?? {fallback};",
+                                    "        const body{annotation} = {} ?? {fallback};",
                                     given.operand()
                                 );
                             }
@@ -515,7 +544,7 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
             imported_types.insert(type_name.to_string());
             let status_num: u16 = code.parse().unwrap_or(200);
             let key = response_key(code);
-            let plan = plan_status(names, code, schema, &spec.schemas, false)
+            let plan = plan_status(names, code, schema, &spec.schemas, false, &typing)
                 .0
                 .plan;
             if !is_status_code(code) {

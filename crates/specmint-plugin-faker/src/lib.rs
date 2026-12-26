@@ -30,6 +30,7 @@ use specmint::plugin::{OutputFile, Plugin, PluginContext};
 use specmint_plugin_ts::{
     EnumShape, OperationTypeNames, OperationTypes, SchemaTypeNames, TsOptions, TypeName,
     blob_schema_names, body_types_binary_as_blob, request_body_as_typed, shared_binary_types,
+    text_scalar_schema,
 };
 
 pub struct FakerPlugin;
@@ -370,8 +371,12 @@ fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<Strin
             };
             let factory = factory_names.operation(declared);
             let type_name = &names.status_value_name(code).unwrap_or(declared).name;
-            let schema = schema.without_write_only();
-            write_schema_factory(&mut out, &factory, type_name, None, &schema, status_ctx)?;
+            if let Some(scalar) = text_scalar_schema(operation, code, schemas) {
+                write_stringified_factory(&mut out, &factory, type_name, scalar, status_ctx);
+            } else {
+                let schema = schema.without_write_only();
+                write_schema_factory(&mut out, &factory, type_name, None, &schema, status_ctx)?;
+            }
             out.push('\n');
         }
         if let Some(alias) = names.success_alias_name()
@@ -439,7 +444,7 @@ fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<Strin
     Ok(header)
 }
 
-const PRELUDE_NAMES: [&str; 27] = [
+const PRELUDE_NAMES: [&str; 28] = [
     "Array",
     "Blob",
     "Extract",
@@ -454,6 +459,7 @@ const PRELUDE_NAMES: [&str; 27] = [
     "Record",
     "RegExp",
     "ReturnType",
+    "String",
     "faker",
     "dayjs",
     "moment",
@@ -614,6 +620,23 @@ fn write_forwarding_factory(
         }
     }
     let _ = writeln!(out, "  return {target}(data);");
+    let _ = writeln!(out, "}}");
+}
+
+fn write_stringified_factory(
+    out: &mut String,
+    factory: &str,
+    type_name: &str,
+    scalar: &SchemaNode,
+    ctx: &FactoryWriteCtx<'_>,
+) {
+    let value = faker_expr(scalar, ctx.naming, ctx.schemas, ctx.faker_ctx(None));
+    let _ = writeln!(
+        out,
+        "export function {factory}(data?: {type_name}): {type_name} {{"
+    );
+    let _ = writeln!(out, "  const defaults: {type_name} = String({value});");
+    let _ = writeln!(out, "  return data === undefined ? defaults : data;");
     let _ = writeln!(out, "}}");
 }
 
