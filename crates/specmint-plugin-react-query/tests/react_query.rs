@@ -317,7 +317,7 @@ paths:
 "##;
 
 #[test]
-fn operations_of_one_kind_whose_keys_look_the_same_are_reported() {
+fn queries_whose_keys_look_the_same_are_reported_and_mutations_are_not() {
     assert_eq!(
         warnings(
             SHARED_KEYS,
@@ -325,7 +325,6 @@ fn operations_of_one_kind_whose_keys_look_the_same_are_reported() {
         ),
         [
             "readA and searchA have the same reactQuery query key for '/a', since keys carry no method, so they can share one cache entry",
-            "replaceA and removeA have the same reactQuery mutation key for '/a', since keys carry no method, so filtering or setting defaults by that key matches all of them",
         ]
     );
     assert!(

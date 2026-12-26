@@ -474,33 +474,26 @@ impl<'a> HookCore<'a> {
 
     fn shared_keys(&self) -> Vec<String> {
         let plugin = self.settings.plugin;
-        let mut keys: Vec<((HookKind, String), Vec<&str>)> = Vec::new();
+        let mut keys: Vec<(String, Vec<&str>)> = Vec::new();
         for operation in self.operations {
-            let Ok((kind, _)) = classify(&self.settings, operation) else {
+            let Ok((HookKind::Query, _)) = classify(&self.settings, operation) else {
                 continue;
             };
-            let key = (kind, key_url(&operation.path));
-            match keys.iter_mut().find(|(seen, _)| *seen == key) {
+            let url = key_url(&operation.path);
+            match keys.iter_mut().find(|(seen, _)| *seen == url) {
                 Some((_, ids)) => ids.push(&operation.operation_id),
-                None => keys.push((key, vec![&operation.operation_id])),
+                None => keys.push((url, vec![&operation.operation_id])),
             }
         }
         keys.into_iter()
-            .filter_map(|((kind, url), mut ids)| {
+            .filter_map(|(url, mut ids)| {
                 let last = ids.pop()?;
                 if ids.is_empty() {
                     return None;
                 }
-                let names = format!("{} and {last}", ids.join(", "));
-                let (key, effect) = match kind {
-                    HookKind::Query => ("query key", "they can share one cache entry"),
-                    HookKind::Mutation => (
-                        "mutation key",
-                        "filtering or setting defaults by that key matches all of them",
-                    ),
-                };
                 Some(format!(
-                    "{names} have the same {plugin} {key} for {}, since keys carry no method, so {effect}",
+                    "{} and {last} have the same {plugin} query key for {}, since keys carry no method, so they can share one cache entry",
+                    ids.join(", "),
                     quote(&url)
                 ))
             })
