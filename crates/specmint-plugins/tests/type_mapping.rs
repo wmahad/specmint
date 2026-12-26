@@ -180,18 +180,42 @@ fn integer_type_bigint_makes_int64_a_bigint_in_every_plugin() {
 #[test]
 fn unknown_and_empty_schema_types_choose_unknown_or_any() {
     let files = generate(json!({}));
-    assert_has(&files, "types.ts", &["extra?: any;", "bag?: any;", "export type GetPetStatus204 = any;"]);
+    assert_has(
+        &files,
+        "types.ts",
+        &[
+            "extra?: any;",
+            "bag?: any;",
+            "export type GetPetStatus204 = any;",
+        ],
+    );
     assert_has(&files, "zod.ts", &[".catchall(z.any())"]);
 
     let files = generate(json!({ "unknownType": "unknown" }));
-    assert_has(&files, "types.ts", &["extra?: unknown;", "bag?: unknown;", "export type GetPetStatus204 = unknown;"]);
+    assert_has(
+        &files,
+        "types.ts",
+        &[
+            "extra?: unknown;",
+            "bag?: unknown;",
+            "export type GetPetStatus204 = unknown;",
+        ],
+    );
     assert_has(&files, "zod.ts", &[".catchall(z.unknown())"]);
 
     let files = generate(json!({ "unknownType": "unknown", "emptySchemaType": "any" }));
-    assert_has(&files, "types.ts", &["extra?: unknown;", "export type GetPetStatus204 = any;"]);
+    assert_has(
+        &files,
+        "types.ts",
+        &["extra?: unknown;", "export type GetPetStatus204 = any;"],
+    );
 
     let files = generate(json!({ "emptySchemaType": "unknown" }));
-    assert_has(&files, "types.ts", &["extra?: any;", "export type GetPetStatus204 = unknown;"]);
+    assert_has(
+        &files,
+        "types.ts",
+        &["extra?: any;", "export type GetPetStatus204 = unknown;"],
+    );
 }
 
 #[test]
