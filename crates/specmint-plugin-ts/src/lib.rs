@@ -1,13 +1,14 @@
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
-use indexmap::IndexMap;
+use indexmap::{IndexMap, IndexSet};
 
 use schemars::JsonSchema;
 use serde::Deserialize;
 use specmint::adapter::{
     Discriminator, EnumValue, MediaContent, MediaType, MemberTag, OperationNode, ParameterLocation,
-    ParameterNode, ParsedSpec, PrimitiveKind, SchemaNode, declared_property,
+    ParameterNode, ParsedSpec, PrimitiveKind, SchemaMap, SchemaNode, declared_property,
 };
 
 use specmint::config::{
@@ -849,10 +850,6 @@ fn content_variants<'a>(
         .collect()
 }
 
-fn is_binary(media_type: &MediaType) -> bool {
-    media_type.is_binary()
-}
-
 fn is_binary_string(schema: &SchemaNode) -> bool {
     matches!(
         schema,
@@ -866,107 +863,224 @@ fn is_binary_string(schema: &SchemaNode) -> bool {
 
 fn request_body_shape(content: &MediaContent) -> BodyShape<'_> {
     let media_type = content.media_type();
+    let sends_bytes = !media_type.is_json()
+        && !media_type.is_form_urlencoded()
+        && !media_type.is_multipart_form();
     match &content.schema {
-        None if is_binary(&media_type) => BodyShape::Blob,
+        None if media_type.is_binary() => BodyShape::Blob,
         None if media_type.essence().starts_with("text/") => BodyShape::Text,
         None => BodyShape::Unknown,
-        Some(schema) if is_binary(&media_type) && is_binary_string(schema) => BodyShape::Blob,
+        Some(schema) if sends_bytes && is_binary_string(schema) => BodyShape::Blob,
         Some(schema) if media_type.is_multipart_form() => BodyShape::Form(schema),
         Some(schema) => BodyShape::Schema(schema),
     }
 }
 
-pub fn binary_types_named_in_form_body(
-    schema: &SchemaNode,
-    schemas: &IndexMap<String, SchemaNode>,
-    strip_readonly: bool,
-) -> Vec<String> {
-    fn contains_binary<'s>(
-        schema: &'s SchemaNode,
-        schemas: &'s IndexMap<String, SchemaNode>,
-        seen: &mut Vec<&'s str>,
-    ) -> bool {
-        match schema {
-            SchemaNode::Ref { name } => {
-                if seen.contains(&name.as_str()) {
-                    return false;
-                }
-                seen.push(name);
-                schemas
+fn child_schemas(schema: &SchemaNode) -> Vec<&SchemaNode> {
+    match schema {
+        SchemaNode::Object {
+            properties,
+            additional_properties,
+            ..
+        } => properties
+            .values()
+            .chain(additional_properties.as_deref())
+            .collect(),
+        SchemaNode::Array { items, .. } => vec![items],
+        SchemaNode::AllOf { items, .. }
+        | SchemaNode::OneOf { items, .. }
+        | SchemaNode::AnyOf { items, .. } => items.iter().collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn contains_binary<'s>(
+    schema: &'s SchemaNode,
+    schemas: &'s SchemaMap,
+    seen: &mut HashSet<&'s str>,
+) -> bool {
+    match schema {
+        SchemaNode::Ref { name } => {
+            seen.insert(name)
+                && schemas
                     .get(name)
                     .is_some_and(|resolved| contains_binary(resolved, schemas, seen))
-            }
-            _ => children(schema)
-                .into_iter()
-                .any(|child| is_binary_string(child) || contains_binary(child, schemas, seen)),
+        }
+        _ => {
+            is_binary_string(schema)
+                || child_schemas(schema)
+                    .into_iter()
+                    .any(|child| contains_binary(child, schemas, seen))
         }
     }
-    fn children(schema: &SchemaNode) -> Vec<&SchemaNode> {
+}
+
+fn reachable(roots: Vec<&SchemaNode>, schemas: &SchemaMap) -> IndexSet<String> {
+    let mut found = IndexSet::new();
+    let mut pending = roots;
+    while let Some(schema) = pending.pop() {
         match schema {
+            SchemaNode::Ref { name } => {
+                if found.insert(name.clone()) {
+                    pending.extend(schemas.get(name));
+                }
+            }
+            _ => pending.extend(child_schemas(schema)),
+        }
+    }
+    found
+}
+
+pub fn blob_schema_names(spec: &ParsedSpec) -> IndexSet<String> {
+    let mut as_bytes = Vec::new();
+    let mut as_text = Vec::new();
+    for operation in &spec.operations {
+        for content in &operation.request_content {
+            let media_type = content.media_type();
+            let Some(schema) = &content.schema else {
+                continue;
+            };
+            if media_type.is_multipart_form() || media_type.is_binary() {
+                as_bytes.push(schema);
+            } else if media_type.is_json() || media_type.is_form_urlencoded() {
+                as_text.push(schema);
+            } else {
+                as_bytes.push(schema);
+            }
+        }
+        for (status, schema) in &operation.responses {
+            let binary_only = operation
+                .response_content
+                .get(status)
+                .is_some_and(|contents| {
+                    contents
+                        .iter()
+                        .all(|content| content.media_type().is_binary())
+                });
+            if !binary_only {
+                as_text.push(schema);
+            }
+        }
+        as_text.extend(
+            operation
+                .response_content
+                .values()
+                .flatten()
+                .filter(|content| !content.media_type().is_binary())
+                .filter_map(|content| content.schema.as_ref()),
+        );
+        as_text.extend(
+            operation
+                .parameters
+                .iter()
+                .chain(operation.response_headers.values().flatten())
+                .map(|parameter| &parameter.schema),
+        );
+    }
+    let shared = reachable(as_text, &spec.schemas);
+    reachable(as_bytes, &spec.schemas)
+        .into_iter()
+        .filter(|name| !shared.contains(name))
+        .filter(|name| {
+            spec.schemas
+                .get(name)
+                .is_some_and(|schema| contains_binary(schema, &spec.schemas, &mut HashSet::new()))
+        })
+        .collect()
+}
+
+pub fn shared_binary_types(
+    operation: &OperationNode,
+    schemas: &SchemaMap,
+    blobs: &IndexSet<String>,
+    strip_readonly: bool,
+) -> Vec<String> {
+    let mut found = IndexSet::new();
+    let mut pending: Vec<&SchemaNode> = operation
+        .request_content
+        .iter()
+        .filter(|content| {
+            let media_type = content.media_type();
+            !media_type.is_json() && !media_type.is_form_urlencoded()
+        })
+        .filter_map(|content| content.schema.as_ref())
+        .collect();
+    let mut expanded = HashSet::new();
+    while let Some(schema) = pending.pop() {
+        let SchemaNode::Ref { name } = schema else {
+            pending.extend(child_schemas(schema));
+            continue;
+        };
+        let Some(resolved) = schemas.get(name) else {
+            continue;
+        };
+        if strip_readonly && ref_should_expand_for_strip_readonly(resolved) {
+            if expanded.insert(name) {
+                pending.push(resolved);
+            }
+        } else if !blobs.contains(name) && contains_binary(resolved, schemas, &mut HashSet::new()) {
+            found.insert(name.clone());
+        }
+    }
+    found.into_iter().collect()
+}
+
+pub fn inline_shared_binary_types(
+    schema: &SchemaNode,
+    schemas: &SchemaMap,
+    blobs: &IndexSet<String>,
+) -> SchemaNode {
+    fn inline<'s>(
+        schema: &mut SchemaNode,
+        schemas: &'s SchemaMap,
+        blobs: &IndexSet<String>,
+        open: &mut Vec<&'s str>,
+    ) {
+        match schema {
+            SchemaNode::Ref { name } => {
+                let Some((name, resolved)) = schemas.get_key_value(name) else {
+                    return;
+                };
+                if !blobs.contains(name)
+                    && !open.contains(&name.as_str())
+                    && ref_should_expand_for_strip_readonly(resolved)
+                    && contains_binary(resolved, schemas, &mut HashSet::new())
+                {
+                    *schema = resolved.clone();
+                    open.push(name);
+                    inline(schema, schemas, blobs, open);
+                    open.pop();
+                }
+            }
             SchemaNode::Object {
                 properties,
                 additional_properties,
                 ..
             } => properties
-                .values()
-                .chain(additional_properties.as_deref())
-                .collect(),
-            SchemaNode::Array { items, .. } => vec![items],
+                .values_mut()
+                .chain(additional_properties.as_deref_mut())
+                .for_each(|child| inline(child, schemas, blobs, open)),
+            SchemaNode::Array { items, .. } => inline(items, schemas, blobs, open),
             SchemaNode::AllOf { items, .. }
             | SchemaNode::OneOf { items, .. }
-            | SchemaNode::AnyOf { items, .. } => items.iter().collect(),
-            _ => Vec::new(),
+            | SchemaNode::AnyOf { items, .. } => items
+                .iter_mut()
+                .for_each(|child| inline(child, schemas, blobs, open)),
+            _ => {}
         }
     }
-    fn walk(
-        schema: &SchemaNode,
-        schemas: &IndexMap<String, SchemaNode>,
-        strip_readonly: bool,
-        found: &mut Vec<String>,
-    ) {
-        if let SchemaNode::Ref { name } = schema {
-            match schemas.get(name) {
-                Some(resolved)
-                    if strip_readonly && ref_should_expand_for_strip_readonly(resolved) =>
-                {
-                    walk(resolved, schemas, strip_readonly, found);
-                }
-                Some(resolved)
-                    if (is_binary_string(resolved)
-                        || contains_binary(resolved, schemas, &mut Vec::new()))
-                        && !found.contains(name) =>
-                {
-                    found.push(name.clone());
-                }
-                _ => {}
-            }
-            return;
-        }
-        for child in children(schema) {
-            walk(child, schemas, strip_readonly, found);
-        }
-    }
-    let mut found = Vec::new();
-    walk(schema, schemas, strip_readonly, &mut found);
-    found
+    let mut inlined = schema.clone();
+    inline(&mut inlined, schemas, blobs, &mut Vec::new());
+    inlined
 }
 
 pub fn body_types_binary_as_blob(operation: &OperationNode) -> bool {
-    body_content(operation).is_some_and(|content| {
+    operation.default_request_content().is_some_and(|content| {
         matches!(
             request_body_shape(content),
             BodyShape::Form(_) | BodyShape::Blob
         )
     })
-}
-
-fn body_content(operation: &OperationNode) -> Option<&MediaContent> {
-    let content = &operation.request_content;
-    content
-        .iter()
-        .find(|content| content.content_type == "application/json")
-        .or_else(|| content.iter().find(|content| content.schema.is_some()))
-        .or_else(|| content.first())
 }
 
 fn is_vendor_json(media_type: &MediaType) -> bool {
@@ -981,7 +1095,7 @@ fn is_vendor_json(media_type: &MediaType) -> bool {
 
 fn response_body_shape<'a>(media_type: &MediaType, schema: &'a SchemaNode) -> BodyShape<'a> {
     let essence = media_type.essence();
-    if is_binary(media_type) {
+    if media_type.is_binary() {
         return BodyShape::Blob;
     }
     if matches!(schema, SchemaNode::Unknown { .. }) {
@@ -1083,9 +1197,16 @@ fn render_types(
 ) -> Result<String> {
     let mut out = String::new();
 
+    let blobs = blob_schema_names(spec);
+    let blob_types = schema_types.with_binary_as_blob();
     for (name, schema) in &spec.schemas {
         let type_name = schema_types.naming.schema_type_name(name);
-        write_declaration(&mut out, name, &type_name, schema, schema_types)?;
+        let types = if blobs.contains(name) {
+            &blob_types
+        } else {
+            schema_types
+        };
+        write_declaration(&mut out, name, &type_name, schema, types)?;
         out.push('\n');
     }
 
@@ -1122,7 +1243,10 @@ fn render_types(
         }
 
         if let Some(body_name) = op_names.body() {
-            let ts = match (&op.request_body, body_content(op).map(request_body_shape)) {
+            let ts = match (
+                &op.request_body,
+                op.default_request_content().map(request_body_shape),
+            ) {
                 (Some(body), Some(BodyShape::Form(_))) => slot_type(
                     body,
                     &schema_types.with_binary_as_blob(),

@@ -414,7 +414,7 @@ fn binary_properties_of_an_inline_multipart_body_are_blobs() {
         "{types}"
     );
     assert!(
-        types.contains("export type Thing = {\n  name?: string;\n  photo?: string;\n};"),
+        types.contains("export type Thing = {\n  name?: string;\n  photo?: Blob;\n};"),
         "{types}"
     );
 }
@@ -448,6 +448,70 @@ fn the_first_json_request_content_type_is_the_one_the_options_may_leave_out() {
     );
     assert!(
         types.contains("      contentType: 'application/octet-stream' | { request: 'application/octet-stream' };\n"),
+        "{types}"
+    );
+}
+
+const SHARED_BINARY: &str = r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths:
+  /a:
+    post:
+      operationId: send
+      requestBody:
+        content:
+          multipart/form-data: { schema: { $ref: "#/components/schemas/Upload" } }
+      responses: { "204": { description: none } }
+  /zip:
+    put:
+      operationId: putZip
+      requestBody:
+        content:
+          application/zip: { schema: { type: string, format: binary } }
+      responses: { "204": { description: none } }
+components:
+  schemas:
+    Upload:
+      type: object
+      properties:
+        file: { type: string, format: binary }
+        photo: { type: string, contentMediaType: image/png }
+        scan: { type: string, contentMediaType: image/png, contentEncoding: base64 }
+"##;
+
+#[test]
+fn files_of_a_multipart_only_schema_and_of_any_binary_media_type_are_blobs() {
+    let types = one_file_with_defaults(&TsPlugin, SHARED_BINARY);
+    assert!(
+        types.contains(
+            "export type Upload = {\n  file?: Blob;\n  photo?: Blob;\n  scan?: string;\n};"
+        ),
+        "{types}"
+    );
+    assert!(types.contains("export type PutZipBody = Blob;"), "{types}");
+}
+
+#[test]
+fn a_schema_that_json_shares_keeps_its_files_as_strings() {
+    let shared = SHARED_BINARY.replace(
+        "multipart/form-data: { schema: { $ref: \"#/components/schemas/Upload\" } }",
+        "multipart/form-data: { schema: { $ref: \"#/components/schemas/Upload\" } }\n          application/json: { schema: { $ref: \"#/components/schemas/Upload\" } }",
+    );
+    let types = one_file_with_defaults(&TsPlugin, &shared);
+    assert!(
+        types.contains("export type Upload = {\n  file?: string;\n"),
+        "{types}"
+    );
+}
+
+#[test]
+fn the_body_type_follows_the_default_content_type() {
+    let types = types_for_request_body(
+        "          text/plain: { schema: { type: string } }\n          application/vnd.a+json: { schema: { type: integer } }",
+    );
+    assert!(
+        types.contains("export type SendThingBody = number;"),
         "{types}"
     );
 }

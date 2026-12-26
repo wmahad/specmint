@@ -815,3 +815,54 @@ paths:
     );
     assert!(!factories.contains("PutAnyBody"), "{factories}");
 }
+
+#[test]
+fn a_referenced_multipart_schema_gets_blobs_and_a_shared_one_is_reported() {
+    let yaml = r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths:
+  /a:
+    post:
+      operationId: send
+      requestBody:
+        content:
+          multipart/form-data: { schema: { $ref: "#/components/schemas/Upload" } }
+      responses: { "204": { description: none } }
+components:
+  schemas:
+    Upload: { type: object, required: [file], properties: { file: { type: string, format: binary } } }
+"##;
+    let factories = one_file_with_defaults(&FakerPlugin, yaml);
+    assert!(
+        factories.contains("file: new Blob([faker.string.alphanumeric(24)]),"),
+        "{factories}"
+    );
+
+    let shared = yaml.replace(
+        "responses: { \"204\": { description: none } }",
+        "responses: { \"200\": { description: ok, content: { application/json: { schema: { $ref: \"#/components/schemas/Upload\" } } } } }",
+    );
+    let factories = one_file_with_defaults(&FakerPlugin, &shared);
+    assert!(
+        factories.contains("const defaults: SendBody = {\n    file: new Blob("),
+        "{factories}"
+    );
+
+    let parsed = specmint::testing::spec(&shared);
+    let cfg = specmint::testing::config(
+        serde_json::json!({ "plugins": { "ts": { "stripReadonly": false }, "faker": true } }),
+    );
+    let naming = specmint::naming::Naming::new(cfg.naming.clone()).unwrap();
+    let ctx = specmint::plugin::PluginContext {
+        config: &cfg,
+        naming: &naming,
+        spec: &parsed,
+    };
+    assert_eq!(
+        specmint::plugin::Plugin::warnings(&FakerPlugin, &ctx, &["ts", "faker"]).unwrap(),
+        [
+            "the request body of send refers to Upload, which JSON also uses, so its factory fills the binary properties with strings"
+        ]
+    );
+}

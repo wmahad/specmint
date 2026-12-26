@@ -155,7 +155,6 @@ fn every_method_gets_a_function() {
         ("deleteThing", "DELETE"),
         ("headThing", "HEAD"),
         ("thingOptions", "OPTIONS"),
-        ("traceThing", "TRACE"),
         ("upload", "PUT"),
     ] {
         let file = &files[&format!("clients/{name}.ts")];
@@ -188,8 +187,8 @@ export function addPet<ThrowOnError extends boolean = true>(
     apiClient<AddPetResponses, ThrowOnError>({
       method: 'POST',
       url: '/pet',
-      contentType: { request: 'application/json' },
       ...config,
+      contentType: config.contentType ?? { request: 'application/json' },
       throwOnError: resolveThrowOnError(config.throwOnError, true),
     }),
   );
@@ -203,80 +202,124 @@ export function addPet<ThrowOnError extends boolean = true>(
 fn the_default_content_type_is_the_first_json_type_or_else_the_first() {
     let files = generate(BODIES);
     assert!(
-        files["clients/pick.ts"].contains("      contentType: { request: 'application/json' },\n")
+        files["clients/pick.ts"].contains(
+            "      contentType: config.contentType ?? { request: 'application/json' },\n"
+        )
     );
+    assert!(files["clients/patchThing.ts"].contains(
+        "      contentType: config.contentType ?? { request: 'application/merge-patch+json' },\n"
+    ));
+    assert!(files["clients/upload.ts"].contains(
+        "      contentType: config.contentType ?? { request: 'multipart/form-data' },\n"
+    ));
     assert!(
-        files["clients/patchThing.ts"]
-            .contains("      contentType: { request: 'application/merge-patch+json' },\n")
-    );
-    assert!(
-        files["clients/upload.ts"]
-            .contains("      contentType: { request: 'multipart/form-data' },\n")
-    );
-    assert!(
-        files["clients/putRawAny.ts"].contains("      contentType: { request: 'image/png' },\n")
+        files["clients/putRawAny.ts"]
+            .contains("      contentType: config.contentType ?? { request: 'image/png' },\n")
     );
 }
 
 #[test]
-fn form_encoding_goes_into_body_styles_that_a_call_can_override() {
+fn form_encodings_are_written_per_media_type_and_a_call_can_override_them() {
     let files = generate(BODIES);
     assert!(
         files["clients/search.ts"].contains(
-            "      ...config,\n      styles: { ...config.styles, body: { ids: { style: 'form', explode: false }, filter: { style: 'deepObject', explode: true }, meta: { contentType: 'application/json' }, ...config.styles?.body } },\n"
+            "styles: { ...config.styles, encodings: { 'application/x-www-form-urlencoded': { ids: { style: 'form', explode: false }, filter: { style: 'deepObject', explode: true }, meta: { contentType: 'application/json' } }, ...config.styles?.encodings } },"
         ),
         "{}",
         files["clients/search.ts"]
     );
+}
+
+#[test]
+fn the_media_type_table_holds_only_the_form_encoders_the_spec_sends() {
+    let files = generate(PETSTORE);
+    let table = &files[".specmint/config.ts"];
     assert!(
-        files["clients/upload.ts"].contains(
-            "styles: { ...config.styles, body: { meta: { contentType: 'application/json' }, ...config.styles?.body } },"
-        ),
-        "{}",
-        files["clients/upload.ts"]
+        table.contains("export const defaultMediaTypes: MediaTypes = {"),
+        "{table}"
+    );
+    assert!(table.contains("  'text/plain': plainText,\n"), "{table}");
+    assert!(!table.contains("multipartFormData"), "{table}");
+    assert!(!files.contains_key(".specmint/mediaTypes/formData.ts"));
+
+    let files = generate(BODIES);
+    let table = &files[".specmint/config.ts"];
+    assert!(
+        table.contains("  'multipart/form-data': multipartFormData,\n"),
+        "{table}"
+    );
+    assert!(
+        table.contains("  'application/x-www-form-urlencoded': urlencoded,\n"),
+        "{table}"
+    );
+    assert!(
+        table.contains("export const defaultConfig: ClientConfig = {};\n"),
+        "{table}"
     );
 }
 
 #[test]
-fn the_config_wires_in_only_the_form_media_types_the_spec_sends() {
-    let files = generate(PETSTORE);
+fn a_trace_operation_gets_no_function_and_a_warning() {
+    assert!(!generate(BODIES).contains_key("clients/traceThing.ts"));
     assert_eq!(
-        files[".specmint/config.ts"],
-        "import type { ClientConfig } from './types';\n\nexport const defaultConfig: ClientConfig = {};\n"
+        warnings(BODIES),
+        ["fetch cannot send a TRACE request, so the client writes no function for traceThing"]
     );
-    assert!(!files.contains_key(".specmint/mediaTypes/urlencoded.ts"));
-    assert!(!files.contains_key(".specmint/mediaTypes/formData.ts"));
+}
 
-    let files = generate(BODIES);
+#[test]
+fn what_a_multipart_encoding_asks_for_and_cannot_be_sent_is_reported() {
+    let yaml = r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths:
+  /a:
+    post:
+      operationId: send
+      requestBody:
+        content:
+          multipart/form-data:
+            schema: { type: object, properties: { meta: { type: object }, doc: { type: string } } }
+            encoding:
+              meta: { contentType: application/xml }
+              doc: { contentType: application/xml, headers: { X-Trace: { schema: { type: string } } } }
+      responses: { "204": { description: none } }
+"##;
     assert_eq!(
-        files[".specmint/config.ts"],
-        "import type { ClientConfig } from './types';
-import { multipartFormData } from './mediaTypes/formData';
-import { urlencoded } from './mediaTypes/urlencoded';
+        warnings(yaml),
+        [
+            "the client cannot encode application/xml, so send takes the meta part of its multipart/form-data body only already encoded, or with mediaTypes['application/xml'].encode set",
+            "the client cannot set headers on a multipart part, so the X-Trace header of the doc part of send is not sent",
+        ]
+    );
+}
 
-export const defaultConfig: ClientConfig = {
-  mediaTypes: { 'application/x-www-form-urlencoded': urlencoded, 'multipart/form-data': multipartFormData },
-};
-"
+#[test]
+fn a_wildcard_or_unknown_media_type_with_a_structured_body_is_reported() {
+    let yaml = r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths:
+  /a:
+    post:
+      operationId: send
+      requestBody:
+        content:
+          text/vnd.x+xml: { schema: { type: object } }
+          "*/*": { schema: { type: object } }
+          image/*: {}
+          application/zip: { schema: { type: string, format: binary } }
+          text/plain: { schema: { type: integer } }
+          text/x.y+json: { schema: { type: object } }
+      responses: { "204": { description: none } }
+"##;
+    assert_eq!(
+        warnings(yaml),
+        [
+            "the client has no encoder for text/vnd.x+xml, so send sends that body only when it is already encoded, such as a string or Blob, or when mediaTypes['text/vnd.x+xml'].encode is set",
+            "*/* is not a media type the client can send, so send sends that body only when it is already encoded, such as a string or Blob, and structured values need a concrete contentType",
+        ]
     );
-    assert!(
-        files[".specmint/mediaTypes/urlencoded.ts"].contains("export const urlencoded: MediaType")
-    );
-    assert!(
-        files[".specmint/mediaTypes/formData.ts"]
-            .contains("export const multipartFormData: MediaType")
-    );
-
-    let only_multipart = BODIES.replace(
-        "application/x-www-form-urlencoded",
-        "application/vnd.thing+json",
-    );
-    let files = generate(&only_multipart);
-    assert!(
-        files[".specmint/config.ts"]
-            .contains("  mediaTypes: { 'multipart/form-data': multipartFormData },\n")
-    );
-    assert!(!files.contains_key(".specmint/mediaTypes/urlencoded.ts"));
 }
 
 #[test]
@@ -289,9 +332,8 @@ fn the_runtime_never_names_a_multipart_content_type_itself() {
 }
 
 #[test]
-fn every_method_is_written_so_nothing_is_reported_as_skipped() {
+fn nothing_is_reported_for_the_petstore() {
     assert_eq!(warnings(PETSTORE), Vec::<String>::new());
-    assert_eq!(warnings(BODIES), Vec::<String>::new());
 }
 
 #[test]
@@ -332,41 +374,7 @@ components:
 }
 
 #[test]
-fn form_encodings_of_several_content_types_are_reported_when_only_one_can_apply() {
-    let yaml = r##"
-openapi: 3.0.3
-info: { title: t, version: "1" }
-paths:
-  /a:
-    post:
-      operationId: send
-      requestBody:
-        content:
-          application/x-www-form-urlencoded:
-            schema: { type: object, properties: { ids: { type: array, items: { type: integer } } } }
-            encoding: { ids: { explode: false } }
-          multipart/form-data:
-            schema: { type: object, properties: { meta: { type: object } } }
-            encoding: { meta: { contentType: application/json } }
-      responses: { "204": { description: none } }
-"##;
-    let files = generate(yaml);
-    assert!(
-        files["clients/send.ts"]
-            .contains("body: { ids: { explode: false }, ...config.styles?.body }"),
-        "{}",
-        files["clients/send.ts"]
-    );
-    assert_eq!(
-        warnings(yaml),
-        [
-            "the client applies the encoding of one request content type per operation, so send uses the application/x-www-form-urlencoded encoding and ignores the one of multipart/form-data"
-        ]
-    );
-}
-
-#[test]
-fn a_multipart_binary_property_behind_a_ref_that_stays_named_is_reported() {
+fn a_referenced_multipart_schema_is_reported_only_when_json_shares_it() {
     let yaml = r##"
 openapi: 3.0.3
 info: { title: t, version: "1" }
@@ -382,14 +390,47 @@ components:
   schemas:
     Upload: { type: object, properties: { file: { type: string, format: binary } } }
 "##;
-    assert_eq!(warnings(yaml), Vec::<String>::new());
+    let plugins = json!({ "ts": { "stripReadonly": false }, "client": true });
+    assert_eq!(warnings_with(yaml, plugins.clone()), Vec::<String>::new());
+    let shared = yaml.replace(
+        "responses: { \"204\": { description: none } }",
+        "responses: { \"200\": { description: ok, content: { application/json: { schema: { $ref: \"#/components/schemas/Upload\" } } } } }",
+    );
     assert_eq!(
-        warnings_with(
-            yaml,
-            json!({ "ts": { "stripReadonly": false }, "client": true })
-        ),
+        warnings_with(&shared, plugins),
         [
-            "the multipart body of send refers to Upload, whose binary properties are typed as string, so a Blob or File passed for one needs a cast"
+            "the request body of send refers to Upload, which JSON also uses, so its binary properties are typed as string and a Blob or File passed for one needs a cast"
         ]
+    );
+}
+
+#[test]
+fn a_component_request_body_keeps_its_encoding_and_allow_reserved() {
+    let yaml = r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths:
+  /a:
+    post:
+      operationId: send
+      requestBody: { $ref: "#/components/requestBodies/Form" }
+      responses: { "204": { description: none } }
+components:
+  requestBodies:
+    Form:
+      content:
+        application/x-www-form-urlencoded:
+          schema: { type: object, properties: { link: { type: string }, ids: { type: array, items: { type: integer } } } }
+          encoding:
+            link: { allowReserved: true }
+            ids: { explode: false }
+"##;
+    let files = generate(yaml);
+    assert!(
+        files["clients/send.ts"].contains(
+            "encodings: { 'application/x-www-form-urlencoded': { link: { allowReserved: true }, ids: { explode: false } }, ...config.styles?.encodings }"
+        ),
+        "{}",
+        files["clients/send.ts"]
     );
 }

@@ -1,6 +1,6 @@
-import { defaultConfig } from './config{{ext}}';
-import { defaultMediaTypes, isEncodedBody, resolveMediaType } from './mediaTypes{{ext}}';
-import { serializeCookies, serializeHeaders, serializePath, serializeQuery } from './serializers{{ext}}';
+import { defaultConfig, defaultMediaTypes } from './config{{ext}}';
+import { isEncodedBody, resolveMediaType } from './mediaTypes{{ext}}';
+import { baseContentType, serializeCookies, serializeHeaders, serializePath, serializeQuery } from './serializers{{ext}}';
 import { defaultTransport } from './transport{{ext}}';
 import type { ClientConfig, ClientInstance, RequestConfig, UrlConfig } from './types{{ext}}';
 import { ResponseError } from './types{{ext}}';
@@ -13,6 +13,10 @@ export type { BodyEncoding, CookieParamStyle, HeaderParamStyle, PathParamStyle, 
 const emptyStatuses = new Set([204, 205, 304]);
 
 const bodilessMethods = new Set(['GET', 'HEAD']);
+
+function isConcrete(contentType: string | undefined): boolean {
+  return contentType !== undefined && !contentType.includes('*');
+}
 
 function requestContentType(contentType: RequestConfig['contentType']): string | undefined {
   return typeof contentType === 'string' ? contentType : contentType?.request;
@@ -38,14 +42,24 @@ export function createClient(initial: ClientConfig = {}): ClientInstance {
     if (cookie) headers.set('cookie', [headers.get('cookie'), cookie].filter(Boolean).join('; '));
     const mediaTypes = { ...defaultMediaTypes, ...current.mediaTypes, ...config.mediaTypes };
     const sendsBody = config.body !== undefined && !bodilessMethods.has(method);
+    const named = [requestContentType(config.contentType), headers.get('content-type') ?? undefined];
     const requestType =
-      requestContentType(config.contentType) ??
-      headers.get('content-type') ??
+      named.find(isConcrete) ??
+      named.find((type) => type !== undefined) ??
       (isEncodedBody(config.body) ? undefined : 'application/json');
+    if (sendsBody && requestType?.includes('*') && !isEncodedBody(config.body)) {
+      throw new TypeError(`Cannot encode the body for ${requestType}, pass a concrete contentType or the body already encoded.`);
+    }
+    const encoding = { ...config.styles?.encodings?.[baseContentType(requestType) ?? ''], ...config.styles?.body };
     const requestBody = sendsBody
-      ? resolveMediaType(mediaTypes, requestType, 'encode')?.encode?.(config.body, { contentType: requestType ?? '', config })
+      ? resolveMediaType(mediaTypes, requestType, 'encode')?.encode?.(config.body, {
+          contentType: requestType ?? '',
+          config,
+          mediaTypes,
+          encoding,
+        })
       : undefined;
-    if (requestBody !== undefined && requestType) headers.set('content-type', requestType);
+    if (requestBody !== undefined && requestType && isConcrete(requestType)) headers.set('content-type', requestType);
     if (requestBody instanceof FormData) headers.delete('content-type');
     const transport = config.transport ?? current.transport ?? defaultTransport;
     const { request, response } = await transport({

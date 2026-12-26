@@ -59,6 +59,7 @@ fn deserialize_openapi(original: &Value) -> Result<OpenAPI> {
     rewrite_nullable_type_arrays(&mut doc);
     rewrite_numeric_exclusive_bounds(&mut doc);
     mark_stated_encoding_flags(&mut doc);
+    mark_binary_content(&mut doc);
 
     let bytes = serde_json::to_vec(&doc)?;
     let mut de = serde_json::Deserializer::from_slice(&bytes);
@@ -293,6 +294,42 @@ fn mark_stated_encoding_flags(doc: &mut Value) {
     }
 }
 
+fn mark_binary_content(value: &mut Value) {
+    match value {
+        Value::Array(items) => items.iter_mut().for_each(mark_binary_content),
+        Value::Object(object) => {
+            if holds_raw_bytes(object) {
+                object.insert("type".to_string(), Value::from("string"));
+                object.insert("format".to_string(), Value::from("binary"));
+            }
+            object.values_mut().for_each(mark_binary_content);
+        }
+        _ => {}
+    }
+}
+
+fn holds_raw_bytes(schema: &serde_json::Map<String, Value>) -> bool {
+    let Some(media_type) = schema.get("contentMediaType").and_then(Value::as_str) else {
+        return false;
+    };
+    let media_type = MediaType::parse(media_type);
+    let is_text = media_type.is_json()
+        || media_type.essence().starts_with("text/")
+        || ["xml", "+xml", "yaml"]
+            .iter()
+            .any(|suffix| media_type.subtype().ends_with(suffix));
+    let encoding = schema.get("contentEncoding").and_then(Value::as_str);
+    !is_text
+        && matches!(encoding, None | Some("binary"))
+        && !schema.contains_key("format")
+        && match schema.get("type") {
+            Some(kind) => kind == "string",
+            None => !["properties", "items", "$ref", "allOf", "oneOf", "anyOf"]
+                .iter()
+                .any(|key| schema.contains_key(*key)),
+        }
+}
+
 fn body_encoding(encoding: &openapiv3::Encoding) -> BodyEncoding {
     let stated = |flag: &str| {
         STATED_ENCODING_FLAGS
@@ -303,17 +340,18 @@ fn body_encoding(encoding: &openapiv3::Encoding) -> BodyEncoding {
     };
     BodyEncoding {
         content_type: encoding.content_type.clone(),
-        style: encoding.style.as_ref().map(|style| {
-            match style {
-                QueryStyle::Form => "form",
-                QueryStyle::SpaceDelimited => "spaceDelimited",
-                QueryStyle::PipeDelimited => "pipeDelimited",
-                QueryStyle::DeepObject => "deepObject",
-            }
-            .to_string()
-        }),
+        style: encoding
+            .style
+            .as_ref()
+            .map(|style| query_style(style).unwrap_or(ParameterStyle::Form)),
         explode: stated("explode"),
         allow_reserved: stated("allowReserved"),
+        headers: encoding
+            .headers
+            .keys()
+            .filter(|name| !name.eq_ignore_ascii_case("content-type"))
+            .cloned()
+            .collect(),
     }
 }
 
@@ -449,15 +487,12 @@ fn convert_operation(
         Some(ReferenceOr::Reference { reference }) => components.request_body(reference),
         None => None,
     };
-    let request_body = body
-        .and_then(|body| first_media_schema(&body.content))
-        .map(|schema| convert_ref_or_schema(schema, &format!("{operation_id}Request")))
-        .transpose()?;
     let request_body_required = body.is_some_and(|body| body.required);
     let request_content = match body {
         Some(body) => media_contents(&body.content, &format!("{operation_id}Request"))?,
         None => Vec::new(),
     };
+    let request_body = default_content(&request_content).and_then(|content| content.schema.clone());
 
     let mut responses = IndexMap::new();
     let mut response_content = IndexMap::new();

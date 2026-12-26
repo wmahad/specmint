@@ -140,9 +140,126 @@ paths:
           application/json: { schema: { $ref: "#/components/schemas/Thing" } }
           application/x-www-form-urlencoded: { schema: { $ref: "#/components/schemas/Thing" } }
       responses: { "204": { description: none } }
+  /mixed:
+    post:
+      operationId: mixed
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema: { $ref: "#/components/schemas/Mixed" }
+            encoding:
+              ids: { explode: false }
+              link: { allowReserved: true }
+          multipart/form-data:
+            schema: { $ref: "#/components/schemas/Mixed" }
+            encoding:
+              meta: { contentType: application/json }
+      responses: { "204": { description: none } }
+  /nested:
+    post:
+      operationId: nested
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              properties:
+                meta: { type: object }
+                rows: { type: array, items: { type: object } }
+                deep: { type: object }
+                flat: { type: object }
+            encoding:
+              deep: { style: deepObject, explode: true }
+              flat: { style: form, explode: true }
+      responses: { "204": { description: none } }
+  /parts:
+    post:
+      operationId: parts
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                image: { type: string, format: binary }
+                note: { type: string }
+                doc: { type: string }
+                custom: { type: object }
+            encoding:
+              image: { contentType: image/png, headers: { X-Trace: { schema: { type: string } } } }
+              note: { contentType: text/plain }
+              doc: { contentType: application/xml }
+              custom: { contentType: application/xml }
+      responses: { "204": { description: none } }
+  /ref-upload:
+    post:
+      operationId: refUpload
+      requestBody: { $ref: "#/components/requestBodies/RefUpload" }
+      responses: { "204": { description: none } }
+  /zip:
+    put:
+      operationId: putZip
+      requestBody:
+        required: true
+        content:
+          application/zip: { schema: { type: string, format: binary } }
+      responses: { "204": { description: none } }
+  /image:
+    put:
+      operationId: putImage
+      requestBody:
+        required: true
+        content:
+          image/*: { schema: { type: string, format: binary } }
+      responses: { "204": { description: none } }
+  /any:
+    put:
+      operationId: putAny
+      requestBody:
+        required: true
+        content:
+          "*/*": { schema: { $ref: "#/components/schemas/Thing" } }
+      responses: { "204": { description: none } }
+  /vendor:
+    post:
+      operationId: sendVendor
+      requestBody:
+        required: true
+        content:
+          text/vnd.x+xml: { schema: { $ref: "#/components/schemas/Thing" } }
+      responses: { "204": { description: none } }
+  /trace:
+    trace:
+      operationId: traceThing
+      responses: { "200": { description: ok } }
 components:
+  requestBodies:
+    RefUpload:
+      required: true
+      content:
+        multipart/form-data:
+          schema: { $ref: "#/components/schemas/Upload" }
+          encoding:
+            tags: { explode: false }
   schemas:
     Thing: { type: object, required: [name], properties: { name: { type: string }, size: { type: integer } } }
+    Mixed:
+      type: object
+      properties:
+        ids: { type: array, items: { type: integer } }
+        meta: { type: object }
+        link: { type: string }
+    Upload:
+      type: object
+      required: [file]
+      properties:
+        file: { type: string, format: binary }
+        photo: { type: string, contentMediaType: image/png }
+        scan: { type: string, contentMediaType: image/png, contentEncoding: base64 }
+        tags: { type: array, items: { type: string } }
 `;
 
 function tsFiles(root: string): string[] {
@@ -172,7 +289,7 @@ before(() => {
 });
 
 const callSite = `
-import { createThing, deleteThing, headThing, login, patchThing, pick, postText, putRaw, replaceThing, search, thingOptions, upload } from "./gen/clients/index.ts";
+import { putImage, putZip, refUpload, createThing, deleteThing, headThing, login, patchThing, pick, postText, putRaw, replaceThing, search, thingOptions, upload } from "./gen/clients/index.ts";
 import type { Thing } from "./gen/types.ts";
 
 export async function calls(): Promise<void> {
@@ -193,6 +310,13 @@ export async function calls(): Promise<void> {
   await pick({ body: { file: new Blob(["x"]) }, contentType: "multipart/form-data" });
   await pick({ body: { name: "form" }, contentType: { request: "application/x-www-form-urlencoded" } });
   void made;
+  await refUpload({ body: { file: new Blob(["x"]), photo: new Blob(["y"]), scan: "aGk=" } });
+  await putZip({ body: new Blob(["x"]) });
+  await putImage({ body: new Blob(["x"]) });
+  // @ts-expect-error
+  await refUpload({ body: { file: "not a file" } });
+  // @ts-expect-error
+  await putZip({ body: "text" });
 
   // @ts-expect-error
   await createThing({ body: { size: 1 } });
@@ -379,4 +503,123 @@ test("an operation with several request content types sends the one the caller p
   assert.equal(await ((await formData(received[1])).get("file") as File).text(), "x");
   assert.equal(received[2].headers["content-type"], "application/x-www-form-urlencoded");
   assert.equal(received[2].body.toString(), "name=form");
+});
+
+function lastForm(received: Received[]): Promise<FormData> {
+  return formData(received[received.length - 1]!);
+}
+
+test("an explicit undefined content type keeps the default one", async () => {
+  const { api, received } = await server();
+
+  await api.upload({ body: { file: new Blob(["x"]) }, contentType: undefined });
+
+  assert.match(String(received[0]!.headers["content-type"]), /^multipart\/form-data; boundary=/);
+});
+
+test("a client made with createClient or setConfig still encodes forms", async () => {
+  const { api, received } = await server();
+  const baseURL = api.client.getConfig().baseURL;
+  const own = api.createClient({ baseURL });
+
+  await api.upload({ client: own, body: { file: new Blob(["x"]) } });
+  own.setConfig({ mediaTypes: {} });
+  await api.login({ client: own, body: { user: "ada" } });
+
+  assert.match(String(received[0]!.headers["content-type"]), /^multipart\/form-data; boundary=/);
+  assert.equal(await ((await formData(received[0]!)).get("file") as File).text(), "x");
+  assert.equal(received[1]!.body.toString(), "user=ada");
+});
+
+test("urlencoded objects are never sent as [object Object]", async () => {
+  const { api, received } = await server();
+
+  await api.nested({
+    body: { meta: { a: { b: 1 } }, rows: [{ n: 1 }, { n: 2 }], deep: { a: { b: "c" } }, flat: { x: { y: 1 } } },
+  });
+
+  assert.deepEqual([...new URLSearchParams(received[0]!.body.toString())], [
+    ["meta", '{"a":{"b":1}}'],
+    ["rows", '{"n":1}'],
+    ["rows", '{"n":2}'],
+    ["deep[a][b]", "c"],
+    ["x", '{"y":1}'],
+  ]);
+});
+
+test("each media type uses its own encoding", async () => {
+  const { api, received } = await server();
+  const body = { ids: [1, 2], meta: { a: 1 }, link: "a/b?c" };
+
+  await api.mixed({ body });
+  await api.mixed({ body, contentType: "multipart/form-data" });
+
+  assert.equal(received[0]!.body.toString(), "ids=1,2&meta=%7B%22a%22%3A1%7D&link=a/b?c");
+  const form = await formData(received[1]!);
+  assert.deepEqual(form.getAll("ids"), ["1", "2"]);
+  assert.equal(form.get("link"), "a/b?c");
+  assert.equal((form.get("meta") as File).type, "application/json");
+});
+
+test("a multipart part is labelled with its encoding content type", async () => {
+  const { api, received } = await server();
+
+  await api.parts({ body: { image: new Blob(["png"]), note: "hi", doc: "<a/>" } });
+  const form = await lastForm(received);
+  assert.equal((form.get("image") as File).type, "image/png");
+  assert.equal(form.get("note"), "hi");
+  assert.equal((form.get("doc") as File).type, "application/xml");
+  assert.equal(await (form.get("doc") as File).text(), "<a/>");
+
+  await assert.rejects(api.parts({ body: { custom: { a: 1 } } }), /Cannot encode the body as application\/xml/);
+  assert.equal(received.length, 1);
+
+  await api.parts({ body: { custom: { a: 1 } }, mediaTypes: { "application/xml": { encode: () => "<a>1</a>" } } });
+  const custom = (await lastForm(received)).get("custom") as File;
+  assert.equal(custom.type, "application/xml");
+  assert.equal(await custom.text(), "<a>1</a>");
+});
+
+test("a wildcard media type is never sent as the Content-Type", async () => {
+  const { api, received } = await server();
+
+  await api.putImage({ body: new Blob(["x"], { type: "image/gif" }) });
+  await api.putImage({ body: new Blob(["y"]) });
+  await assert.rejects(api.putAny({ body: { name: "a" } }), /concrete contentType/);
+  await api.putAny({ body: { name: "a" }, contentType: "application/json" });
+
+  assert.deepEqual(
+    received.map(({ headers, body }) => [headers["content-type"], body.toString()]),
+    [
+      ["image/gif", "x"],
+      [undefined, "y"],
+      ["application/json", '{"name":"a"}'],
+    ],
+  );
+});
+
+test("an object is not JSON-encoded for a media type the client has no encoder for", async () => {
+  const { api, received } = await server();
+
+  await assert.rejects(api.sendVendor({ body: { name: "a" } }), /Cannot encode the body as text\/vnd\.x\+xml/);
+  assert.equal(received.length, 0);
+  await api.sendVendor({ body: "<a/>" });
+  assert.equal(received[0]!.headers["content-type"], "text/vnd.x+xml");
+});
+
+test("binary files of referenced and component request bodies are sent as bytes", async () => {
+  const { api, received } = await server();
+
+  await api.refUpload({ body: { file: new Blob(["f"]), photo: new Blob(["p"]), tags: ["a", "b"] } });
+
+  const form = await formData(received[0]!);
+  assert.equal(await (form.get("file") as File).text(), "f");
+  assert.equal(await (form.get("photo") as File).text(), "p");
+  assert.deepEqual(form.getAll("tags"), ["a,b"]);
+});
+
+test("no function is written for TRACE, which fetch cannot send", async () => {
+  const { api } = await server();
+
+  assert.equal(api.traceThing, undefined);
 });

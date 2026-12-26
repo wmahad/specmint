@@ -22,7 +22,8 @@ use specmint::error::Result;
 use specmint::naming::{AffixNames, AffixOverride, Naming, quote};
 use specmint::plugin::{OutputFile, Plugin, PluginContext};
 use specmint_plugin_ts::{
-    EnumShape, OperationTypes, SchemaTypeNames, TsOptions, body_types_binary_as_blob,
+    EnumShape, OperationTypes, SchemaTypeNames, TsOptions, blob_schema_names,
+    body_types_binary_as_blob, inline_shared_binary_types, shared_binary_types,
 };
 
 pub struct FakerPlugin;
@@ -126,6 +127,26 @@ impl Plugin for FakerPlugin {
         )])
     }
 
+    fn warnings(&self, ctx: &PluginContext<'_>, _selected: &[&str]) -> Result<Vec<String>> {
+        let strip_readonly = TsOptions::from_config(ctx.config)?.strip_readonly;
+        let blobs = blob_schema_names(ctx.spec);
+        Ok(ctx
+            .spec
+            .operations
+            .iter()
+            .flat_map(|operation| {
+                shared_binary_types(operation, &ctx.spec.schemas, &blobs, strip_readonly)
+                    .into_iter()
+                    .map(|name| {
+                        format!(
+                            "the request body of {} refers to {name}, which JSON also uses, so its factory fills the binary properties with strings",
+                            operation.operation_id
+                        )
+                    })
+            })
+            .collect())
+    }
+
     fn generate(&self, ctx: &PluginContext<'_>) -> Result<Vec<OutputFile>> {
         let options = FakerOptions::from_config(ctx.config)?;
         let body = render_factories(ctx, &options)?;
@@ -190,7 +211,18 @@ fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<Strin
     out.push_str(&prelude());
     out.push('\n');
 
+    let blobs = blob_schema_names(spec);
+    let blob_types = schema_types.with_binary_as_blob();
+    let blob_ctx = FactoryWriteCtx {
+        schema_types: &blob_types,
+        ..write_ctx
+    };
     for (schema_name, schema) in schemas {
+        let schema_ctx = if blobs.contains(schema_name) {
+            &blob_ctx
+        } else {
+            &write_ctx
+        };
         let factory = factory_names.name(&naming.schema_value_name(schema_name));
         let type_name = schema_types.reference_type_name(schema_name);
         write_schema_factory(
@@ -199,7 +231,7 @@ fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<Strin
             &type_name,
             Some(schema_name.as_str()),
             schema,
-            &write_ctx,
+            schema_ctx,
         )?;
         out.push('\n');
     }
@@ -229,16 +261,15 @@ fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<Strin
         }
         if let (Some(type_name), Some(request_body)) = (names.body(), &operation.request_body) {
             let factory = factory_names.name(type_name);
-            let blob_types = schema_types.with_binary_as_blob();
-            let body_ctx = FactoryWriteCtx {
-                schema_types: if body_types_binary_as_blob(operation) {
-                    &blob_types
-                } else {
-                    &schema_types
-                },
-                ..write_ctx
+            let body_ctx = if body_types_binary_as_blob(operation) {
+                &blob_ctx
+            } else {
+                &write_ctx
             };
-            write_schema_factory(&mut out, &factory, type_name, None, request_body, &body_ctx)?;
+            let inlined = (types.strip_readonly && body_types_binary_as_blob(operation))
+                .then(|| inline_shared_binary_types(request_body, schemas, &blobs));
+            let schema = inlined.as_ref().unwrap_or(request_body);
+            write_schema_factory(&mut out, &factory, type_name, None, schema, body_ctx)?;
             out.push('\n');
         }
     }

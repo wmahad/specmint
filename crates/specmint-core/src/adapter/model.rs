@@ -38,11 +38,16 @@ pub struct OperationNode {
 
 impl OperationNode {
     pub fn default_request_content(&self) -> Option<&MediaContent> {
-        self.request_content
-            .iter()
-            .find(|content| content.media_type().is_json())
-            .or_else(|| self.request_content.first())
+        default_content(&self.request_content)
     }
+}
+
+pub(crate) fn default_content(contents: &[MediaContent]) -> Option<&MediaContent> {
+    contents
+        .iter()
+        .find(|content| content.media_type().is_json())
+        .or_else(|| contents.iter().find(|content| content.schema.is_some()))
+        .or_else(|| contents.first())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -58,17 +63,13 @@ pub struct BodyEncoding {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_type: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub style: Option<String>,
+    pub style: Option<ParameterStyle>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub explode: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_reserved: Option<bool>,
-}
-
-impl BodyEncoding {
-    pub fn is_styled(&self) -> bool {
-        self.style.is_some() || self.explode.is_some() || self.allow_reserved.is_some()
-    }
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub headers: Vec<String>,
 }
 
 impl MediaContent {
@@ -143,6 +144,7 @@ pub struct ParameterNode {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum ParameterStyle {
+    Form,
     Label,
     Matrix,
     SpaceDelimited,
@@ -153,6 +155,7 @@ pub enum ParameterStyle {
 impl ParameterStyle {
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Form => "form",
             Self::Label => "label",
             Self::Matrix => "matrix",
             Self::SpaceDelimited => "spaceDelimited",

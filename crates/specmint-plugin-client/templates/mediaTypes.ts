@@ -1,10 +1,14 @@
+import type { BodyEncoding } from './serializers{{ext}}';
 import type { RequestConfig } from './types{{ext}}';
+import { baseContentType, isJsonMediaType, isStructured, jsonReplacer, toValue } from './serializers{{ext}}';
 
 export type RequestBody = NonNullable<RequestInit['body']>;
 
 export type MediaTypeContext = {
   contentType: string;
   config: RequestConfig;
+  mediaTypes: MediaTypes;
+  encoding: Record<string, BodyEncoding>;
 };
 
 export type MediaType = {
@@ -14,11 +18,6 @@ export type MediaType = {
 
 export type MediaTypes = Record<string, MediaType>;
 
-export function baseContentType(contentType: string | null | undefined): string | undefined {
-  const base = contentType?.split(';')[0]?.trim().toLowerCase();
-  return base ? base : undefined;
-}
-
 export function resolveMediaType(
   mediaTypes: MediaTypes,
   contentType: string | null | undefined,
@@ -27,17 +26,13 @@ export function resolveMediaType(
   const base = baseContentType(contentType);
   const [type, subtype = ''] = base?.split('/') ?? [];
   const suffix = subtype.includes('+') ? subtype.slice(subtype.lastIndexOf('+')) : undefined;
-  const keys = base ? [base, suffix ? `${type}/*${suffix}` : undefined, `${type}/*`, '*/*'] : ['*/*'];
+  const json = isJsonMediaType(base) ? 'application/json' : undefined;
+  const keys = base ? [base, suffix ? `${type}/*${suffix}` : undefined, json, `${type}/*`, '*/*'] : ['*/*'];
   for (const key of keys) {
     const mediaType = key ? mediaTypes[key] : undefined;
     if (mediaType?.[use]) return mediaType;
   }
   return undefined;
-}
-
-export function isJsonMediaType(contentType: string | null | undefined): boolean {
-  const type = baseContentType(contentType) ?? '';
-  return type === 'application/json' || type === 'text/json' || type.endsWith('+json');
 }
 
 export function isEncodedBody(body: unknown): body is RequestBody {
@@ -52,22 +47,28 @@ export function isEncodedBody(body: unknown): body is RequestBody {
   );
 }
 
-export function jsonReplacer(_key: string, value: unknown): unknown {
-  return typeof value === 'bigint' ? value.toString() : value;
+export function partContentType(declared: string | undefined): string | undefined {
+  const types = declared?.split(',').map((type) => type.trim()) ?? [];
+  const concrete = types.filter((type) => !type.includes('*'));
+  return concrete.find(isJsonMediaType) ?? (types.length === 1 ? concrete[0] : undefined);
 }
 
-function encodeOrJson(body: unknown, { contentType }: MediaTypeContext): RequestBody {
+export function encodeAs(value: unknown, contentType: string, context: MediaTypeContext): RequestBody {
+  const mediaType = resolveMediaType(context.mediaTypes, contentType, 'encode');
+  const encoded = mediaType?.encode?.(value, { ...context, contentType, encoding: {} });
+  if (encoded === undefined) throw new TypeError(`Cannot encode the body as ${contentType}.`);
+  return encoded;
+}
+
+function encodedOnly(body: unknown, { contentType }: MediaTypeContext): RequestBody {
   if (isEncodedBody(body)) return body;
-  const mediaType = baseContentType(contentType);
-  if (mediaType && /[/+](xml|yaml|x-yaml|csv)$/.test(mediaType)) {
-    throw new TypeError(
-      `Cannot encode the body as ${mediaType}, set mediaTypes['${mediaType}'].encode or pass the body already encoded.`,
-    );
-  }
-  return JSON.stringify(body, jsonReplacer);
+  const mediaType = baseContentType(contentType) ?? '*/*';
+  throw new TypeError(
+    `Cannot encode the body as ${mediaType}, set mediaTypes['${mediaType}'].encode or pass the body already encoded.`,
+  );
 }
 
-const json: MediaType = {
+export const json: MediaType = {
   encode: (body) => (isEncodedBody(body) && typeof body !== 'string' ? body : JSON.stringify(body, jsonReplacer)),
   decode: async (response) => {
     const text = await response.text();
@@ -75,18 +76,27 @@ const json: MediaType = {
   },
 };
 
-const text: MediaType = {
-  encode: encodeOrJson,
-  decode: async (response) => (await response.text()) || undefined,
+async function decodeText(response: Response): Promise<string | undefined> {
+  return (await response.text()) || undefined;
+}
+
+export const plainText: MediaType = {
+  encode: (body, context) => (isStructured(body) || body === null ? encodedOnly(body, context) : toValue(body)),
+  decode: decodeText,
 };
 
-const binary: MediaType = {
-  encode: encodeOrJson,
+export const text: MediaType = {
+  encode: encodedOnly,
+  decode: decodeText,
+};
+
+export const binary: MediaType = {
+  encode: encodedOnly,
   decode: (response) => response.blob(),
 };
 
-const catchAll: MediaType = {
-  encode: encodeOrJson,
+export const catchAll: MediaType = {
+  encode: encodedOnly,
   decode: async (response) => {
     const body = await response.text();
     if (!body) return undefined;
@@ -96,19 +106,4 @@ const catchAll: MediaType = {
       return body;
     }
   },
-};
-
-export const defaultMediaTypes: MediaTypes = {
-  'application/json': json,
-  'application/*+json': json,
-  'text/json': json,
-  'text/*': text,
-  'application/xml': text,
-  'application/*+xml': text,
-  'application/octet-stream': binary,
-  'application/pdf': binary,
-  'image/*': binary,
-  'audio/*': binary,
-  'video/*': binary,
-  '*/*': catchAll,
 };
