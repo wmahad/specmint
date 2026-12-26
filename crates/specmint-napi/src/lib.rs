@@ -1,3 +1,4 @@
+use std::path::{Path, PathBuf};
 use std::sync::Once;
 
 use napi::bindgen_prelude::Unknown;
@@ -9,7 +10,7 @@ use specmint::adapter::{SpecNote, SpecProblem};
 use specmint::config::GenerateMode;
 use specmint::generate::{ConfigSource, GenerateOptions, GenerateReport, LogLevel};
 use specmint::validate::{ValidateOptions, ValidateReport};
-use specmint::watch::{DEBOUNCE, WatchEvent, changed_line, watch_targets};
+use specmint::watch::{DEBOUNCE, WatchEvent, affected_configs, changed_line, watch_targets};
 
 #[napi(object)]
 pub struct GenerateOptionsJs {
@@ -186,7 +187,7 @@ pub fn validate(options: ValidateOptionsJs) -> napi::Result<ValidateReportJs> {
 }
 
 #[napi(object)]
-pub struct WatchTargetsOptionsJs {
+pub struct ConfigOptionsJs {
     pub config_path: String,
     pub config_json: Option<String>,
     pub input: Option<String>,
@@ -195,29 +196,77 @@ pub struct WatchTargetsOptionsJs {
 #[napi(object)]
 pub struct WatchTargetsJs {
     pub files: Vec<String>,
+    pub specs_by_config: Vec<Vec<String>>,
     pub announcement: String,
 }
 
 #[napi(js_name = "watchTargets")]
-pub fn watch_targets_js(options: WatchTargetsOptionsJs) -> WatchTargetsJs {
+pub fn watch_targets_js(options: ConfigOptionsJs) -> WatchTargetsJs {
     let targets = watch_targets(
         &config_source(options.config_path, options.config_json),
         options.input,
     );
     WatchTargetsJs {
-        files: targets
-            .files
+        files: displayed(&targets.files),
+        specs_by_config: targets
+            .specs_by_config
             .iter()
-            .map(|p| p.display().to_string())
+            .map(|specs| displayed(specs))
             .collect(),
         announcement: targets.announcement(),
     }
 }
 
+#[napi(js_name = "watchAffected")]
+pub fn watch_affected(targets: WatchTargetsJs, changed: Vec<String>) -> Option<Vec<u32>> {
+    let config = targets.files.first()?;
+    let specs_by_config: Vec<Vec<PathBuf>> =
+        targets.specs_by_config.into_iter().map(paths).collect();
+    affected_configs(Path::new(config), &specs_by_config, &paths(changed)).map(|indices| {
+        indices
+            .into_iter()
+            .filter_map(|index| u32::try_from(index).ok())
+            .collect()
+    })
+}
+
+fn paths(files: Vec<String>) -> Vec<PathBuf> {
+    files.into_iter().map(Into::into).collect()
+}
+
+fn displayed(files: &[PathBuf]) -> Vec<String> {
+    files
+        .iter()
+        .map(|file| file.display().to_string())
+        .collect()
+}
+
+#[napi(object)]
+pub struct ConfigEntryJs {
+    pub name: Option<String>,
+    pub config_json: Option<String>,
+}
+
+#[napi(js_name = "configEntries")]
+pub fn config_entries(options: ConfigOptionsJs) -> napi::Result<Vec<ConfigEntryJs>> {
+    let entries = config_source(options.config_path, options.config_json)
+        .entries(options.input.as_deref())
+        .map_err(to_napi_err)?;
+    Ok(entries
+        .into_iter()
+        .map(|entry| ConfigEntryJs {
+            name: entry.name,
+            config_json: match entry.source {
+                ConfigSource::Json { json, .. } => Some(json),
+                ConfigSource::Path(_) => None,
+            },
+        })
+        .collect())
+}
+
 #[napi(js_name = "watchChanged")]
 pub fn watch_changed(files: Vec<String>) -> String {
-    let files: Vec<std::path::PathBuf> = files.into_iter().map(Into::into).collect();
-    changed_line(&files)
+    changed_line(&paths(files))
 }
 
 fn deliver<T: 'static + napi::bindgen_prelude::ToNapiValue>(
@@ -251,8 +300,7 @@ impl Watcher {
     ) -> napi::Result<Self> {
         let inner = specmint::watch::Watcher::new(DEBOUNCE, move |event| match event {
             WatchEvent::Changed(changed) => {
-                let changed = changed.iter().map(|p| p.display().to_string()).collect();
-                deliver(&on_change, changed, "a file change");
+                deliver(&on_change, displayed(&changed), "a file change");
             }
             WatchEvent::Failed(text) => deliver(&on_error, text, "a watch error"),
         })
@@ -262,7 +310,7 @@ impl Watcher {
 
     #[napi]
     pub fn watch(&mut self, files: Vec<String>) -> napi::Result<()> {
-        let files: Vec<std::path::PathBuf> = files.into_iter().map(Into::into).collect();
+        let files = paths(files);
         match &mut self.inner {
             Some(inner) => inner.watch(&files).map_err(to_napi_err),
             None => Err(napi::Error::from_reason("the watcher is closed")),
