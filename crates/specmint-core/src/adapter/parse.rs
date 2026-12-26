@@ -58,6 +58,7 @@ fn deserialize_openapi(original: &Value) -> Result<OpenAPI> {
     rewrite_const_to_enum(&mut doc);
     rewrite_nullable_type_arrays(&mut doc);
     rewrite_numeric_exclusive_bounds(&mut doc);
+    mark_stated_encoding_flags(&mut doc);
 
     let bytes = serde_json::to_vec(&doc)?;
     let mut de = serde_json::Deserializer::from_slice(&bytes);
@@ -241,6 +242,78 @@ fn order_keys_as_javascript_does(value: &mut Value) {
             }
         }
         _ => {}
+    }
+}
+
+const STATED_ENCODING_FLAGS: [(&str, &str); 2] = [
+    ("explode", "x-specmint-explode"),
+    ("allowReserved", "x-specmint-allow-reserved"),
+];
+
+fn mark_stated_encoding_flags(doc: &mut Value) {
+    let Some(root) = doc.as_object_mut() else {
+        return;
+    };
+    let mut bodies: Vec<&mut Value> = Vec::new();
+    for (key, value) in root.iter_mut() {
+        match key.as_str() {
+            "paths" => bodies.extend(
+                value
+                    .as_object_mut()
+                    .into_iter()
+                    .flat_map(|paths| paths.values_mut())
+                    .filter_map(Value::as_object_mut)
+                    .flat_map(|item| item.values_mut())
+                    .filter_map(|operation| operation.get_mut("requestBody")),
+            ),
+            "components" => bodies.extend(
+                value
+                    .get_mut("requestBodies")
+                    .and_then(Value::as_object_mut)
+                    .into_iter()
+                    .flat_map(|bodies| bodies.values_mut()),
+            ),
+            _ => {}
+        }
+    }
+    let encodings = bodies
+        .into_iter()
+        .filter_map(|body| body.get_mut("content").and_then(Value::as_object_mut))
+        .flat_map(|content| content.values_mut())
+        .filter_map(|media| media.get_mut("encoding").and_then(Value::as_object_mut))
+        .flat_map(|encoding| encoding.values_mut())
+        .filter_map(Value::as_object_mut);
+    for encoding in encodings {
+        for (flag, mark) in STATED_ENCODING_FLAGS {
+            if let Some(value) = encoding.get(flag).filter(|value| value.is_boolean()) {
+                let value = value.clone();
+                encoding.insert(mark.to_string(), value);
+            }
+        }
+    }
+}
+
+fn body_encoding(encoding: &openapiv3::Encoding) -> BodyEncoding {
+    let stated = |flag: &str| {
+        STATED_ENCODING_FLAGS
+            .iter()
+            .find(|(name, _)| *name == flag)
+            .and_then(|(_, mark)| encoding.extensions.get(*mark))
+            .and_then(Value::as_bool)
+    };
+    BodyEncoding {
+        content_type: encoding.content_type.clone(),
+        style: encoding.style.as_ref().map(|style| {
+            match style {
+                QueryStyle::Form => "form",
+                QueryStyle::SpaceDelimited => "spaceDelimited",
+                QueryStyle::PipeDelimited => "pipeDelimited",
+                QueryStyle::DeepObject => "deepObject",
+            }
+            .to_string()
+        }),
+        explode: stated("explode"),
+        allow_reserved: stated("allowReserved"),
     }
 }
 
@@ -467,6 +540,11 @@ fn media_contents(
                     .as_ref()
                     .map(|schema| convert_ref_or_schema(schema, hint_name))
                     .transpose()?,
+                encoding: media
+                    .encoding
+                    .iter()
+                    .map(|(property, encoding)| (property.clone(), body_encoding(encoding)))
+                    .collect(),
             })
         })
         .collect()

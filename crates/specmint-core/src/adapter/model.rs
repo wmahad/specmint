@@ -36,10 +36,39 @@ pub struct OperationNode {
     pub response_headers: IndexMap<String, Vec<ParameterNode>>,
 }
 
+impl OperationNode {
+    pub fn default_request_content(&self) -> Option<&MediaContent> {
+        self.request_content
+            .iter()
+            .find(|content| content.media_type().is_json())
+            .or_else(|| self.request_content.first())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MediaContent {
     pub content_type: String,
     pub schema: Option<SchemaNode>,
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub encoding: IndexMap<String, BodyEncoding>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BodyEncoding {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub explode: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_reserved: Option<bool>,
+}
+
+impl BodyEncoding {
+    pub fn is_styled(&self) -> bool {
+        self.style.is_some() || self.explode.is_some() || self.allow_reserved.is_some()
+    }
 }
 
 impl MediaContent {
@@ -69,6 +98,24 @@ impl MediaType {
         self.essence
             .rsplit_once('/')
             .map_or(self.essence.as_str(), |(_, subtype)| subtype)
+    }
+
+    pub fn is_binary(&self) -> bool {
+        let essence = self.essence.as_str();
+        !self.is_json()
+            && (essence == "application/octet-stream"
+                || essence == "application/pdf"
+                || ["image/", "audio/", "video/"]
+                    .iter()
+                    .any(|prefix| essence.starts_with(prefix)))
+    }
+
+    pub fn is_form_urlencoded(&self) -> bool {
+        self.essence == "application/x-www-form-urlencoded"
+    }
+
+    pub fn is_multipart_form(&self) -> bool {
+        self.essence == "multipart/form-data"
     }
 
     pub fn is_json(&self) -> bool {

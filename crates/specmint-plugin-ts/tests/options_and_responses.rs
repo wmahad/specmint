@@ -336,3 +336,118 @@ fn content_types_that_differ_only_in_parameters_get_numbered_names() {
         "{types}"
     );
 }
+
+fn types_for_request_body(content: &str) -> String {
+    one_file_with_defaults(
+        &TsPlugin,
+        &format!(
+            r##"
+openapi: 3.0.3
+info: {{ title: t, version: "1" }}
+paths:
+  /things:
+    post:
+      operationId: sendThing
+      requestBody:
+        required: true
+        content:
+{content}
+      responses:
+        "204": {{ description: none }}
+components:
+  schemas:
+    Thing:
+      type: object
+      properties:
+        name: {{ type: string }}
+        photo: {{ type: string, format: binary }}
+"##
+        ),
+    )
+}
+
+#[test]
+fn a_binary_request_body_is_a_blob() {
+    let types = types_for_request_body(
+        "          application/octet-stream: { schema: { type: string, format: binary } }",
+    );
+    assert!(
+        types.contains("export type SendThingBody = Blob;"),
+        "{types}"
+    );
+    assert!(types.contains("  body: SendThingBody;\n"), "{types}");
+}
+
+#[test]
+fn a_request_body_without_a_schema_is_typed_by_its_media_type() {
+    let types = types_for_request_body("          image/png: {}");
+    assert!(
+        types.contains("export type SendThingBody = Blob;"),
+        "{types}"
+    );
+    let types = types_for_request_body("          text/plain: {}");
+    assert!(
+        types.contains("export type SendThingBody = string;"),
+        "{types}"
+    );
+    let types = types_for_request_body("          application/xml: {}");
+    assert!(
+        types.contains("export type SendThingBody = unknown;"),
+        "{types}"
+    );
+}
+
+#[test]
+fn binary_properties_of_an_inline_multipart_body_are_blobs() {
+    let types = types_for_request_body(
+        "          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                file: { type: string, format: binary }
+                files: { type: array, items: { type: string, format: binary } }
+                thing: { $ref: \"#/components/schemas/Thing\" }
+                note: { type: string }",
+    );
+    assert!(
+        types.contains("  file?: Blob;\n  files?: Blob[];\n  thing?: {\n  name?: string;\n  photo?: Blob;\n};\n  note?: string;\n"),
+        "{types}"
+    );
+    assert!(
+        types.contains("export type Thing = {\n  name?: string;\n  photo?: string;\n};"),
+        "{types}"
+    );
+}
+
+#[test]
+fn the_first_json_request_content_type_is_the_one_the_options_may_leave_out() {
+    let types = types_for_request_body(
+        "          multipart/form-data: { schema: { type: object, properties: { file: { type: string, format: binary } } } }
+          application/json: { schema: { $ref: \"#/components/schemas/Thing\" } }
+          application/octet-stream: {}",
+    );
+    assert!(
+        types.contains("export type SendThingBodyFormData = {\n  file?: Blob;\n};"),
+        "{types}"
+    );
+    assert!(
+        types.contains("export type SendThingBodyOctetStream = Blob;"),
+        "{types}"
+    );
+    assert!(
+        types.contains(
+            "      contentType: 'multipart/form-data' | { request: 'multipart/form-data' };\n"
+        ),
+        "{types}"
+    );
+    assert!(
+        types.contains(
+            "      contentType?: 'application/json' | { request: 'application/json' };\n"
+        ),
+        "{types}"
+    );
+    assert!(
+        types.contains("      contentType: 'application/octet-stream' | { request: 'application/octet-stream' };\n"),
+        "{types}"
+    );
+}

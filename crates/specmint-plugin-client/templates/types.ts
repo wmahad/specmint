@@ -1,4 +1,4 @@
-import type { MediaTypes } from './mediaTypes{{ext}}';
+import type { MediaTypes, RequestBody } from './mediaTypes{{ext}}';
 import type { Styles } from './serializers{{ext}}';
 
 export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'HEAD' | 'OPTIONS' | 'TRACE';
@@ -112,10 +112,13 @@ export function resolveThrowOnError<ThrowOnError extends boolean>(
 
 export type DataShape = { body?: unknown; cookies?: unknown; headers?: unknown; path?: unknown; query?: unknown };
 
+export type ContentType = string | { request?: string };
+
 export type ResolvedRequest = {
   url: string;
   method: string;
   headers: Record<string, string>;
+  body?: RequestBody | undefined;
   signal?: AbortSignal | undefined;
   options?: RequestInit | undefined;
 };
@@ -130,6 +133,8 @@ export type RequestConfig = {
   query?: unknown;
   headers?: unknown;
   cookies?: unknown;
+  body?: unknown;
+  contentType?: ContentType | undefined;
   styles?: Styles | undefined;
   signal?: AbortSignal | undefined;
   options?: RequestInit | undefined;

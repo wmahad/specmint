@@ -21,7 +21,9 @@ use specmint::cycles::Cycles;
 use specmint::error::Result;
 use specmint::naming::{AffixNames, AffixOverride, Naming, quote};
 use specmint::plugin::{OutputFile, Plugin, PluginContext};
-use specmint_plugin_ts::{EnumShape, OperationTypes, SchemaTypeNames, TsOptions};
+use specmint_plugin_ts::{
+    EnumShape, OperationTypes, SchemaTypeNames, TsOptions, body_types_binary_as_blob,
+};
 
 pub struct FakerPlugin;
 
@@ -164,7 +166,12 @@ fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<Strin
                 .map(|(_, type_name, _)| type_name.to_string()),
         );
         type_names.extend(names.success_alias().map(str::to_string));
-        type_names.extend(names.body().map(str::to_string));
+        type_names.extend(
+            names
+                .body()
+                .filter(|_| names.operation().request_body.is_some())
+                .map(str::to_string),
+        );
     }
 
     let mut out = String::new();
@@ -222,14 +229,16 @@ fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<Strin
         }
         if let (Some(type_name), Some(request_body)) = (names.body(), &operation.request_body) {
             let factory = factory_names.name(type_name);
-            write_schema_factory(
-                &mut out,
-                &factory,
-                type_name,
-                None,
-                request_body,
-                &write_ctx,
-            )?;
+            let blob_types = schema_types.with_binary_as_blob();
+            let body_ctx = FactoryWriteCtx {
+                schema_types: if body_types_binary_as_blob(operation) {
+                    &blob_types
+                } else {
+                    &schema_types
+                },
+                ..write_ctx
+            };
+            write_schema_factory(&mut out, &factory, type_name, None, request_body, &body_ctx)?;
             out.push('\n');
         }
     }
@@ -237,6 +246,7 @@ fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<Strin
     Ok(out)
 }
 
+#[derive(Clone, Copy)]
 struct FactoryWriteCtx<'a> {
     naming: &'a Naming,
     schemas: &'a SchemaMap,

@@ -10,11 +10,14 @@ export type HeaderParamStyle = { explode?: boolean; contentType?: string };
 
 export type CookieParamStyle = { explode?: boolean; contentType?: string };
 
+export type BodyEncoding = { style?: QueryStyle; explode?: boolean; allowReserved?: boolean; contentType?: string };
+
 export type Styles = {
   path?: Record<string, PathParamStyle>;
   query?: Record<string, QueryParamStyle>;
   header?: Record<string, HeaderParamStyle>;
   cookie?: Record<string, CookieParamStyle>;
+  body?: Record<string, BodyEncoding>;
 };
 
 export function isRecord(value: unknown): value is Record<string, unknown> {

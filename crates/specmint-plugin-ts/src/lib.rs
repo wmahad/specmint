@@ -248,11 +248,13 @@ pub enum EnumShape {
 
 const AS_CONST_TYPE_SUFFIX: &str = "Key";
 
+#[derive(Clone, Copy)]
 pub struct SchemaTypeNames<'a> {
     pub naming: &'a Naming,
     styles: &'a TypeStyles,
     schemas: &'a IndexMap<String, SchemaNode>,
     ref_renderer: Option<&'a dyn Fn(&str) -> String>,
+    binary_as_blob: bool,
 }
 
 impl<'a> SchemaTypeNames<'a> {
@@ -266,7 +268,17 @@ impl<'a> SchemaTypeNames<'a> {
             styles,
             schemas,
             ref_renderer: None,
+            binary_as_blob: false,
         }
+    }
+
+    pub fn with_binary_as_blob(mut self) -> Self {
+        self.binary_as_blob = true;
+        self
+    }
+
+    pub fn binary_as_blob(&self) -> bool {
+        self.binary_as_blob
     }
 
     pub fn with_ref_renderer(mut self, renderer: &'a dyn Fn(&str) -> String) -> Self {
@@ -517,6 +529,7 @@ struct StatusType<'a> {
 
 enum BodyShape<'a> {
     Schema(&'a SchemaNode),
+    Form(&'a SchemaNode),
     Unknown,
     Text,
     Blob,
@@ -610,10 +623,8 @@ impl<'a> OperationTypeNames<'a> {
                 (code.as_str(), schema, name, error_code)
             })
             .collect::<Vec<_>>();
-        let body = operation
-            .request_body
-            .as_ref()
-            .map(|_| taken.assign(format!("{base}Body")));
+        let body = (operation.request_body.is_some() || !operation.request_content.is_empty())
+            .then(|| taken.assign(format!("{base}Body")));
         let has_success = operation.responses.keys().any(|code| code.starts_with('2'));
         let alias = format!("{base}Response");
         let success_alias = if !has_success
@@ -631,9 +642,14 @@ impl<'a> OperationTypeNames<'a> {
                     .get(*code)
                     .map(Vec::as_slice)
                     .unwrap_or_default();
-                content_variants(content.iter(), name, naming, taken, |content, schema| {
-                    response_body_shape(&content.media_type(), schema)
-                })
+                let entries = content
+                    .iter()
+                    .filter_map(|content| {
+                        let schema = content.schema.as_ref()?;
+                        Some((content, response_body_shape(&content.media_type(), schema)))
+                    })
+                    .collect();
+                content_variants(entries, name, naming, taken)
             })
             .collect::<Vec<_>>();
         let mut header_sets: Vec<(&'a [ParameterNode], String)> = Vec::new();
@@ -687,11 +703,14 @@ impl<'a> OperationTypeNames<'a> {
             .collect::<Vec<_>>();
         let body_variants = match &body {
             Some(body_name) => content_variants(
-                operation.request_content.iter(),
+                operation
+                    .request_content
+                    .iter()
+                    .map(|content| (content, request_body_shape(content)))
+                    .collect(),
                 body_name,
                 naming,
                 taken,
-                |_, schema| BodyShape::Schema(schema),
             ),
             None => Vec::new(),
         };
@@ -799,23 +818,18 @@ fn params_required<'p>(
 }
 
 fn content_variants<'a>(
-    content: impl IntoIterator<Item = &'a MediaContent>,
+    entries: Vec<(&'a MediaContent, BodyShape<'a>)>,
     base_name: &str,
     naming: &Naming,
     taken: &mut TakenNames,
-    shape: impl Fn(&'a MediaContent, &'a SchemaNode) -> BodyShape<'a>,
 ) -> Vec<ContentVariant<'a>> {
-    let with_schema: Vec<_> = content
-        .into_iter()
-        .filter_map(|content| Some((content, content.schema.as_ref()?)))
-        .collect();
-    if with_schema.len() < 2 {
+    if entries.len() < 2 {
         return Vec::new();
     }
     let mut used: Vec<String> = Vec::new();
-    with_schema
+    entries
         .into_iter()
-        .map(|(content, schema)| {
+        .map(|(content, shape)| {
             let media_type = content.media_type();
             let suffix = naming.content_type_name(&media_type);
             let mut candidate = format!("{base_name}{suffix}");
@@ -829,20 +843,130 @@ fn content_variants<'a>(
                 media_type,
                 content_type: &content.content_type,
                 name: taken.assign(candidate),
-                shape: shape(content, schema),
+                shape,
             }
         })
         .collect()
 }
 
 fn is_binary(media_type: &MediaType) -> bool {
-    let essence = media_type.essence();
-    !media_type.is_json()
-        && (essence == "application/octet-stream"
-            || essence == "application/pdf"
-            || ["image/", "audio/", "video/"]
-                .iter()
-                .any(|prefix| essence.starts_with(prefix)))
+    media_type.is_binary()
+}
+
+fn is_binary_string(schema: &SchemaNode) -> bool {
+    matches!(
+        schema,
+        SchemaNode::Primitive {
+            primitive: PrimitiveKind::String,
+            format: Some(format),
+            ..
+        } if format == "binary"
+    )
+}
+
+fn request_body_shape(content: &MediaContent) -> BodyShape<'_> {
+    let media_type = content.media_type();
+    match &content.schema {
+        None if is_binary(&media_type) => BodyShape::Blob,
+        None if media_type.essence().starts_with("text/") => BodyShape::Text,
+        None => BodyShape::Unknown,
+        Some(schema) if is_binary(&media_type) && is_binary_string(schema) => BodyShape::Blob,
+        Some(schema) if media_type.is_multipart_form() => BodyShape::Form(schema),
+        Some(schema) => BodyShape::Schema(schema),
+    }
+}
+
+pub fn binary_types_named_in_form_body(
+    schema: &SchemaNode,
+    schemas: &IndexMap<String, SchemaNode>,
+    strip_readonly: bool,
+) -> Vec<String> {
+    fn contains_binary<'s>(
+        schema: &'s SchemaNode,
+        schemas: &'s IndexMap<String, SchemaNode>,
+        seen: &mut Vec<&'s str>,
+    ) -> bool {
+        match schema {
+            SchemaNode::Ref { name } => {
+                if seen.contains(&name.as_str()) {
+                    return false;
+                }
+                seen.push(name);
+                schemas
+                    .get(name)
+                    .is_some_and(|resolved| contains_binary(resolved, schemas, seen))
+            }
+            _ => children(schema)
+                .into_iter()
+                .any(|child| is_binary_string(child) || contains_binary(child, schemas, seen)),
+        }
+    }
+    fn children(schema: &SchemaNode) -> Vec<&SchemaNode> {
+        match schema {
+            SchemaNode::Object {
+                properties,
+                additional_properties,
+                ..
+            } => properties
+                .values()
+                .chain(additional_properties.as_deref())
+                .collect(),
+            SchemaNode::Array { items, .. } => vec![items],
+            SchemaNode::AllOf { items, .. }
+            | SchemaNode::OneOf { items, .. }
+            | SchemaNode::AnyOf { items, .. } => items.iter().collect(),
+            _ => Vec::new(),
+        }
+    }
+    fn walk(
+        schema: &SchemaNode,
+        schemas: &IndexMap<String, SchemaNode>,
+        strip_readonly: bool,
+        found: &mut Vec<String>,
+    ) {
+        if let SchemaNode::Ref { name } = schema {
+            match schemas.get(name) {
+                Some(resolved)
+                    if strip_readonly && ref_should_expand_for_strip_readonly(resolved) =>
+                {
+                    walk(resolved, schemas, strip_readonly, found);
+                }
+                Some(resolved)
+                    if (is_binary_string(resolved)
+                        || contains_binary(resolved, schemas, &mut Vec::new()))
+                        && !found.contains(name) =>
+                {
+                    found.push(name.clone());
+                }
+                _ => {}
+            }
+            return;
+        }
+        for child in children(schema) {
+            walk(child, schemas, strip_readonly, found);
+        }
+    }
+    let mut found = Vec::new();
+    walk(schema, schemas, strip_readonly, &mut found);
+    found
+}
+
+pub fn body_types_binary_as_blob(operation: &OperationNode) -> bool {
+    body_content(operation).is_some_and(|content| {
+        matches!(
+            request_body_shape(content),
+            BodyShape::Form(_) | BodyShape::Blob
+        )
+    })
+}
+
+fn body_content(operation: &OperationNode) -> Option<&MediaContent> {
+    let content = &operation.request_content;
+    content
+        .iter()
+        .find(|content| content.content_type == "application/json")
+        .or_else(|| content.iter().find(|content| content.schema.is_some()))
+        .or_else(|| content.first())
 }
 
 fn is_vendor_json(media_type: &MediaType) -> bool {
@@ -997,8 +1121,18 @@ fn render_types(
             out.push('\n');
         }
 
-        if let (Some(body_name), Some(body)) = (op_names.body(), &op.request_body) {
-            let ts = slot_type(body, schema_types, types_cfg.strip_readonly)?;
+        if let Some(body_name) = op_names.body() {
+            let ts = match (&op.request_body, body_content(op).map(request_body_shape)) {
+                (Some(body), Some(BodyShape::Form(_))) => slot_type(
+                    body,
+                    &schema_types.with_binary_as_blob(),
+                    types_cfg.strip_readonly,
+                )?,
+                (_, Some(BodyShape::Blob)) => "Blob".to_string(),
+                (Some(body), _) => slot_type(body, schema_types, types_cfg.strip_readonly)?,
+                (None, Some(BodyShape::Text)) => "string".to_string(),
+                (None, _) => "unknown".to_string(),
+            };
             let _ = writeln!(out, "export type {body_name} = {ts};");
             out.push('\n');
         }
@@ -1028,6 +1162,14 @@ fn write_content_variants(
             BodyShape::Schema(schema) => {
                 slot_type(&schema.without_write_only(), schema_types, false)?
             }
+            BodyShape::Form(schema) if strip_readonly => {
+                slot_type(schema, &schema_types.with_binary_as_blob(), true)?
+            }
+            BodyShape::Form(schema) => slot_type(
+                &schema.without_write_only(),
+                &schema_types.with_binary_as_blob(),
+                false,
+            )?,
             BodyShape::Unknown => "any".to_string(),
             BodyShape::Text => "string".to_string(),
             BodyShape::Blob => "Blob".to_string(),
@@ -1070,9 +1212,16 @@ fn write_options_type(out: &mut String, op_names: &OperationTypeNames<'_>) {
         let _ = writeln!(out, "}};");
     } else {
         let _ = writeln!(out, "export type {name} =");
-        for (index, variant) in op_names.body_variants.iter().enumerate() {
+        let default = op
+            .default_request_content()
+            .map(|content| content.content_type.as_str());
+        for variant in &op_names.body_variants {
             let content_type = quote(variant.content_type);
-            let optional = if index == 0 { "?" } else { "" };
+            let optional = if Some(variant.content_type) == default {
+                "?"
+            } else {
+                ""
+            };
             let content_type_field =
                 format!("contentType{optional}: {content_type} | {{ request: {content_type} }};");
             let _ = writeln!(out, "  | {{");
@@ -1474,6 +1623,14 @@ fn schema_to_ts(
                 return schema_to_ts(resolved, schema_types, true);
             }
             Ok(schema_types.render_ref(name))
+        }
+        SchemaNode::Primitive {
+            primitive: PrimitiveKind::String,
+            format: Some(format),
+            nullable,
+            ..
+        } if schema_types.binary_as_blob && format == "binary" => {
+            Ok(nullable_type("Blob", *nullable))
         }
         SchemaNode::Primitive {
             primitive,
