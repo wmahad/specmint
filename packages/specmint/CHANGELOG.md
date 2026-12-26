@@ -2,8 +2,6 @@
 
 ## 0.2.0
 
-Not published to npm: the release waited on a macOS runner that never started. These changes first ship in 0.3.0.
-
 ### Minor Changes
 
 - 85a3d42: The client writes a function for every HTTP method except TRACE and sends request bodies by media type. Binary bodies and files are typed `Blob`, and recursive request types no longer crash the run with `stripReadonly`.
