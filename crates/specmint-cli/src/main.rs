@@ -164,13 +164,15 @@ fn run() -> anyhow::Result<ExitCode> {
                 config: config.map(ConfigSource::Path),
                 input,
                 cache_dir_without_config: std::env::temp_dir().join("specmint-validate"),
+                plugins: specmint_plugins::builtin(),
             })?;
-            for problem in &report.problems {
-                eprintln!("error: {problem}");
-            }
             if log_level.prints_more_than_errors() {
-                for note in &report.notes {
-                    eprintln!("note: {note}");
+                for finding in report.findings() {
+                    eprintln!("{finding}");
+                }
+            } else {
+                for problem in &report.problems {
+                    eprintln!("error: {problem}");
                 }
             }
             if report.is_valid() {

@@ -337,6 +337,103 @@ test("generated values satisfy the pattern, multipleOf, bounds, lengths and form
   }
 });
 
+const enumKindsSpec = `openapi: 3.0.3
+info: { title: enum kinds, version: "1" }
+paths:
+  /things:
+    get:
+      operationId: findThings
+      parameters:
+        - { name: on, in: query, schema: { type: boolean, enum: [true, false] } }
+        - { name: size, in: query, schema: { type: integer, enum: [1, 2] } }
+        - { name: word, in: query, schema: { type: string, enum: [a, b] } }
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Holder" }
+components:
+  schemas:
+    Word: { type: string, enum: [a, b] }
+    Count: { type: integer, enum: [1, 2, -3] }
+    Ratio: { type: number, enum: [0.5, 1.5] }
+    Flag: { type: boolean, enum: [true] }
+    Toggle: { type: boolean, enum: [true, false] }
+    Nothing: { nullable: true, enum: [null] }
+    MaybeWord: { type: string, nullable: true, enum: [a, null] }
+    MaybeFlag: { type: boolean, nullable: true, enum: [false, null] }
+    Mixed: { nullable: true, enum: [a, 1, true, null] }
+    Bag:
+      type: array
+      items:
+        oneOf:
+          - { $ref: "#/components/schemas/Bag" }
+          - { $ref: "#/components/schemas/Flag" }
+          - { $ref: "#/components/schemas/Toggle" }
+          - { $ref: "#/components/schemas/Count" }
+    Holder:
+      type: object
+      required: [word, count, flag, mixed]
+      properties:
+        word: { $ref: "#/components/schemas/Word" }
+        count: { $ref: "#/components/schemas/Count" }
+        ratio: { $ref: "#/components/schemas/Ratio" }
+        flag: { $ref: "#/components/schemas/Flag" }
+        toggle: { $ref: "#/components/schemas/Toggle" }
+        nothing: { $ref: "#/components/schemas/Nothing" }
+        maybeWord: { $ref: "#/components/schemas/MaybeWord" }
+        maybeFlag: { $ref: "#/components/schemas/MaybeFlag" }
+        mixed: { $ref: "#/components/schemas/Mixed" }
+        bag: { $ref: "#/components/schemas/Bag" }
+        flags: { type: array, items: { $ref: "#/components/schemas/Flag" } }
+        inlineFlag: { type: boolean, enum: [true] }
+        inlineMixed: { enum: [a, 2, false] }
+`;
+
+for (const style of ["asConst", "enum", "literal"]) {
+  test(`string, number, boolean, null and mixed enums pass tsc --strict in types, zod and factories under the ${style} enum style`, () => {
+    const project = path.join(dir, `enum-kinds-${style}`);
+    mkdirSync(project);
+    writeFileSync(path.join(project, "spec.yaml"), enumKindsSpec);
+    writeFileSync(
+      path.join(project, "specmint.config.json"),
+      JSON.stringify({
+        input: "spec.yaml",
+        output: { path: "gen", defaultBanner: false },
+        plugins: { ts: { enum: { type: style } }, zod: true, faker: true },
+      }),
+    );
+    const generated = spawnSync(process.execPath, [cli, "--force"], { cwd: project, encoding: "utf8" });
+    assert.equal(generated.status, 0, generated.stderr);
+    const fellBack = [...generated.stderr.matchAll(/^warning: (.+?) has a boolean value, which a TypeScript `enum` member cannot hold/gm)].map((m) => m[1]);
+    const expected = {
+      asConst: [],
+      enum: ["schema `Flag`", "schema `Toggle`", "schema `MaybeFlag`", "schema `Mixed`", "inline enum on operation `findThings` parameter `on`"],
+      literal: ["inline enum on operation `findThings` parameter `on`"],
+    }[style];
+    assert.deepEqual(fellBack, expected, generated.stderr);
+
+    const checked = spawnSync(
+      tsc,
+      [
+        "--noEmit",
+        "--strict",
+        "--module", "esnext",
+        "--moduleResolution", "bundler",
+        "--target", "es2023",
+        "--skipLibCheck",
+        "--types", "",
+        "--pretty", "false",
+        ...["types", "zod", "factories"].map((name) => path.join(project, "gen", `${name}.ts`)),
+      ],
+      { cwd: project, encoding: "utf8" },
+    );
+    assert.equal(checked.stdout + checked.stderr, "");
+    assert.equal(checked.status, 0);
+  });
+}
+
 const awkward = "it's a \\ back\nslash\u2028line";
 const awkwardSpec = {
   openapi: "3.0.3",

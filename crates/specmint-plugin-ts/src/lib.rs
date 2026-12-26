@@ -114,22 +114,129 @@ impl TypeStyles {
     }
 
     pub fn enum_shape(&self, schema_name: &str, schema: &SchemaNode) -> Option<EnumShape> {
-        let SchemaNode::Enum { is_const, .. } = schema else {
+        self.enum_decision(schema_name, schema)
+            .map(|decision| decision.shape)
+    }
+
+    pub fn enum_decision(&self, schema_name: &str, schema: &SchemaNode) -> Option<EnumDecision> {
+        let SchemaNode::Enum {
+            is_const, values, ..
+        } = schema
+        else {
             return None;
         };
-        Some(match self.enum_style(schema_name) {
+        let wanted = self.enum_style(schema_name);
+        let fell_back = wanted == EnumStyle::Enum && !fits_ts_enum(values);
+        let style = if fell_back {
+            EnumStyle::AsConst
+        } else {
+            wanted
+        };
+        let shape = match style {
             EnumStyle::Enum => EnumShape::TsEnum,
             EnumStyle::AsConst if !is_const => EnumShape::AsConstObject,
             EnumStyle::AsConst | EnumStyle::Literal => EnumShape::LiteralType,
-        })
+        };
+        Some(EnumDecision { shape, fell_back })
     }
 
-    pub fn inline_enum_shape(&self) -> EnumShape {
+    pub fn inline_enum_shape(&self, values: &[EnumValue]) -> EnumShape {
+        self.inline_enum_decision(values).shape
+    }
+
+    pub fn inline_enum_decision(&self, values: &[EnumValue]) -> EnumDecision {
+        let fits = fits_ts_enum(values);
         match self.enum_style {
-            EnumStyle::AsConst => EnumShape::AsConstObject,
-            EnumStyle::Enum | EnumStyle::Literal => EnumShape::TsEnum,
+            EnumStyle::Enum | EnumStyle::Literal if fits => EnumDecision {
+                shape: EnumShape::TsEnum,
+                fell_back: false,
+            },
+            EnumStyle::Enum | EnumStyle::Literal => EnumDecision {
+                shape: EnumShape::AsConstObject,
+                fell_back: true,
+            },
+            EnumStyle::AsConst => EnumDecision {
+                shape: EnumShape::AsConstObject,
+                fell_back: false,
+            },
         }
     }
+
+    fn enum_fallbacks(&self, spec: &ParsedSpec, naming: &Naming) -> Vec<EnumFallback> {
+        let mut fallbacks = Vec::new();
+        for (name, schema) in &spec.schemas {
+            if let Some(decision) = self.enum_decision(name, schema)
+                && decision.fell_back
+            {
+                fallbacks.push(EnumFallback {
+                    subject: EnumSubject::Schema(name.clone()),
+                    shape: decision.shape,
+                });
+            }
+        }
+        for op_names in OperationTypes::new(naming, spec).iter() {
+            for (subject, values) in op_names.inline_enums() {
+                let decision = self.inline_enum_decision(&values);
+                if decision.fell_back {
+                    fallbacks.push(EnumFallback {
+                        subject,
+                        shape: decision.shape,
+                    });
+                }
+            }
+        }
+        fallbacks
+    }
+}
+
+fn fits_ts_enum(values: &[EnumValue]) -> bool {
+    values
+        .iter()
+        .all(|value| matches!(value, EnumValue::String(_) | EnumValue::Number(_)))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EnumDecision {
+    pub shape: EnumShape,
+    pub fell_back: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EnumSubject {
+    Schema(String),
+    Parameter {
+        operation: String,
+        parameter: String,
+    },
+    ErrorCode {
+        operation: String,
+        status: String,
+    },
+}
+
+impl std::fmt::Display for EnumSubject {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Schema(name) => write!(f, "schema `{name}`"),
+            Self::Parameter {
+                operation,
+                parameter,
+            } => write!(
+                f,
+                "inline enum on operation `{operation}` parameter `{parameter}`"
+            ),
+            Self::ErrorCode { operation, status } => write!(
+                f,
+                "inline enum on operation `{operation}` error code of status `{status}`"
+            ),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnumFallback {
+    pub subject: EnumSubject,
+    pub shape: EnumShape,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -388,6 +495,38 @@ pub struct OperationTypeNames<'a> {
 }
 
 impl<'a> OperationTypeNames<'a> {
+    fn inline_enums(&self) -> Vec<(EnumSubject, Vec<EnumValue>)> {
+        let operation = &self.operation.operation_id;
+        let params = self.param_groups.iter().flat_map(|group| {
+            self.operation
+                .parameters
+                .iter()
+                .filter(move |p| p.location == group.location)
+                .filter_map(move |p| {
+                    let values = enum_values_of(&p.schema)?;
+                    group.enums.get(&p.name)?;
+                    Some((
+                        EnumSubject::Parameter {
+                            operation: operation.clone(),
+                            parameter: p.name.clone(),
+                        },
+                        values.to_vec(),
+                    ))
+                })
+        });
+        let error_codes = self.statuses.iter().filter_map(|status| {
+            status.error_code.as_ref()?;
+            Some((
+                EnumSubject::ErrorCode {
+                    operation: operation.clone(),
+                    status: status.code.to_string(),
+                },
+                collect_error_code_values(status.schema)?,
+            ))
+        });
+        params.chain(error_codes).collect()
+    }
+
     fn allocate(naming: &Naming, operation: &'a OperationNode, taken: &mut TakenNames) -> Self {
         let base = naming.operation_type_base(&operation.operation_id);
         let mut param_groups = Vec::new();
@@ -724,6 +863,25 @@ impl Plugin for TsPlugin {
         )])
     }
 
+    fn warnings(&self, ctx: &PluginContext<'_>, _selected: &[&str]) -> Result<Vec<String>> {
+        let options = TsOptions::from_config(ctx.config)?;
+        let path = &options.output.path;
+        Ok(options
+            .styles()?
+            .enum_fallbacks(ctx.spec, ctx.naming)
+            .into_iter()
+            .map(|EnumFallback { subject, shape }| {
+                let form = match shape {
+                    EnumShape::LiteralType => "a literal type",
+                    EnumShape::TsEnum | EnumShape::AsConstObject => "an `as const` object",
+                };
+                format!(
+                    "{subject} has a boolean value, which a TypeScript `enum` member cannot hold, so {path} writes it as {form}"
+                )
+            })
+            .collect())
+    }
+
     fn generate(&self, ctx: &PluginContext<'_>) -> Result<Vec<OutputFile>> {
         let options = TsOptions::from_config(ctx.config)?;
         let styles = options.styles()?;
@@ -978,7 +1136,7 @@ fn write_inline_enum(
     values: &[EnumValue],
     schema_types: &SchemaTypeNames<'_>,
 ) -> Result<String> {
-    match schema_types.styles.inline_enum_shape() {
+    match schema_types.styles.inline_enum_shape(values) {
         EnumShape::AsConstObject => {
             let key_type_name = as_const_key_type_name(type_name);
             write_as_const_object(out, type_name, &key_type_name, values, schema_types.naming);

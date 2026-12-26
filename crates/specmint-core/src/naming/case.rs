@@ -131,6 +131,54 @@ pub fn quote(value: &str) -> String {
     out
 }
 
+pub fn regex_literal(pattern: &str) -> String {
+    let mut out = String::with_capacity(pattern.len() + 2);
+    out.push('/');
+    let mut in_class = false;
+    let mut chars = pattern.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                out.push('\\');
+                if let Some(next) = chars.next() {
+                    match line_terminator_escape(next) {
+                        Some(escape) => out.push_str(escape),
+                        None => out.push(next),
+                    }
+                }
+            }
+            '[' => {
+                in_class = true;
+                out.push(c);
+            }
+            ']' => {
+                in_class = false;
+                out.push(c);
+            }
+            '/' if !in_class => out.push_str("\\/"),
+            c => match line_terminator_escape(c) {
+                Some(escape) => {
+                    out.push('\\');
+                    out.push_str(escape);
+                }
+                None => out.push(c),
+            },
+        }
+    }
+    out.push('/');
+    out
+}
+
+fn line_terminator_escape(c: char) -> Option<&'static str> {
+    match c {
+        '\n' => Some("n"),
+        '\r' => Some("r"),
+        '\u{2028}' => Some("u2028"),
+        '\u{2029}' => Some("u2029"),
+        _ => None,
+    }
+}
+
 pub fn property_key(name: &str) -> String {
     if is_identifier_name(name) {
         name.to_string()
@@ -679,5 +727,20 @@ mod tests {
             "no_additives"
         );
         assert_eq!(enum_member_name("Status", "HTTP_OK", &snake), "HTTP_OK");
+    }
+
+    #[test]
+    fn regex_literals_escape_slashes_outside_classes_and_line_terminators() {
+        assert_eq!(regex_literal("a/b\nc"), "/a\\/b\\nc/");
+        assert_eq!(regex_literal("^[a-z/]+$"), "/^[a-z/]+$/");
+        assert_eq!(regex_literal("[a]/[/]"), "/[a]\\/[/]/");
+        assert_eq!(regex_literal(r"\[/\]"), r"/\[\/\]/");
+        assert_eq!(regex_literal(r"\\/"), r"/\\\//");
+        assert_eq!(regex_literal(r"^\d+'$"), r"/^\d+'$/");
+        assert_eq!(
+            regex_literal("^a\nb\rc\u{2028}d\u{2029}e$"),
+            "/^a\\nb\\rc\\u2028d\\u2029e$/"
+        );
+        assert_eq!(regex_literal("a\\\nb\\\u{2028}"), "/a\\nb\\u2028/");
     }
 }

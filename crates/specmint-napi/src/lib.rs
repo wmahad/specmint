@@ -64,6 +64,8 @@ pub struct ValidateReportJs {
     pub valid: bool,
     pub problems: Vec<SpecProblemJs>,
     pub notes: Vec<SpecNoteJs>,
+    pub warnings: Vec<String>,
+    pub findings: Vec<String>,
 }
 
 fn spec_problem_js(problem: &SpecProblem) -> SpecProblemJs {
@@ -109,6 +111,8 @@ fn validate_report_js(report: ValidateReport) -> ValidateReportJs {
         valid: report.is_valid(),
         problems: report.problems.iter().map(spec_problem_js).collect(),
         notes: report.notes.iter().map(spec_note_js).collect(),
+        findings: report.findings(),
+        warnings: report.warnings,
         input: report.input,
     }
 }
@@ -175,6 +179,7 @@ pub fn validate(options: ValidateOptionsJs) -> napi::Result<ValidateReportJs> {
             .map(|path| config_source(path, options.config_json)),
         input: options.input,
         cache_dir_without_config: options.cache_dir_without_config.into(),
+        plugins: specmint_plugins::builtin(),
     })
     .map(validate_report_js)
     .map_err(to_napi_err)

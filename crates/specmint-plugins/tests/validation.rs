@@ -124,6 +124,7 @@ fn validate_reports_the_problems_of_an_input_without_a_config() {
         config: None,
         input: Some(fixture("broken.openapi.yaml").display().to_string()),
         cache_dir_without_config: cache.path().to_path_buf(),
+        plugins: specmint_plugins::builtin(),
     })
     .unwrap();
 
@@ -139,6 +140,7 @@ fn validate_reads_the_configs_input_when_given_none() {
         config: Some(ConfigSource::Path(config_path)),
         input: None,
         cache_dir_without_config: PathBuf::from("unused"),
+        plugins: specmint_plugins::builtin(),
     })
     .unwrap();
 
@@ -202,6 +204,7 @@ fn a_spec_with_only_notes_is_valid() {
         config: None,
         input: Some(fixture("notes.openapi.yaml").display().to_string()),
         cache_dir_without_config: cache.path().to_path_buf(),
+        plugins: specmint_plugins::builtin(),
     })
     .unwrap();
 
