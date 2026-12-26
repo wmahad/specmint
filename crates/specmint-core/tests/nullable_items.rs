@@ -1,0 +1,371 @@
+use serde_json::json;
+use specmint::adapter::{SpecFindings, parse_and_validate};
+use specmint::config::Validation;
+
+fn findings(yaml: &str) -> SpecFindings {
+    parse_and_validate(yaml.as_bytes(), Validation::Warn)
+        .unwrap()
+        .1
+}
+
+fn notes(yaml: &str) -> Vec<String> {
+    let findings = findings(yaml);
+    assert_eq!(findings.problems, []);
+    findings.notes.iter().map(ToString::to_string).collect()
+}
+
+fn keyword_note(keyword: &str, location: &str) -> String {
+    format!(
+        "array items are nullable, so the array can hold `null` entries; if the array itself can be null, move `{keyword}: true` from its `items` onto the array (at {location})"
+    )
+}
+
+fn nullable_note(location: &str) -> String {
+    keyword_note("nullable", location)
+}
+
+fn type_note(location: &str) -> String {
+    format!(
+        "array items list `\"null\"` in their `type`, so the array can hold `null` entries; if the array itself can be null, move `\"null\"` from the items' `type` into the array's `type` (at {location})"
+    )
+}
+
+fn union_note(keyword: &str, location: &str) -> String {
+    format!(
+        "array items allow `null` through a `{keyword}` member, so the array can hold `null` entries; if the array itself can be null, make the array nullable instead (at {location})"
+    )
+}
+
+const COMPONENTS_30: &str = r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:
+    Tag:
+      type: object
+      properties:
+        name: { type: string }
+    Names:
+      type: array
+      items: { type: integer, nullable: true }
+    Pet:
+      type: object
+      properties:
+        tags:
+          type: array
+          items: { type: string, nullable: true }
+        maybeNames:
+          type: array
+          nullable: true
+          items: { type: string, nullable: true }
+        wrapped:
+          type: array
+          items:
+            allOf: [{ $ref: "#/components/schemas/Tag" }]
+            nullable: true
+"##;
+
+#[test]
+fn nullable_items_in_3_0_are_a_note_at_the_items() {
+    assert_eq!(
+        notes(COMPONENTS_30),
+        [
+            nullable_note("components.schemas.Names.items"),
+            nullable_note("components.schemas.Pet.properties.tags.items"),
+            nullable_note("components.schemas.Pet.properties.maybeNames.items"),
+            nullable_note("components.schemas.Pet.properties.wrapped.items"),
+        ]
+    );
+}
+
+#[test]
+fn items_with_null_in_a_3_1_type_list_are_a_note_at_the_items() {
+    let yaml = r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:
+    Pet:
+      type: object
+      properties:
+        names:
+          type: array
+          items: { type: [string, "null"] }
+        maybeNames:
+          type: [array, "null"]
+          items: { type: ["null", string] }
+"##;
+    assert_eq!(
+        notes(yaml),
+        [
+            type_note("components.schemas.Pet.properties.names.items"),
+            type_note("components.schemas.Pet.properties.maybeNames.items"),
+        ]
+    );
+}
+
+#[test]
+fn a_nullable_array_with_items_that_are_not_nullable_has_no_note() {
+    let yaml = r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:
+    Pet:
+      type: object
+      properties:
+        tags:
+          type: array
+          nullable: true
+          items: { type: string }
+        names:
+          type: [array, "null"]
+          items: { type: string, nullable: false }
+        items:
+          type: string
+          nullable: true
+"##;
+    assert_eq!(notes(yaml), Vec::<String>::new());
+}
+
+#[test]
+fn items_that_ref_a_nullable_schema_have_no_note_since_the_schema_declares_it() {
+    let yaml = r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:
+    Tag:
+      type: string
+      nullable: true
+    Pet:
+      type: object
+      properties:
+        tags:
+          type: array
+          items: { $ref: "#/components/schemas/Tag" }
+        more:
+          type: array
+          items: { $ref: "#/components/schemas/Tag" }
+"##;
+    assert_eq!(notes(yaml), Vec::<String>::new());
+}
+
+#[test]
+fn a_union_with_a_null_member_as_items_is_a_note() {
+    let yaml = r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:
+    Tag:
+      type: object
+      properties:
+        name: { type: string }
+    Pet:
+      type: object
+      properties:
+        tags:
+          type: array
+          items:
+            anyOf: [{ $ref: "#/components/schemas/Tag" }, { type: "null" }]
+        anys:
+          type: array
+          items: { oneOf: [{ type: string }, { type: integer, nullable: true }] }
+        plain:
+          type: array
+          items: { oneOf: [{ type: string }, { type: integer }] }
+        listed:
+          type: array
+          items: { nullable: true, oneOf: [{ type: string }, { type: integer }] }
+"##;
+    assert_eq!(
+        notes(yaml),
+        [
+            union_note("anyOf", "components.schemas.Pet.properties.tags.items"),
+            union_note("oneOf", "components.schemas.Pet.properties.anys.items"),
+            nullable_note("components.schemas.Pet.properties.listed.items"),
+        ]
+    );
+}
+
+#[test]
+fn nested_arrays_get_a_note_for_each_level_whose_items_are_nullable() {
+    let yaml = r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:
+    Grid:
+      type: array
+      items:
+        type: array
+        nullable: true
+        items: { type: string, nullable: true }
+    Rows:
+      type: array
+      items:
+        type: array
+        items: { type: number, nullable: true }
+"##;
+    assert_eq!(
+        notes(yaml),
+        [
+            nullable_note("components.schemas.Grid.items"),
+            nullable_note("components.schemas.Grid.items.items"),
+            nullable_note("components.schemas.Rows.items.items"),
+        ]
+    );
+}
+
+#[test]
+fn nullable_items_in_parameters_bodies_responses_and_headers_are_notes_where_they_are() {
+    let yaml = r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths:
+  /pets:
+    post:
+      operationId: addPets
+      parameters:
+        - name: ids
+          in: query
+          schema:
+            type: array
+            items: { type: integer, nullable: true }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: array
+              items: { type: string, nullable: true }
+      responses:
+        "200":
+          description: ok
+          headers:
+            X-Tags:
+              schema:
+                type: array
+                items: { type: string, nullable: true }
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  names:
+                    type: array
+                    items: { type: [string, "null"] }
+"##;
+    assert_eq!(
+        notes(yaml),
+        [
+            nullable_note(r#"paths["/pets"].post.parameters[0].schema.items"#),
+            nullable_note(
+                r#"paths["/pets"].post.requestBody.content["application/json"].schema.items"#
+            ),
+            nullable_note(r#"paths["/pets"].post.responses["200"].headers["X-Tags"].schema.items"#),
+            type_note(
+                r#"paths["/pets"].post.responses["200"].content["application/json"].schema.properties.names.items"#
+            ),
+        ]
+    );
+}
+
+#[test]
+fn items_inside_literal_data_and_extensions_are_not_schemas() {
+    let yaml = r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:
+    Pet:
+      type: object
+      x-shape:
+        items: { type: string, nullable: true }
+      example:
+        items: { type: string, nullable: true }
+      properties:
+        name: { type: string }
+"##;
+    assert_eq!(notes(yaml), Vec::<String>::new());
+}
+
+#[test]
+fn nullable_items_never_fail_strict_and_validation_off_reports_nothing() {
+    let (_, strict) = parse_and_validate(COMPONENTS_30.as_bytes(), Validation::Strict).unwrap();
+    assert_eq!(strict.problems, []);
+    assert_eq!(strict.notes.len(), 4);
+
+    let (_, off) = parse_and_validate(COMPONENTS_30.as_bytes(), Validation::Off).unwrap();
+    assert_eq!(off.notes, []);
+}
+
+#[test]
+fn the_parsed_spec_is_the_same_with_or_without_the_note() {
+    let (warned, _) = parse_and_validate(COMPONENTS_30.as_bytes(), Validation::Warn).unwrap();
+    let (off, _) = parse_and_validate(COMPONENTS_30.as_bytes(), Validation::Off).unwrap();
+    assert_eq!(warned.content_hash(), off.content_hash());
+}
+
+#[test]
+fn swagger_2_0_x_nullable_items_are_a_note_at_the_2_0_location() {
+    let doc = json!({
+        "swagger": "2.0",
+        "info": { "title": "t", "version": "1" },
+        "paths": {
+            "/pets": {
+                "get": {
+                    "operationId": "listPets",
+                    "parameters": [{
+                        "name": "ids",
+                        "in": "query",
+                        "type": "array",
+                        "items": { "type": "integer", "x-nullable": true }
+                    }],
+                    "responses": {
+                        "200": {
+                            "description": "ok",
+                            "schema": {
+                                "type": "array",
+                                "items": { "$ref": "#/definitions/Pet", "x-nullable": true }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "definitions": {
+            "Pet": {
+                "type": "object",
+                "properties": {
+                    "tags": {
+                        "type": "array",
+                        "items": { "type": "string", "x-nullable": true }
+                    }
+                }
+            }
+        }
+    });
+    let bytes = serde_json::to_vec(&doc).unwrap();
+    let (_, findings) = parse_and_validate(&bytes, Validation::Warn).unwrap();
+    assert_eq!(findings.problems, []);
+    let notes: Vec<String> = findings.notes.iter().map(ToString::to_string).collect();
+    assert_eq!(
+        notes,
+        [
+            keyword_note("x-nullable", r#"paths["/pets"].get.parameters[0].items"#),
+            keyword_note(
+                "x-nullable",
+                r#"paths["/pets"].get.responses["200"].schema.items"#
+            ),
+            keyword_note("x-nullable", "definitions.Pet.properties.tags.items"),
+        ]
+    );
+}

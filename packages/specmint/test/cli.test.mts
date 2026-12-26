@@ -201,6 +201,7 @@ test("validate with -l silent prints only the spec problems", () => {
 const notes = [
   'note: unresolved $ref `#/components/x-docs/Pets` in extension `x-docs` (no components/x-docs/Pets) (at paths["/pets"].get["x-docs"])',
   "note: $ref `#/components/schemas/Pet` inside example data is literal; OpenAPI doesn't follow it (at components.schemas.Pet.example)",
+  "note: array items are nullable, so the array can hold `null` entries; if the array itself can be null, move `nullable: true` from its `items` onto the array (at components.schemas.Pet.properties.tags.items)",
 ];
 
 test("generate prints each note, and notes don't fail strict validation", () => {

@@ -11,7 +11,7 @@ use crate::adapter::model::*;
 use crate::adapter::swagger::{convert_swagger, is_swagger};
 use crate::adapter::validate::{
     Origins, SpecFindings, discriminator_findings, index, inheritance_findings, key,
-    problems_message, validate_located,
+    nullable_item_findings, problems_message, validate_located,
 };
 use crate::config::Validation;
 use crate::error::{Error, Result};
@@ -30,6 +30,7 @@ pub fn parse_and_validate(
         spec,
         conversion,
     } = load_spec(bytes)?;
+    let swagger = conversion.is_some();
     let mut findings = conversion.unwrap_or_default();
     if validation == Validation::Off {
         findings.problems.clear();
@@ -42,6 +43,7 @@ pub fn parse_and_validate(
     if validation != Validation::Off {
         let mut converted = inheritance_findings(&inheritance);
         converted.merge(discriminator_findings(&doc, &parsed));
+        converted.merge(nullable_item_findings(&doc, swagger));
         findings.origins.locate(&mut converted);
         findings.merge(converted);
     }

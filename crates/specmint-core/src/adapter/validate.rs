@@ -576,6 +576,72 @@ pub(crate) fn discriminator_findings(doc: &Value, spec: &ParsedSpec) -> SpecFind
     findings
 }
 
+pub(crate) fn nullable_item_findings(doc: &Value, swagger: bool) -> SpecFindings {
+    let keyword = if swagger { "x-nullable" } else { "nullable" };
+    let mut findings = SpecFindings::default();
+    visit_schema_nodes(doc, String::new(), false, &mut |map, loc| {
+        let Some(items) = map.get("items").and_then(Value::as_object) else {
+            return;
+        };
+        if let Some(message) = nullable_items_message(items, keyword) {
+            findings
+                .notes
+                .push(SpecNote::new(message, key(loc, "items")));
+        }
+    });
+    findings
+}
+
+fn nullable_items_message(items: &Map<String, Value>, keyword: &str) -> Option<String> {
+    const CONSEQUENCE: &str =
+        "so the array can hold `null` entries; if the array itself can be null";
+    if declares_nullable(items) {
+        return Some(format!(
+            "array items are nullable, {CONSEQUENCE}, move `{keyword}: true` from its `items` onto the array"
+        ));
+    }
+    if lists_null_type(items) {
+        return Some(format!(
+            "array items list `\"null\"` in their `type`, {CONSEQUENCE}, move `\"null\"` from the items' `type` into the array's `type`"
+        ));
+    }
+    let union = ["oneOf", "anyOf"].into_iter().find(|union| {
+        items
+            .get(*union)
+            .and_then(Value::as_array)
+            .is_some_and(|members| members.iter().any(allows_null))
+    })?;
+    Some(format!(
+        "array items allow `null` through a `{union}` member, {CONSEQUENCE}, make the array nullable instead"
+    ))
+}
+
+fn declares_nullable(schema: &Map<String, Value>) -> bool {
+    schema.get("nullable") == Some(&Value::Bool(true))
+}
+
+fn lists_null_type(schema: &Map<String, Value>) -> bool {
+    schema
+        .get("type")
+        .and_then(Value::as_array)
+        .is_some_and(|types| types.iter().any(|kind| kind == "null"))
+}
+
+fn allows_null(member: &Value) -> bool {
+    let Some(member) = member.as_object() else {
+        return false;
+    };
+    member.get("type").is_some_and(|kind| kind == "null")
+        || declares_nullable(member)
+        || lists_null_type(member)
+        || ["oneOf", "anyOf"].into_iter().any(|union| {
+            member
+                .get(union)
+                .and_then(Value::as_array)
+                .is_some_and(|members| members.iter().any(allows_null))
+        })
+}
+
 fn visit_schema_nodes<'a, F>(value: &'a Value, loc: String, names: bool, visit: &mut F)
 where
     F: FnMut(&'a Map<String, Value>, &str),
