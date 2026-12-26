@@ -1,6 +1,6 @@
 {
   "name": "specmint",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "OpenAPI → TypeScript artifacts generator (types, faker factories, MSW handlers)",
   "keywords": [
     "codegen",

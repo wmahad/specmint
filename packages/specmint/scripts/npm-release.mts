@@ -1,5 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
+import { resolve } from "node:path";
 
 const ATTEMPTS = 3;
 const delay = Number(process.env.NPM_RETRY_DELAY_MS ?? 5000);
@@ -71,7 +72,7 @@ async function publish(tarballs: string[], commit: string | undefined): Promise<
     console.log(`${spec} is already on npm.`);
   }
   for (const tarball of missing) {
-    execFileSync("npm", ["publish", tarball, "--provenance", "--access", "public"], { stdio: "inherit" });
+    execFileSync("npm", ["publish", resolve(tarball), "--provenance", "--access", "public"], { stdio: "inherit" });
   }
 }
 

@@ -254,3 +254,83 @@ for (const ts of [true, false]) {
     typecheck(project, ts ? ["types.ts", "zod.ts"] : ["zod.ts"], collisionCheck);
   });
 }
+
+const enumSpec = `
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:
+    Color: { type: string, enum: [red, green] }
+    Size: { type: integer, enum: [1, 2] }
+    Flag: { type: boolean, enum: [true] }
+    Maybe: { type: string, enum: [a, b], nullable: true }
+    Leaf:
+      type: object
+      properties:
+        color: { $ref: "#/components/schemas/Color" }
+    Bag:
+      type: array
+      items:
+        oneOf:
+          - { $ref: "#/components/schemas/Bag" }
+          - { $ref: "#/components/schemas/Color" }
+          - { $ref: "#/components/schemas/Size" }
+          - { $ref: "#/components/schemas/Flag" }
+          - { $ref: "#/components/schemas/Maybe" }
+          - { $ref: "#/components/schemas/Leaf" }
+          - { type: string, enum: [x, y] }
+          - { type: integer, enum: [7, 8] }
+    Shelf:
+      type: array
+      items:
+        oneOf:
+          - { $ref: "#/components/schemas/Shelf" }
+          - { $ref: "#/components/schemas/Maybe" }
+`;
+
+const enumCheck = (zod: string) => `
+import * as z from "${zod}";
+import { bagSchema, shelfSchema } from "./gen/zod.ts";
+
+type Bag = Array<Bag | "red" | "green" | 1 | 2 | true | "a" | "b" | null | { color?: "red" | "green" } | "x" | "y" | 7 | 8>;
+type Shelf = Array<Shelf | "a" | "b" | null>;
+declare const bag: z.infer<typeof bagSchema>;
+declare const shelf: z.infer<typeof shelfSchema>;
+declare const expectedBag: Bag;
+declare const expectedShelf: Shelf;
+
+export const bagFromSchema: Bag = bag;
+export const bagToSchema: typeof bag = expectedBag;
+export const shelfFromSchema: Shelf = shelf;
+export const shelfToSchema: typeof shelf = expectedShelf;
+// @ts-expect-error
+export const notBag: typeof bag = ["blue"];
+`;
+
+for (const importPath of ["zod", "zod/mini"]) {
+  for (const style of ["enum", "asConst", "literal"]) {
+    for (const ts of [true, false]) {
+      const label = `${importPath} with enum type ${style} and the ts plugin ${ts ? "on" : "off"}`;
+      const project = path.join(dir, `enums-${importPath.replace("/", "-")}-${style}-${ts}`);
+
+      test(`a cycle through string, number, boolean and nullable enums type-checks under tsc --strict with ${label}`, () => {
+        writeFileSync(path.join(dir, "enums.yaml"), enumSpec);
+        generate(
+          project,
+          { ...(ts ? { ts: { enum: { type: style } } } : {}), zod: { importPath } },
+          "../enums.yaml",
+        );
+        typecheck(project, ts ? ["types.ts", "zod.ts"] : ["zod.ts"], enumCheck(importPath));
+      });
+
+      test(`a cycle through enums parses its values with ${label}`, async () => {
+        const { bagSchema, shelfSchema } = await import(path.join(project, "gen", "zod.ts"));
+        assert.equal(bagSchema.safeParse(["red", 1, true, "a", null, "x", 7, { color: "green" }, ["b"]]).success, true);
+        assert.equal(bagSchema.safeParse(["blue"]).success, false);
+        assert.equal(shelfSchema.safeParse([null, ["a"]]).success, true);
+        assert.equal(shelfSchema.safeParse(["c"]).success, false);
+      });
+    }
+  }
+}
