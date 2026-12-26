@@ -20,4 +20,5 @@ ctrlc = "3"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [dev-dependencies]
+serde_json.workspace = true
 tempfile.workspace = true

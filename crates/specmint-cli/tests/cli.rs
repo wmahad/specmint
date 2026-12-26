@@ -256,3 +256,61 @@ fn validate_reports_schema_names_that_collide_as_spec_problems_with_or_without_a
     assert_eq!(generated.code, Some(0));
     assert_eq!(generated.stderr, format!("warning: {COLLISION}\n"));
 }
+
+#[test]
+fn dry_run_lists_the_files_it_would_write_and_writes_nothing() {
+    let dir = project("tiny.openapi.yaml", "true");
+
+    let dry = run(dir.path(), &["generate", "--dry-run"]);
+
+    assert_eq!(dry.code, Some(0));
+    assert_eq!(dry.stdout, "created gen/types.ts\n");
+    assert_eq!(
+        dry.stderr,
+        "specmint: dry run, 1 created, 0 changed, 0 removed, 0 unchanged; nothing was written\n"
+    );
+    assert!(!dir.path().join("gen").exists());
+    assert!(!dir.path().join(".cache").exists());
+}
+
+#[test]
+fn the_json_reporter_prints_one_report_on_stdout_and_an_error_report_on_failure() {
+    let dir = project("broken.openapi.yaml", "true");
+
+    let ok = run(dir.path(), &["generate", "--reporter", "json"]);
+    assert_eq!(ok.code, Some(0));
+    assert_eq!(ok.stderr, "");
+    assert_eq!(ok.stdout.lines().count(), 1);
+    let report: serde_json::Value = serde_json::from_str(&ok.stdout).unwrap();
+    assert_eq!(report["status"], "ok");
+    assert_eq!(report["files"][0]["path"], "gen/types.ts");
+    assert_eq!(report["files"][0]["status"], "created");
+    assert_eq!(report["problems"].as_array().unwrap().len(), 2);
+
+    let dir = project("broken.openapi.yaml", r#""strict""#);
+    let failed = run(dir.path(), &["generate", "--reporter", "json"]);
+    assert_eq!(failed.code, Some(1));
+    let report: serde_json::Value = serde_json::from_str(&failed.stdout).unwrap();
+    assert_eq!(report["status"], "error");
+    assert!(
+        report["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("adapter: OpenAPI validation failed with 2 problem(s)")
+    );
+}
+
+#[test]
+fn write_schema_and_dry_run_are_refused_together() {
+    let dir = project("tiny.openapi.yaml", "true");
+    let result = run(
+        dir.path(),
+        &["generate", "--dry-run", "--write-schema", "schema.yaml"],
+    );
+    assert_eq!(result.code, Some(2));
+    assert!(
+        result.stderr.contains("cannot be used with"),
+        "{}",
+        result.stderr
+    );
+}

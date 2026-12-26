@@ -54,9 +54,23 @@ fn the_summary_gives_each_stage_in_milliseconds_and_says_when_emit_was_skipped()
         problems: vec![],
         notes: vec![],
         warnings: vec![],
+        dry_run: false,
+        files: vec![],
+        steps: vec![],
     };
     assert_eq!(
         report.summary(),
         "specmint: fetch=0.1ms parse=4.1ms emit=0.4ms write=0.5ms total=5.6ms schema=3 KiB cache=hit (unchanged, skipped emit)"
+    );
+}
+
+#[test]
+fn reporter_parses_text_and_json_and_names_both_otherwise() {
+    use specmint::report::Reporter;
+    assert_eq!(Reporter::parse("text"), Ok(Reporter::Text));
+    assert_eq!(Reporter::parse("json"), Ok(Reporter::Json));
+    assert_eq!(
+        Reporter::parse("xml"),
+        Err("unknown reporter `xml` (expected text or json)".to_string())
     );
 }

@@ -20,6 +20,7 @@ pub struct GenerateOptionsJs {
     pub plugins: Option<Vec<String>>,
     pub force: Option<bool>,
     pub log_level: Option<String>,
+    pub dry_run: Option<bool>,
 }
 
 #[napi(object)]
@@ -33,6 +34,11 @@ pub struct GenerateReportJs {
     pub notes: Vec<SpecNoteJs>,
     pub warnings: Vec<String>,
     pub findings: Vec<String>,
+    pub dry_run: bool,
+    pub plan: Vec<String>,
+    pub steps: Vec<String>,
+    pub dry_run_summary: String,
+    pub json: String,
 }
 
 #[napi(object)]
@@ -92,6 +98,11 @@ fn report_js(report: GenerateReport) -> GenerateReportJs {
     GenerateReportJs {
         summary: report.summary(),
         findings: report.findings(),
+        dry_run: report.dry_run,
+        plan: report.plan_lines(),
+        steps: report.step_lines(),
+        dry_run_summary: report.dry_run_summary(),
+        json: report.json(),
         written: report
             .written
             .iter()
@@ -165,9 +176,15 @@ pub fn generate(options: GenerateOptionsJs) -> napi::Result<GenerateReportJs> {
         plugin_filter: options.plugins,
         force: options.force.unwrap_or(false),
         write_schema: None,
+        dry_run: options.dry_run.unwrap_or(false),
     })
     .map(report_js)
     .map_err(to_napi_err)
+}
+
+#[napi(js_name = "errorReport")]
+pub fn error_report(message: String, dry_run: bool) -> String {
+    specmint::report::error_json(&message, dry_run)
 }
 
 #[napi]

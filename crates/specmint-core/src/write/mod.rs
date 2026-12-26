@@ -1,8 +1,10 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::config::OutputConfig;
 use crate::error::{Error, Result};
 use crate::plugin::OutputFile;
+use crate::source::{FileHashes, LoadedSchema};
 
 const PRESERVE_NAMES: &[&str] = &[".gitkeep"];
 
@@ -43,6 +45,109 @@ fn clean_dir(dir: &Path) -> Result<()> {
             })?;
         } else {
             std::fs::remove_file(&path)?;
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileStatus {
+    Created,
+    Changed,
+    Unchanged,
+    Removed,
+}
+
+impl FileStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Created => "created",
+            Self::Changed => "changed",
+            Self::Unchanged => "unchanged",
+            Self::Removed => "removed",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileChange {
+    pub path: PathBuf,
+    pub status: FileStatus,
+}
+
+pub fn manifest_key(relative: &Path) -> String {
+    relative
+        .components()
+        .map(|part| part.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+pub fn plan_outputs(
+    output_dir: &Path,
+    clean: bool,
+    files: &[OutputFile],
+    manifest: &BTreeMap<String, FileHashes>,
+) -> Result<Vec<FileChange>> {
+    let mut changes = Vec::new();
+    for file in files {
+        let path = output_dir.join(&file.relative_path);
+        let status = match std::fs::read(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => FileStatus::Created,
+            Err(e) => return Err(e.into()),
+            Ok(on_disk) => {
+                let generated = LoadedSchema::hash_bytes(file.contents.as_bytes());
+                let recorded = manifest.get(&manifest_key(&file.relative_path));
+                let same_as_recorded = recorded.is_some_and(|hashes| {
+                    hashes.generated == generated
+                        && hashes.written == LoadedSchema::hash_bytes(&on_disk)
+                });
+                if same_as_recorded || on_disk == file.contents.as_bytes() {
+                    FileStatus::Unchanged
+                } else {
+                    FileStatus::Changed
+                }
+            }
+        };
+        changes.push(FileChange { path, status });
+    }
+    if clean {
+        let generated: std::collections::BTreeSet<PathBuf> = files
+            .iter()
+            .map(|file| output_dir.join(&file.relative_path))
+            .collect();
+        let mut removed = Vec::new();
+        removed_files(output_dir, true, &generated, &mut removed)?;
+        removed.sort();
+        changes.extend(removed.into_iter().map(|path| FileChange {
+            path,
+            status: FileStatus::Removed,
+        }));
+    }
+    Ok(changes)
+}
+
+fn removed_files(
+    dir: &Path,
+    top: bool,
+    generated: &std::collections::BTreeSet<PathBuf>,
+    removed: &mut Vec<PathBuf>,
+) -> Result<()> {
+    let entries = match std::fs::read_dir(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        other => other?,
+    };
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        if top && PRESERVE_NAMES.contains(&name.to_string_lossy().as_ref()) {
+            continue;
+        }
+        let path = entry.path();
+        if entry.file_type()?.is_dir() {
+            removed_files(&path, false, generated, removed)?;
+        } else if !generated.contains(&path) {
+            removed.push(path);
         }
     }
     Ok(())

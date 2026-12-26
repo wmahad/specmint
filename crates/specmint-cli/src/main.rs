@@ -8,6 +8,7 @@ use tracing_subscriber::EnvFilter;
 
 use specmint::config::GenerateMode;
 use specmint::generate::{ConfigSource, GenerateOptions, LogLevel, generate};
+use specmint::report::{Reporter, error_json};
 use specmint::validate::{ValidateOptions, validate};
 use specmint::watch::{DEBOUNCE, WatchEvent, WatchTargets, Watcher, changed_line, watch_targets};
 
@@ -75,6 +76,21 @@ enum Commands {
 
         #[arg(
             long,
+            help = "List the files a run would create, change or remove, without writing anything"
+        )]
+        dry_run: bool,
+
+        #[arg(
+            long,
+            default_value = "text",
+            value_parser = Reporter::parse,
+            help = "text (default), or json to print one JSON report per run on stdout"
+        )]
+        reporter: Reporter,
+
+        #[arg(
+            long,
+            conflicts_with = "dry_run",
             help = "Also write the resolved schema bytes to this path (debug)"
         )]
         write_schema: Option<std::path::PathBuf>,
@@ -133,6 +149,8 @@ fn run() -> anyhow::Result<ExitCode> {
             timings,
             watch,
             log_level,
+            dry_run,
+            reporter,
             write_schema,
         } => {
             init_logging(log_level);
@@ -143,6 +161,8 @@ fn run() -> anyhow::Result<ExitCode> {
                 plugins,
                 timings,
                 log_level,
+                dry_run,
+                reporter,
                 write_schema,
             };
             if watch {
@@ -199,12 +219,14 @@ struct GenerateArgs {
     plugins: Option<Vec<String>>,
     timings: bool,
     log_level: LogLevel,
+    dry_run: bool,
+    reporter: Reporter,
     write_schema: Option<PathBuf>,
 }
 
 fn generate_once(args: &GenerateArgs, force: bool) -> anyhow::Result<()> {
     let loud = args.log_level.prints_more_than_errors();
-    let report = generate(GenerateOptions {
+    let result = generate(GenerateOptions {
         config: ConfigSource::Path(args.config.clone()),
         input: args.input.clone(),
         mode: args.mode,
@@ -212,7 +234,18 @@ fn generate_once(args: &GenerateArgs, force: bool) -> anyhow::Result<()> {
         plugin_filter: args.plugins.clone(),
         force,
         write_schema: args.write_schema.clone(),
-    })?;
+        dry_run: args.dry_run,
+    });
+
+    if args.reporter == Reporter::Json {
+        match &result {
+            Ok(report) => println!("{}", report.json()),
+            Err(err) => println!("{}", error_json(&err.to_string(), args.dry_run)),
+        }
+        result?;
+        return Ok(());
+    }
+    let report = result?;
 
     if loud {
         for finding in report.findings() {
@@ -224,9 +257,23 @@ fn generate_once(args: &GenerateArgs, force: bool) -> anyhow::Result<()> {
         eprintln!("{}", report.summary());
     }
 
-    if loud && !report.skipped {
+    if !loud {
+        return Ok(());
+    }
+    if report.dry_run {
+        for line in report.plan_lines() {
+            println!("{line}");
+        }
+        for line in report.step_lines() {
+            eprintln!("{line}");
+        }
+        eprintln!("{}", report.dry_run_summary());
+    } else if !report.skipped {
         for path in &report.written {
             println!("{}", path.display());
+        }
+        for line in report.step_lines() {
+            eprintln!("{line}");
         }
     }
     Ok(())

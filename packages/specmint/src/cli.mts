@@ -42,6 +42,8 @@ Options:
       --force              Regenerate even when the spec is unchanged
       --timings            Print how long each stage took
   -w, --watch              Generate again whenever the config or a local spec file changes
+      --dry-run            List the files a run would create, change or remove, without writing anything
+      --reporter <name>    text (default), or json to print one JSON report per run on stdout
   -v, --version            Print the version
   -h, --help               Print this help`;
 
@@ -53,6 +55,8 @@ const OPTIONS = {
   force: { type: "boolean" },
   timings: { type: "boolean" },
   watch: { type: "boolean", short: "w" },
+  "dry-run": { type: "boolean" },
+  reporter: { type: "string" },
   version: { type: "boolean", short: "v" },
   help: { type: "boolean", short: "h" },
 } as const;
@@ -145,15 +149,34 @@ async function configJsonOrFail(configPath: string): Promise<string | undefined>
   }
 }
 
-function printReport(report: Binding.GenerateReportJs, silent: boolean, timings: boolean | undefined): void {
+type Output = { silent: boolean; timings: boolean | undefined; json: boolean };
+
+function printReport(report: Binding.GenerateReportJs, { silent, timings, json }: Output): void {
+  if (json) {
+    console.log(report.json);
+    return;
+  }
   if (!silent) for (const finding of report.findings) console.error(finding);
   if (timings || (report.skipped && !silent)) console.error(report.summary);
-  if (!silent && !report.skipped) for (const file of report.written) console.log(file);
+  if (silent) return;
+  if (report.dryRun) {
+    for (const line of report.plan) console.log(line);
+    for (const line of report.steps) console.error(line);
+    console.error(report.dryRunSummary);
+  } else if (!report.skipped) {
+    for (const file of report.written) console.log(file);
+    for (const line of report.steps) console.error(line);
+  }
 }
 
-async function watchAndGenerate(options: Binding.GenerateOptionsJs, timings: boolean | undefined): Promise<never> {
+function printError(message: string, options: Binding.GenerateOptionsJs, output: Output, prefix: string): void {
+  if (output.json) console.log(loadBinding().errorReport(message, options.dryRun ?? false));
+  console.error(`${prefix}: ${message}`);
+}
+
+async function watchAndGenerate(options: Binding.GenerateOptionsJs, output: Output): Promise<never> {
   const binding = loadBinding();
-  const silent = options.logLevel === "silent";
+  const { silent } = output;
   const changes: string[][] = [];
   let wake: (() => void) | undefined;
   const watcher = new binding.Watcher(
@@ -189,9 +212,9 @@ async function watchAndGenerate(options: Binding.GenerateOptionsJs, timings: boo
     register(targets.files);
     try {
       if (loadError) throw loadError;
-      printReport(binding.generate({ ...options, configJson: json, force }), silent, timings);
+      printReport(binding.generate({ ...options, configJson: json, force }), output);
     } catch (err) {
-      console.error(`error: ${(err as Error).message}`);
+      printError((err as Error).message, options, output, "error");
       watcher.runFailed();
     }
     force = undefined;
@@ -240,7 +263,7 @@ async function main(): Promise<void> {
 
   const configPath = findConfig(process.cwd(), values.config);
   if (isValidate) {
-    for (const flag of ["mode", "plugins", "force", "timings", "watch"] as const) {
+    for (const flag of ["mode", "plugins", "force", "timings", "watch", "dry-run", "reporter"] as const) {
       if (values[flag] !== undefined) fail(`--${flag} is not a validate option`, 2);
     }
     if (!configPath && !inputs[0]) fail(`pass a spec to validate, or run it next to a ${CONFIG_NAMES.join(", ")}`);
@@ -253,25 +276,28 @@ async function main(): Promise<void> {
     });
     return;
   }
+  const reporter = values.reporter ?? "text";
+  if (reporter !== "text" && reporter !== "json") fail(`unknown reporter \`${reporter}\` (expected text or json)`, 2);
+  const output: Output = { silent: values["log-level"] === "silent", timings: values.timings, json: reporter === "json" };
   if (!configPath) fail(`no ${CONFIG_NAMES.join(", ")} found in ${process.cwd()}`);
   const options: Binding.GenerateOptionsJs = {
     configPath,
-    configJson: values.watch ? undefined : await configJsonOrFail(configPath),
     input: inputs[0],
     mode: values.mode,
     plugins: values.plugins?.split(",").map((name) => name.trim()),
     force: values.force,
     logLevel: values["log-level"],
+    dryRun: values["dry-run"],
   };
-  if (values.watch) await watchAndGenerate(options, values.timings);
+  if (values.watch) await watchAndGenerate(options, output);
 
-  let report: Binding.GenerateReportJs;
   try {
-    report = loadBinding().generate(options);
+    options.configJson = await configJson(configPath);
+    printReport(loadBinding().generate(options), output);
   } catch (err) {
-    fail((err as Error).message);
+    printError((err as Error).message, options, output, "specmint");
+    process.exitCode = 1;
   }
-  printReport(report, values["log-level"] === "silent", values.timings);
 }
 
 await main();

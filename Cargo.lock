@@ -1581,6 +1581,7 @@ dependencies = [
  "anyhow",
  "clap",
  "ctrlc",
+ "serde_json",
  "specmint",
  "specmint-plugins",
  "tempfile",

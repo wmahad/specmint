@@ -309,6 +309,7 @@ fn generate_runs_a_plugin_core_has_never_heard_of() {
         plugin_filter: None,
         force: true,
         write_schema: None,
+        dry_run: false,
     })
     .unwrap();
 
@@ -344,6 +345,7 @@ fn generate_fails_when_no_plugin_is_on() {
         plugin_filter: None,
         force: true,
         write_schema: None,
+        dry_run: false,
     })
     .err()
     .unwrap()
@@ -383,6 +385,7 @@ fn core_writes_each_plugins_banner_or_the_global_one_above_its_content() {
         plugin_filter: None,
         force: true,
         write_schema: None,
+        dry_run: false,
     })
     .unwrap();
 
@@ -603,6 +606,7 @@ fn the_input_argument_replaces_the_configs_input() {
             plugin_filter: None,
             force: true,
             write_schema: None,
+            dry_run: false,
         })
     };
 
@@ -650,6 +654,7 @@ fn generate_from(config_path: PathBuf) -> specmint::Result<specmint::generate::G
         plugin_filter: None,
         force: true,
         write_schema: None,
+        dry_run: false,
     })
 }
 

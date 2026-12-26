@@ -35,6 +35,7 @@ fn run(config_path: &Path) -> specmint::Result<GenerateReport> {
         plugin_filter: None,
         force: true,
         write_schema: None,
+        dry_run: false,
     })
 }
 

@@ -150,6 +150,18 @@
         },
         "extension": {
           "$ref": "#/$defs/ExtensionMap"
+        },
+        "format": {
+          "$ref": "#/$defs/FormatSetting"
+        },
+        "lint": {
+          "$ref": "#/$defs/LintSetting"
+        },
+        "postGenerate": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PostGenerateCommand"
+          }
         }
       },
       "required": [
@@ -180,6 +192,54 @@
         ".ts"
       ],
       "default": ""
+    },
+    "FormatSetting": {
+      "enum": [
+        "auto",
+        "prettier",
+        "biome",
+        "oxfmt",
+        "bun",
+        false
+      ],
+      "default": false
+    },
+    "LintSetting": {
+      "enum": [
+        "auto",
+        "eslint",
+        "biome",
+        "oxlint",
+        "bun",
+        false
+      ],
+      "default": false
+    },
+    "PostGenerateCommand": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/NamedCommand"
+        }
+      ]
+    },
+    "NamedCommand": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "default": null
+        },
+        "command": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "command"
+      ]
     },
     "AdapterConfig": {
       "type": "object",
