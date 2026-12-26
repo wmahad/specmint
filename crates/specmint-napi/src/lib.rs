@@ -270,6 +270,13 @@ impl Watcher {
     }
 
     #[napi]
+    pub fn run_failed(&self) {
+        if let Some(inner) = &self.inner {
+            inner.run_failed();
+        }
+    }
+
+    #[napi]
     pub fn close(&mut self) {
         self.inner = None;
     }

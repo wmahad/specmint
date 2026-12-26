@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
 import { once } from "node:events";
-import { copyFileSync, mkdtempSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
@@ -47,6 +47,11 @@ class Watch {
     assert.fail(`timed out; saw ${JSON.stringify(seen, null, 2)}`);
   }
 
+  async quiet(): Promise<void> {
+    await delay(1_000);
+    assert.deepEqual(this.#lines.splice(0), []);
+  }
+
   async untilWatching(): Promise<Line[]> {
     return this.until((line) => "err" in line && line.err.startsWith("specmint: watching"));
   }
@@ -82,6 +87,7 @@ test("editing the spec regenerates, and a save with no real change writes nothin
     { out: types },
     { err: "specmint: watching specmint.config.json, spec.yaml" },
   ]);
+  await watch.quiet();
 
   const edited = readFileSync(spec, "utf8").replaceAll("Pet", "Animal");
   writeFileSync(spec, edited);
@@ -93,6 +99,8 @@ test("editing the spec regenerates, and a save with no real change writes nothin
 
   const written = statSync(types).mtimeMs;
   writeFileSync(spec, edited);
+  await watch.quiet();
+  writeFileSync(spec, `${edited}# a comment\n`);
   const seen = await watch.until((line) => "err" in line && line.err.includes("unchanged"));
   assert.deepEqual(seen[0], { err: "specmint: spec.yaml changed" });
   assert.ok(!seen.some((line) => "out" in line));
@@ -118,6 +126,39 @@ test("a failed run prints the error and keeps watching", async (t) => {
     { out: path.join(dir, "gen", "types.ts") },
     { err: "specmint: watching specmint.config.json, spec.yaml" },
   ]);
+});
+
+test("after a failed run, saving the same bytes runs again", async (t) => {
+  const dir = project();
+  const spec = path.join(dir, "spec.yaml");
+  writeFileSync(path.join(dir, "gen"), "in the way");
+  const watch = new Watch(dir);
+  t.after(() => watch.stop());
+  const first = await watch.untilWatching();
+  assert.match("err" in first[0]! ? first[0].err : "", /^error: /);
+  await watch.quiet();
+
+  rmSync(path.join(dir, "gen"));
+  writeFileSync(spec, readFileSync(spec));
+
+  assert.deepEqual(await watch.until((line) => "out" in line), [
+    { err: "specmint: spec.yaml changed" },
+    { out: path.join(dir, "gen", "types.ts") },
+  ]);
+});
+
+test("a config saved while it is being imported is picked up", async (t) => {
+  const source = (out: string) => `export default ${JSON.stringify({ ...CONFIG, output: { path: out } })};\n`;
+  const dir = project(
+    `import { writeFileSync } from "node:fs";\n` +
+      `writeFileSync(new URL(import.meta.url.split("?")[0]), ${JSON.stringify(source("out"))});\n` +
+      source("gen"),
+    "specmint.config.mjs",
+  );
+  const watch = new Watch(dir);
+  t.after(() => watch.stop());
+
+  await watch.until((line) => "out" in line && line.out === path.join(dir, "out", "types.ts"));
 });
 
 test("editing a TypeScript config imports it again", async (t) => {
