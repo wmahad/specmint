@@ -1033,7 +1033,9 @@ fn a_pattern_the_generator_cannot_produce_is_a_warning_with_its_location() {
 fn a_date_parser_formats_dates_and_imports_its_library() {
     let faker = one_file(&FakerPlugin, &spec(MOCK_OPTIONS), &config(json!({})));
     assert!(
-        faker.contains("born: faker.date.anytime().toISOString(),"),
+        faker.contains(
+            "born: faker.date.anytime({ refDate: '2025-01-01T00:00:00.000Z' }).toISOString(),"
+        ),
         "{faker}"
     );
     for library in ["dayjs", "moment"] {
@@ -1047,9 +1049,15 @@ fn a_date_parser_formats_dates_and_imports_its_library() {
             "{factories}"
         );
         for line in [
-            format!("born: {library}(faker.date.anytime()).format('YYYY-MM-DDTHH:mm:ssZ'),"),
-            format!("day: {library}(faker.date.anytime()).format('YYYY-MM-DD'),"),
-            format!("at: {library}(faker.date.anytime()).format('HH:mm:ss'),"),
+            format!(
+                "born: {library}.utc(faker.date.anytime({{ refDate: '2025-01-01T00:00:00.000Z' }})).format('YYYY-MM-DDTHH:mm:ssZ'),"
+            ),
+            format!(
+                "day: {library}.utc(faker.date.anytime({{ refDate: '2025-01-01T00:00:00.000Z' }})).format('YYYY-MM-DD'),"
+            ),
+            format!(
+                "at: {library}.utc(faker.date.anytime({{ refDate: '2025-01-01T00:00:00.000Z' }})).format('HH:mm:ss'),"
+            ),
         ] {
             assert!(factories.contains(&line), "{line}\n{factories}");
         }

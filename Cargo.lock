@@ -1630,6 +1630,7 @@ name = "specmint-plugin-msw"
 version = "0.1.0"
 dependencies = [
  "indexmap",
+ "regex",
  "schemars",
  "serde",
  "serde_json",

@@ -264,6 +264,20 @@ impl<'a> ComponentLookup<'a> {
         resolve_ref_or(entry, |r| self.example(r))
     }
 
+    fn schema(&self, reference: &str) -> Option<&Schema> {
+        let name = component_ref_name(reference, "schemas")?;
+        let entry = self.components?.schemas.get(name)?;
+        resolve_ref_or(entry, |r| self.schema(r))
+    }
+
+    fn schema_example(&self, schema: &ReferenceOr<Schema>) -> Option<Value> {
+        let schema = match schema {
+            ReferenceOr::Item(schema) => Some(schema),
+            ReferenceOr::Reference { reference } => self.schema(reference),
+        };
+        schema?.schema_data.example.clone()
+    }
+
     fn resolve_example<'e>(
         &'e self,
         example: &'e ReferenceOr<openapiv3::Example>,
@@ -751,14 +765,16 @@ fn response_schema(resolved: Option<&openapiv3::Response>, hint_name: &str) -> R
     }
 }
 
-fn first_example_value(
+fn example_values(
+    inline: Option<&Value>,
     examples: &IndexMap<String, ReferenceOr<openapiv3::Example>>,
     components: &ComponentLookup<'_>,
-) -> Option<Value> {
-    examples
+) -> Vec<Value> {
+    let named = examples
         .values()
         .filter_map(|example| components.resolve_example(example))
-        .find_map(|example| example.value.clone())
+        .filter_map(|example| example.value.clone());
+    inline.cloned().into_iter().chain(named).collect()
 }
 
 fn media_examples(
@@ -802,6 +818,10 @@ fn media_contents(
                     .map(|(property, encoding)| (property.clone(), body_encoding(encoding)))
                     .collect(),
                 examples: media_examples(media, components),
+                schema_example: media
+                    .schema
+                    .as_ref()
+                    .and_then(|schema| components.schema_example(schema)),
             })
         })
         .collect()
@@ -833,10 +853,7 @@ fn convert_response_headers(
             explode: None,
             allow_reserved: false,
             content_type: parameter_content_type(&header.format),
-            example: header
-                .example
-                .clone()
-                .or_else(|| first_example_value(&header.examples, components)),
+            examples: example_values(header.example.as_ref(), &header.examples, components),
         });
     }
     Ok(out)
@@ -911,7 +928,7 @@ fn convert_parameter(
         explode: data.explode,
         allow_reserved,
         content_type: parameter_content_type(&data.format),
-        example: None,
+        examples: example_values(data.example.as_ref(), &data.examples, components),
     }))
 }
 

@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -7,30 +7,39 @@ pub enum Helper {
     ApplyOverrides,
     SyncedPagination,
     FromPattern,
-    DateLibrary,
 }
 
 #[derive(Default)]
-pub struct Helpers(RefCell<HashSet<Helper>>);
+pub struct Helpers {
+    used: RefCell<HashSet<Helper>>,
+    date_library: Cell<bool>,
+}
 
 impl Helpers {
     pub fn name(&self, helper: Helper) -> &'static str {
-        self.0.borrow_mut().insert(helper);
+        self.used.borrow_mut().insert(helper);
         match helper {
             Helper::ArrayOf => "arrayOf",
             Helper::ApplyOverrides => "applyOverrides",
             Helper::SyncedPagination => "withSyncedPagination",
             Helper::FromPattern => "fromPattern",
-            Helper::DateLibrary => "",
         }
     }
 
     pub fn uses(&self, helper: Helper) -> bool {
-        self.0.borrow().contains(&helper)
+        self.used.borrow().contains(&helper)
+    }
+
+    pub fn use_date_library(&self) {
+        self.date_library.set(true);
+    }
+
+    pub fn uses_date_library(&self) -> bool {
+        self.date_library.get()
     }
 
     pub fn prelude(&self) -> String {
-        let used = self.0.borrow();
+        let used = self.used.borrow();
         let mut prelude: String = [
             (Helper::ArrayOf, ARRAY_OF),
             (Helper::ApplyOverrides, APPLY_OVERRIDES),
@@ -116,6 +125,15 @@ function withSyncedPagination<T>(value: T, paths: PaginationPaths, overrides?: u
 const FROM_PATTERN: &str = r#"function fromPattern(pattern: RegExp): string {
   const generator = new RandExp(pattern);
   generator.randInt = (min, max) => faker.number.int({ min, max });
+  const source = pattern.source.replace(
+    /\\u\{?([0-9a-fA-F]{4,6})\}?|\\x([0-9a-fA-F]{2})/g,
+    (_, unicode, hex) => String.fromCodePoint(parseInt(unicode ?? hex, 16)),
+  );
+  for (const [, from, to, single] of source.matchAll(/([^\x00-\x7e])-([^\x00-\x7e])|([^\x00-\x7e])/gu)) {
+    const low = (from ?? single)!.codePointAt(0)!;
+    const high = (to ?? single)!.codePointAt(0)!;
+    if (low <= high) generator.defaultRange.add(low, high);
+  }
   return generator.gen();
 }
 

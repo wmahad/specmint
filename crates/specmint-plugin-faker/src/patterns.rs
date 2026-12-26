@@ -1,7 +1,7 @@
 use specmint::adapter::{ParsedSpec, SchemaNode};
 
 use crate::RegexGenerator;
-use crate::faker_expr::to_faker_pattern;
+use crate::faker_expr::{faker_throws, to_faker_pattern};
 
 const FAKER_CLASS_PUNCTUATION: &str = "-!@#$&()`.+,/\"_";
 
@@ -22,16 +22,28 @@ pub fn pattern_warnings(spec: &ParsedSpec, generator: RegexGenerator) -> Vec<Str
     found
         .into_iter()
         .filter_map(|(location, pattern)| {
-            let gap = match generator {
-                RegexGenerator::Faker => faker_gap(&pattern)?,
-                RegexGenerator::Randexp => randexp_gap(&pattern)?,
+            let randexp = randexp_gap(&pattern);
+            let advice = match randexp {
+                None => "; set plugins.faker.regexGenerator to \"randexp\"",
+                Some(_) => "",
             };
             Some(match generator {
-                RegexGenerator::Faker => format!(
-                    "{location} has the pattern `{pattern}`, which faker.helpers.fromRegExp can't generate ({gap}), so its factory values may not match it; set plugins.faker.regexGenerator to \"randexp\""
-                ),
+                RegexGenerator::Faker if faker_throws(&pattern) => {
+                    let gap = faker_gap(&pattern)
+                        .unwrap_or_else(|| "a character class it reads as empty".into());
+                    format!(
+                        "{location} has the pattern `{pattern}`, which faker.helpers.fromRegExp can't generate ({gap}), so its factory values are random strings that don't match it{advice}"
+                    )
+                }
+                RegexGenerator::Faker => {
+                    let gap = faker_gap(&pattern)?;
+                    format!(
+                        "{location} has the pattern `{pattern}`, which faker.helpers.fromRegExp can't generate ({gap}), so its factory values may not match it{advice}"
+                    )
+                }
                 RegexGenerator::Randexp => format!(
-                    "{location} has the pattern `{pattern}`, which randexp can't generate ({gap}), so its factory values may not match it"
+                    "{location} has the pattern `{pattern}`, which randexp can't generate ({}), so its factory values may not match it",
+                    randexp?
                 ),
             })
         })
@@ -136,6 +148,9 @@ pub fn randexp_gap(pattern: &str) -> Option<String> {
         .any(|look| pattern.contains(look))
     {
         return Some("lookarounds".into());
+    }
+    if pattern.chars().any(|c| c > '\u{ffff}') {
+        return Some("characters outside the Basic Multilingual Plane".into());
     }
     let chars: Vec<char> = pattern.chars().collect();
     let mut index = 0;

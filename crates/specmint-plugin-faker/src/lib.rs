@@ -407,9 +407,13 @@ fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<Strin
         cfg.locale.import_name()
     );
     if let Some(library) = cfg.date_parser.library()
-        && helpers.uses(Helper::DateLibrary)
+        && helpers.uses_date_library()
     {
         let _ = writeln!(header, "import {library} from '{library}';");
+        if cfg.date_parser == DateParser::Dayjs {
+            let _ = writeln!(header, "import utc from 'dayjs/plugin/utc.js';");
+            let _ = writeln!(header, "dayjs.extend(utc);");
+        }
     }
     if helpers.uses(Helper::FromPattern) {
         let _ = writeln!(header, "import RandExp from 'randexp';");
@@ -430,7 +434,7 @@ fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<Strin
     Ok(header)
 }
 
-const PRELUDE_NAMES: [&str; 26] = [
+const PRELUDE_NAMES: [&str; 27] = [
     "Array",
     "Blob",
     "Extract",
@@ -448,6 +452,7 @@ const PRELUDE_NAMES: [&str; 26] = [
     "faker",
     "dayjs",
     "moment",
+    "utc",
     "RandExp",
     "fromPattern",
     "arrayOf",

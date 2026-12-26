@@ -1,5 +1,8 @@
+use regex::Regex;
 use serde_json::Value;
-use specmint::adapter::{EnumValue, PrimitiveKind, SchemaMap, SchemaNode};
+use specmint::adapter::{
+    Constraints, EnumValue, LengthBounds, NumberBounds, PrimitiveKind, SchemaMap, SchemaNode,
+};
 
 const MAX_DEPTH: usize = 64;
 
@@ -25,7 +28,12 @@ fn check(
             .get(name)
             .and_then(|target| check(value, target, schemas, path, depth + 1)),
         SchemaNode::Unknown { .. } => None,
-        SchemaNode::Primitive { primitive, .. } => {
+        SchemaNode::Primitive {
+            primitive,
+            format,
+            constraints,
+            ..
+        } => {
             let (fits, expected) = match primitive {
                 PrimitiveKind::String => (value.is_string(), "a string"),
                 PrimitiveKind::Number => (value.is_number(), "a number"),
@@ -36,7 +44,17 @@ fn check(
                 PrimitiveKind::Boolean => (value.is_boolean(), "a boolean"),
                 PrimitiveKind::Null => (value.is_null(), "null"),
             };
-            (!fits).then(|| format!("`{path}` should be {expected}"))
+            if !fits {
+                return Some(format!("`{path}` should be {expected}"));
+            }
+            let broken = match value {
+                Value::String(text) => broken_string_rule(text, format.as_deref(), constraints),
+                Value::Number(number) => number
+                    .as_f64()
+                    .and_then(|number| broken_number_rule(number, &constraints.number)),
+                _ => None,
+            };
+            broken.map(|rule| format!("`{path}` should {rule}"))
         }
         SchemaNode::Enum { values, .. } => {
             let fits = values.iter().any(|allowed| enum_matches(allowed, value));
@@ -45,10 +63,13 @@ fn check(
                 format!("`{path}` should be one of {}", allowed.join(", "))
             })
         }
-        SchemaNode::Array { items, .. } => {
+        SchemaNode::Array { items, length, .. } => {
             let Some(entries) = value.as_array() else {
                 return Some(format!("`{path}` should be an array"));
             };
+            if let Some(rule) = broken_length_rule(entries.len(), length, "items") {
+                return Some(format!("`{path}` should {rule}"));
+            }
             entries.iter().enumerate().find_map(|(index, entry)| {
                 check(
                     entry,
@@ -86,6 +107,101 @@ fn check(
             (!fits).then(|| format!("`{path}` matches none of its union members"))
         }
     }
+}
+
+fn broken_string_rule(
+    text: &str,
+    format: Option<&str>,
+    constraints: &Constraints,
+) -> Option<String> {
+    let format_rule = match format {
+        Some("date") if !is_date(text) => Some("be a date"),
+        Some("date-time") if !is_date_time(text) => Some("be a date-time"),
+        Some("email") if !matches(r"^[^@\s]+@[^@\s]+$", text) => Some("be an email"),
+        Some("uuid")
+            if !matches(
+                r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+                text,
+            ) =>
+        {
+            Some("be a uuid")
+        }
+        _ => None,
+    };
+    if let Some(rule) = format_rule {
+        return Some(rule.to_string());
+    }
+    if let Some(pattern) = &constraints.pattern
+        && Regex::new(pattern).is_ok_and(|regex| !regex.is_match(text))
+    {
+        return Some(format!("match `{pattern}`"));
+    }
+    broken_length_rule(text.chars().count(), &constraints.length, "characters")
+}
+
+fn broken_length_rule(count: usize, length: &LengthBounds, unit: &str) -> Option<String> {
+    if let Some(min) = length.min.filter(|min| count < *min as usize) {
+        return Some(format!("have at least {min} {unit}"));
+    }
+    length
+        .max
+        .filter(|max| count > *max as usize)
+        .map(|max| format!("have at most {max} {unit}"))
+}
+
+fn broken_number_rule(number: f64, bounds: &NumberBounds) -> Option<String> {
+    if let Some(min) = bounds.minimum.filter(|min| number < *min) {
+        return Some(format!("be at least {min}"));
+    }
+    if let Some(max) = bounds.maximum.filter(|max| number > *max) {
+        return Some(format!("be at most {max}"));
+    }
+    if let Some(over) = bounds.exclusive_minimum.filter(|over| number <= *over) {
+        return Some(format!("be greater than {over}"));
+    }
+    if let Some(under) = bounds.exclusive_maximum.filter(|under| number >= *under) {
+        return Some(format!("be less than {under}"));
+    }
+    bounds
+        .multiple_of
+        .filter(|step| {
+            let ratio = number / step;
+            (ratio - ratio.round()).abs() > 1e-9 * ratio.abs().max(1.0)
+        })
+        .map(|step| format!("be a multiple of {step}"))
+}
+
+fn matches(pattern: &str, text: &str) -> bool {
+    Regex::new(pattern).is_ok_and(|regex| regex.is_match(text))
+}
+
+fn is_date(text: &str) -> bool {
+    if !matches(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$", text) {
+        return false;
+    }
+    let mut parts = text.split('-').filter_map(|part| part.parse::<u32>().ok());
+    let (Some(year), Some(month), Some(day)) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    (1..=days).contains(&day)
+}
+
+fn is_date_time(text: &str) -> bool {
+    text.split_once(['T', 't']).is_some_and(|(date, time)| {
+        is_date(date)
+            && matches(
+                r"^([01][0-9]|2[0-3]):[0-5][0-9]:([0-5][0-9]|60)(\.[0-9]+)?([Zz]|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$",
+                time,
+            )
+    })
 }
 
 fn nullable(schema: &SchemaNode) -> bool {

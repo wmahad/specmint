@@ -5,7 +5,8 @@ use indexmap::IndexSet;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use specmint::adapter::SchemaNode;
+use crate::responses::ExampleBody;
+use specmint::adapter::{SchemaMap, SchemaNode};
 use specmint::config::{
     AffixNamingPatch, AffixNamingRule, CaseStyle, Config, OverrideKind, PluginOutput,
 };
@@ -260,23 +261,13 @@ impl Plugin for MswPlugin {
         Ok(operation_types
             .iter()
             .flat_map(|names| {
-                let operation = names.operation();
-                let primary = names.success_status();
                 names
                     .statuses()
                     .filter(|(code, _, _)| *code != "204")
                     .flat_map(move |(code, _, schema)| {
-                        let faker = use_faker
-                            && Some(code) == primary
-                            && !matches!(schema, SchemaNode::Unknown { .. });
-                        responses::plan(
-                            operation,
-                            code,
-                            schema,
-                            &ctx.spec.schemas,
-                            fallback_note(faker),
-                        )
-                        .warnings
+                        plan_status(names, code, schema, &ctx.spec.schemas, use_faker)
+                            .0
+                            .warnings
                     })
                     .collect::<Vec<_>>()
             })
@@ -291,6 +282,27 @@ impl Plugin for MswPlugin {
             contents: body,
         }])
     }
+}
+
+fn plan_status<'t>(
+    names: &'t OperationTypeNames<'_>,
+    code: &str,
+    schema: &SchemaNode,
+    schemas: &SchemaMap,
+    use_faker: bool,
+) -> (responses::Planned, Option<&'t TypeName>) {
+    let factory_type = success_type(names).filter(|_| {
+        use_faker
+            && names.success_status() == Some(code)
+            && !matches!(schema, SchemaNode::Unknown { .. })
+    });
+    let fallback = if factory_type.is_some() {
+        "falls back to faker data"
+    } else {
+        "falls back to the data it is given"
+    };
+    let planned = responses::plan(names.operation(), code, schema, schemas, fallback);
+    (planned, factory_type)
 }
 
 fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
@@ -327,14 +339,6 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
             .success_status()
             .map(|code| (code, &op.responses[code]));
         let success_data_type = names.success_data_type();
-        let success_factory = primary.and_then(|(_code, schema)| {
-            if matches!(schema, SchemaNode::Unknown { .. }) {
-                None
-            } else {
-                self::success_type(names).map(|t| factory_names.operation(t))
-            }
-        });
-
         let success_ty = match success_data_type {
             Some(name) if !matches!(primary.map(|(_, s)| s), Some(SchemaNode::Unknown { .. })) => {
                 imported_types.insert(name.to_string());
@@ -390,9 +394,9 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
             {
                 let status_num: u16 = code.parse().unwrap_or(200);
                 let primary_case = code == primary_code;
-                let fallback_note =
-                    fallback_note(primary_case && use_faker && success_factory.is_some());
-                let plan = responses::plan(op, code, schema, &spec.schemas, fallback_note).plan;
+                let (planned, factory_type) =
+                    plan_status(names, code, schema, &spec.schemas, use_faker);
+                let plan = planned.plan;
                 let status = status_num.to_string();
                 let _ = writeln!(out, "      case {code}: {{");
                 if status_num == 204 {
@@ -401,17 +405,19 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
                     continue;
                 }
                 let unknown = matches!(schema, SchemaNode::Unknown { .. });
-                let given = if (primary_case && !unknown) || (unknown && plan.sends_json()) {
-                    "normalized.data".to_string()
-                } else {
-                    format!("(normalized.data as {type_name} | undefined)")
-                };
-                let factory = success_factory
-                    .as_ref()
-                    .filter(|_| primary_case && use_faker && !unknown);
-                let fallback = match (&plan.example, factory) {
-                    (Some(example), _) => Some(format!("({example} as {type_name})")),
-                    (None, Some(factory)) => {
+                let typed = (primary_case && !unknown) || (unknown && plan.sends_json());
+                let given = GivenData::new((!typed).then_some(type_name));
+                let fallback = match (&plan.example, factory_type) {
+                    (Some(ExampleBody::Literal(literal)), _) => {
+                        write_literal_return(&mut out, &plan, &given, literal, &status);
+                        let _ = writeln!(out, "      }}");
+                        continue;
+                    }
+                    (Some(ExampleBody::Typed(example)), _) => {
+                        Some(format!("({example} as {type_name})"))
+                    }
+                    (None, Some(factory_type)) => {
+                        let factory = factory_names.operation(factory_type);
                         factory_imports.insert(factory.clone());
                         Some(format!("{factory}()"))
                     }
@@ -420,20 +426,21 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
                 };
                 match fallback {
                     Some(fallback) if unknown => {
-                        let _ = writeln!(out, "        const body = {given} ?? {fallback};");
+                        let _ = writeln!(
+                            out,
+                            "        const body = {} ?? {fallback};",
+                            given.operand()
+                        );
                     }
                     Some(fallback) => {
                         let _ = writeln!(
                             out,
-                            "        const body: {type_name} = {given} ?? {fallback};"
+                            "        const body: {type_name} = {} ?? {fallback};",
+                            given.operand()
                         );
                     }
                     None => {
-                        let _ = writeln!(
-                            out,
-                            "        const body = {};",
-                            given.trim_start_matches('(').trim_end_matches(')')
-                        );
+                        let _ = writeln!(out, "        const body = {};", given.expression);
                     }
                 }
                 let _ = writeln!(out, "        return {};", plan.send("body", &status));
@@ -442,30 +449,37 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
             let _ = writeln!(out, "      default: {{");
             match names.statuses().find(|(code, _, _)| *code == "default") {
                 Some((code, type_name, schema)) => {
-                    let plan =
-                        responses::plan(op, code, schema, &spec.schemas, fallback_note(false)).plan;
-                    let fallback = plan
-                        .example
-                        .as_ref()
-                        .map(|example| format!("({example} as {type_name})"))
-                        .or_else(|| plan.sends_json().then(|| "null".to_string()));
-                    let given = format!("(normalized.data as {type_name} | undefined)");
-                    match fallback {
-                        Some(fallback) => {
-                            let _ = writeln!(out, "        const body = {given} ?? {fallback};");
+                    let plan = plan_status(names, code, schema, &spec.schemas, false)
+                        .0
+                        .plan;
+                    let given = GivenData::new(Some(type_name));
+                    if let Some(ExampleBody::Literal(literal)) = &plan.example {
+                        write_literal_return(&mut out, &plan, &given, literal, "Number(status)");
+                    } else {
+                        let fallback = match &plan.example {
+                            Some(ExampleBody::Typed(example)) => {
+                                Some(format!("({example} as {type_name})"))
+                            }
+                            _ => plan.sends_json().then(|| "null".to_string()),
+                        };
+                        match fallback {
+                            Some(fallback) => {
+                                let _ = writeln!(
+                                    out,
+                                    "        const body = {} ?? {fallback};",
+                                    given.operand()
+                                );
+                            }
+                            None => {
+                                let _ = writeln!(out, "        const body = {};", given.expression);
+                            }
                         }
-                        None => {
-                            let _ = writeln!(
-                                out,
-                                "        const body = normalized.data as {type_name} | undefined;"
-                            );
-                        }
+                        let _ = writeln!(
+                            out,
+                            "        return {};",
+                            plan.send("body", "Number(status)")
+                        );
                     }
-                    let _ = writeln!(
-                        out,
-                        "        return {};",
-                        plan.send("body", "Number(status)")
-                    );
                 }
                 None => {
                     let _ = writeln!(
@@ -492,7 +506,9 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
             imported_types.insert(type_name.to_string());
             let status_num: u16 = code.parse().unwrap_or(200);
             let key = response_key(code);
-            let plan = responses::plan(op, code, schema, &spec.schemas, fallback_note(false)).plan;
+            let plan = plan_status(names, code, schema, &spec.schemas, false)
+                .0
+                .plan;
             if !is_status_code(code) {
                 let fallback = range_fallback_status(code);
                 let _ = writeln!(
@@ -592,6 +608,47 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
     Ok(header)
 }
 
+struct GivenData {
+    expression: String,
+    is_cast: bool,
+}
+
+impl GivenData {
+    fn new(cast_to: Option<&str>) -> Self {
+        Self {
+            expression: match cast_to {
+                Some(type_name) => format!("normalized.data as {type_name} | undefined"),
+                None => "normalized.data".to_string(),
+            },
+            is_cast: cast_to.is_some(),
+        }
+    }
+
+    fn operand(&self) -> String {
+        if self.is_cast {
+            format!("({})", self.expression)
+        } else {
+            self.expression.clone()
+        }
+    }
+}
+
+fn write_literal_return(
+    out: &mut String,
+    plan: &responses::ResponsePlan,
+    given: &GivenData,
+    literal: &str,
+    status: &str,
+) {
+    let _ = writeln!(out, "        const body = {};", given.expression);
+    let _ = writeln!(
+        out,
+        "        return body === undefined ? {} : {};",
+        plan.send_literal(literal, status),
+        plan.send("body", status)
+    );
+}
+
 const PRELUDE: &str = r#"type Resolver = (
   info: Parameters<Parameters<typeof http.get>[1]>[0],
 ) => Response | Promise<Response>;
@@ -637,14 +694,6 @@ function normalizeHandlerInput<TBody, TStatus extends number | string>(
   return { data: input };
 }
 "#;
-
-fn fallback_note(faker: bool) -> &'static str {
-    if faker {
-        "falls back to faker data"
-    } else {
-        "falls back to the data it is given"
-    }
-}
 
 fn is_status_code(code: &str) -> bool {
     code.parse::<u16>().is_ok()

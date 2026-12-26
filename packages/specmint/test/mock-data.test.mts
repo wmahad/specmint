@@ -105,10 +105,10 @@ function tsFiles(root: string): string[] {
     .map((file) => path.join(root, file));
 }
 
-function generate(variant: Variant): { project: string; stderr: string } {
+function generate(variant: Variant, document = spec): { project: string; stderr: string } {
   const project = path.join(dir, variant.name);
   mkdirSync(project, { recursive: true });
-  writeFileSync(path.join(project, "spec.yaml"), spec);
+  writeFileSync(path.join(project, "spec.yaml"), document);
   writeFileSync(
     path.join(project, "specmint.config.json"),
     JSON.stringify({
@@ -317,3 +317,210 @@ for (const name of ["dayjs-inferred", "dayjs-schema"]) {
     }
   });
 }
+
+const edgeSpec = `
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths:
+  /headers:
+    get:
+      operationId: getHeaders
+      responses:
+        "200":
+          description: ok
+          headers:
+            X-Dash: { schema: { type: string }, example: "é — x" }
+            X-Lines: { schema: { type: string }, example: "a\\nb" }
+            X-Latin: { schema: { type: string }, example: "café" }
+            X-Second: { schema: { type: string }, examples: { bad: { value: "€" }, good: { value: ok } } }
+          content: { application/json: { schema: { type: string } } }
+  /xml:
+    get:
+      operationId: getXml
+      responses:
+        "200": { description: ok, content: { application/xml: { schema: { $ref: "#/components/schemas/Owner" }, example: "<owner><name>Ann</name></owner>" } } }
+  /blob:
+    get:
+      operationId: getBlob
+      responses:
+        "200": { description: ok, content: { application/octet-stream: { schema: { type: string, format: binary }, example: raw-bytes } } }
+  /several:
+    get:
+      operationId: getSeveral
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Owner" }
+              examples:
+                broken: { value: { name: 1, age: 2 } }
+                fine: { value: { name: Fine, age: 2 } }
+  /schema-example:
+    get:
+      operationId: getSchemaExample
+      responses:
+        "200": { description: ok, content: { application/json: { schema: { $ref: "#/components/schemas/Tagged" } } } }
+  /both:
+    get:
+      operationId: getBoth
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json: { schema: { $ref: "#/components/schemas/Tagged" }, example: { tag: from-media } }
+            application/xml: { schema: { $ref: "#/components/schemas/Tagged" }, example: "<tag/>" }
+        4XX: { description: bad, content: { application/json: { schema: { type: string }, example: nope } } }
+  /strict:
+    get:
+      operationId: getStrict
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Strict" }
+              examples:
+                date: { value: { d: not-a-date } }
+                moment: { value: { at: "2020-01-01 10:00" } }
+                mail: { value: { mail: nobody } }
+                id: { value: { id: "1234" } }
+                code: { value: { code: zzz } }
+                big: { value: { n: 9999 } }
+                small: { value: { n: 0 } }
+                short: { value: { name: a } }
+                long: { value: { name: abcdefgh } }
+                state: { value: { state: gone } }
+                many: { value: { tags: [a, b, c] } }
+  /odd:
+    get:
+      operationId: getOdd
+      responses:
+        "200": { description: ok, content: { application/json: { schema: { $ref: "#/components/schemas/Odd" } } } }
+components:
+  schemas:
+    Owner:
+      type: object
+      required: [name, age]
+      properties: { name: { type: string }, age: { type: integer } }
+    Tagged:
+      type: object
+      required: [tag]
+      properties: { tag: { type: string } }
+      example: { tag: from-schema }
+    Strict:
+      type: object
+      properties:
+        d: { type: string, format: date }
+        at: { type: string, format: date-time }
+        mail: { type: string, format: email }
+        id: { type: string, format: uuid }
+        code: { type: string, pattern: "^[A-Z]{3}$" }
+        n: { type: integer, minimum: 1, maximum: 100 }
+        name: { type: string, minLength: 2, maxLength: 5 }
+        state: { type: string, enum: [on, off] }
+        tags: { type: array, maxItems: 2, items: { type: string } }
+    Odd:
+      type: object
+      required: [umlaut, upper, born, day, at, token, sortable]
+      properties:
+        umlaut: { type: string, pattern: "^[äöü]{3}é$" }
+        upper: { type: string, pattern: "^\\\\p{Lu}{2}\\\\-x$" }
+        born: { type: string, format: date-time }
+        day: { type: string, format: date }
+        at: { type: string, format: time }
+        token: { type: string, format: jwt }
+        sortable: { type: string, format: ulid }
+`;
+
+const edgeVariants = [
+  { name: "edge-faker", faker: {}, msw: { parser: "faker" } },
+  { name: "edge-dayjs", faker: { dateParser: "dayjs", regexGenerator: "randexp" }, msw: { parser: "data" } },
+  { name: "edge-moment", faker: { dateParser: "moment", regexGenerator: "randexp" }, msw: { parser: "data" } },
+];
+const edgeProjects = new Map(edgeVariants.map((variant) => [variant.name, generate(variant, edgeSpec)]));
+
+for (const { name } of edgeVariants) {
+  test(`${name}: generated files type-check`, () => {
+    const { project } = edgeProjects.get(name)!;
+    typecheck(project, tsFiles(path.join(project, "gen")));
+  });
+
+  test(`${name}: the same seed gives the same values, dates included, in any timezone`, () => {
+    const { project } = edgeProjects.get(name)!;
+    const script = `const f = await import(${JSON.stringify(pathToFileURL(path.join(project, "gen", "factories.ts")).href)}); const o = f.createOdd(); console.log(JSON.stringify([o.born, o.day, o.at, o.token, o.sortable]));`;
+    const runs = ["UTC", "Asia/Kolkata"].map((TZ) => {
+      const run = spawnSync(process.execPath, ["--input-type=module", "-e", script], { cwd: project, encoding: "utf8", env: { ...process.env, TZ } });
+      assert.equal(run.status, 0, run.stderr);
+      return run.stdout;
+    });
+    assert.equal(runs[0], runs[1]);
+  });
+}
+
+test("randexp generates non-ASCII characters the pattern names", async () => {
+  const { project } = edgeProjects.get("edge-dayjs")!;
+  const factories = await import(pathToFileURL(path.join(project, "gen", "factories.ts")).href);
+  for (let index = 0; index < 30; index++) assert.match(factories.createOdd().umlaut, /^[äöü]{3}é$/);
+});
+
+test("a pattern faker would throw on falls back to a random string and warns", async () => {
+  const { project, stderr } = edgeProjects.get("edge-faker")!;
+  assert.match(stderr, /Odd\.properties\.umlaut has the pattern `[^`]+`, which faker\.helpers\.fromRegExp can't generate \([^)]+\), so its factory values are random strings that don't match it/);
+  const factories = await import(pathToFileURL(path.join(project, "gen", "factories.ts")).href);
+  assert.equal(typeof factories.createOdd().umlaut, "string");
+});
+
+test("edge handlers never crash, send literal bodies, and pick the first usable example", async () => {
+  const { project, stderr } = edgeProjects.get("edge-faker")!;
+  const handlers = await import(pathToFileURL(path.join(project, "gen", "handlers.ts")).href);
+  const { setupServer } = await import("msw/node");
+  const server = setupServer();
+  server.listen();
+  try {
+    const get = async (handler: string, route: string) => {
+      server.use(handlers[handler]());
+      return fetch(`http://api.test/${route}`);
+    };
+    const headers = await get("getHeadersHandler", "headers");
+    assert.equal(headers.status, 200);
+    assert.equal(headers.headers.get("x-dash"), null);
+    assert.equal(headers.headers.get("x-lines"), null);
+    assert.equal(headers.headers.get("x-latin"), "café");
+    assert.equal(headers.headers.get("x-second"), "ok");
+
+    const xml = await get("getXmlHandler", "xml");
+    assert.equal(xml.headers.get("content-type"), "application/xml");
+    assert.equal(await xml.text(), "<owner><name>Ann</name></owner>");
+    const blob = await get("getBlobHandler", "blob");
+    assert.equal(await blob.text(), "raw-bytes");
+
+    assert.deepEqual(await (await get("getSeveralHandler", "several")).json(), { name: "Fine", age: 2 });
+    assert.deepEqual(await (await get("getSchemaExampleHandler", "schema-example")).json(), { tag: "from-schema" });
+    assert.deepEqual(await (await get("getBothHandler", "both")).json(), { tag: "from-media" });
+  } finally {
+    server.close();
+  }
+  for (const warning of [
+    /the X-Dash header of the 200 response of getHeaders has an example that/,
+    /the X-Lines header of the 200 response of getHeaders has an example that/,
+    /the X-Second header of the 200 response of getHeaders has an example that/,
+    /the example `broken` of the 200 response of getSeveral \(application\/json\) doesn't match its schema .*its handler uses the example `fine`/,
+    /the schema example of the 200 response of getBoth \(application\/json\) is not used.*the example of the 200 response of getBoth/,
+    /the 200 response of getBoth has an example for application\/xml, which is not used/,
+    /the 4XX response of getBoth has an example, which is not used/,
+    /`date` of the 200 response of getStrict.*`\$\.d` should be a date/,
+    /`moment` of .*`\$\.at` should be a date-time/,
+    /`mail` of .*`\$\.mail` should be an email/,
+    /`id` of .*`\$\.id` should be a uuid/,
+    /`code` of .*`\$\.code` should match/,
+    /`big` of .*`\$\.n` should be at most 100/,
+    /`small` of .*`\$\.n` should be at least 1/,
+    /`short` of .*`\$\.name` should have at least 2 characters/,
+    /`long` of .*`\$\.name` should have at most 5 characters/,
+    /`state` of .*`\$\.state` should be one of/,
+    /`many` of .*`\$\.tags` should have at most 2 items/,
+  ]) {
+    assert.match(stderr, warning);
+  }
+});

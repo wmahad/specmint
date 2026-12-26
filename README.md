@@ -142,7 +142,7 @@ The msw plugin's `parser` picks where a handler's response body comes from:
 - `"data"` (default): the handler returns the data you pass it, typed with the ts plugin's types. It imports no factories, so faker can stay off.
 - `"faker"`: when you pass no data, the handler falls back to the faker plugin's factory for the success response. faker must be on.
 
-A response's spec `example` (or first `examples` entry) comes before either, and the headers the spec gives examples for are set. Bodies go out by media type: `HttpResponse.json`, `.text`, `.xml`, `.html`, or `new HttpResponse` for binary.
+A response's first spec example that fits its schema comes before either, the headers the spec gives examples for are set, and the run warns about any example it can't use. Bodies go out by media type: `HttpResponse.json`, `.text`, `.xml`, `.html`, or `new HttpResponse` for binary.
 
 `baseURL` (default `"*"`, any host) is the base URL each handler matches. Every handler also takes `{ baseURL }` as its second argument to set it at runtime. A handler's `.path` always shows the configured `baseURL`, not one passed at runtime. With `handlers: true`, `handlers.ts` also exports two more names: `handlers`, an array of every handler, and `createHandlers({ baseURL })`, which builds that array with a runtime base URL:
 

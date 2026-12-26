@@ -86,6 +86,15 @@ impl OperationNode {
     pub fn default_request_content(&self) -> Option<&MediaContent> {
         default_content(&self.request_content)
     }
+
+    pub fn default_response_content(&self, code: &str) -> Option<&MediaContent> {
+        let contents = self.response_content.get(code)?;
+        contents
+            .iter()
+            .find(|content| content.content_type == "application/json")
+            .or_else(|| contents.iter().find(|content| content.schema.is_some()))
+            .or_else(|| contents.first())
+    }
 }
 
 pub(crate) fn default_content(contents: &[MediaContent]) -> Option<&MediaContent> {
@@ -107,6 +116,8 @@ pub struct MediaContent {
     pub encoding: IndexMap<String, BodyEncoding>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub examples: Vec<MediaExample>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema_example: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -199,8 +210,8 @@ pub struct ParameterNode {
     pub allow_reserved: bool,
     #[serde(default)]
     pub content_type: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub example: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub examples: Vec<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

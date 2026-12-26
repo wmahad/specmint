@@ -1,6 +1,6 @@
 use serde_json::Value;
 use specmint::adapter::{
-    EnumValue, MediaContent, OperationNode, PrimitiveKind, SchemaMap, SchemaNode,
+    EnumValue, MediaContent, OperationNode, ParameterNode, PrimitiveKind, SchemaMap, SchemaNode,
 };
 use specmint::cycles::resolve_ref_name;
 use specmint::naming::quote;
@@ -28,7 +28,13 @@ pub struct ResponsePlan {
     sender: Sender,
     encoding: Encoding,
     headers: Vec<(String, String)>,
-    pub example: Option<String>,
+    pub example: Option<ExampleBody>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExampleBody {
+    Typed(String),
+    Literal(String),
 }
 
 pub struct Planned {
@@ -45,7 +51,7 @@ pub fn plan(
 ) -> Planned {
     let mut warnings = Vec::new();
     let place = format!("the {code} response of {}", operation.operation_id);
-    let content = response_content(operation, code);
+    let content = operation.default_response_content(code);
     let sender = content.map_or(Sender::Json, |content| sender_for(&content.content_type));
     let encoding = match sender {
         Sender::Json => Encoding::AsIs,
@@ -65,34 +71,29 @@ pub fn plan(
         .into_iter()
         .collect();
     for header in operation.response_headers.get(code).into_iter().flatten() {
-        let value = match &header.example {
-            Some(example) => header_value(example),
-            None => first_enum_value(&header.schema, schemas).map(Ok),
-        };
-        match value {
-            Some(Ok(value)) => headers.push((header.name.clone(), value)),
-            Some(Err(reason)) => warnings.push(format!(
-                "the {} header of {place} has an example that {reason}, so handlers don't set it",
-                header.name
-            )),
-            None => warnings.push(format!(
-                "the {} header of {place} has no example, so handlers don't set it",
-                header.name
-            )),
+        if let Some(value) = header_value(header, schemas, &place, &mut warnings) {
+            headers.push((header.name.clone(), value));
         }
     }
-    let example = content.and_then(|content| {
-        example_literal(
-            content,
-            schema,
-            schemas,
-            sender,
-            encoding,
-            &place,
-            fallback,
-            &mut warnings,
-        )
-    });
+    let is_range = code != "default" && code.parse::<u16>().is_err();
+    let example = if is_range {
+        warn_range_examples(operation, code, &place, &mut warnings);
+        None
+    } else {
+        content.and_then(|content| {
+            warn_other_media_examples(operation, code, content, &place, &mut warnings);
+            ExampleChoice {
+                content,
+                schema,
+                schemas,
+                sender,
+                encoding,
+                place: &place,
+                fallback,
+            }
+            .body(&mut warnings)
+        })
+    };
     Planned {
         plan: ResponsePlan {
             sender,
@@ -104,55 +105,165 @@ pub fn plan(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn example_literal(
-    content: &MediaContent,
-    schema: &SchemaNode,
-    schemas: &SchemaMap,
-    sender: Sender,
-    encoding: Encoding,
+fn warn_range_examples(
+    operation: &OperationNode,
+    code: &str,
     place: &str,
-    fallback: &str,
     warnings: &mut Vec<String>,
-) -> Option<String> {
-    let describe = |name: &Option<String>| match name {
-        Some(name) => format!("the example `{name}` of {place} ({})", content.content_type),
-        None => format!("the example of {place} ({})", content.content_type),
-    };
-    let Some(example) = content
-        .examples
-        .iter()
-        .find(|example| example.value.is_some())
-    else {
-        if let Some(external) = content.examples.iter().find_map(|example| {
-            example
-                .external_value
-                .as_ref()
-                .map(|url| (&example.name, url))
-        }) {
+) {
+    let has_example = operation
+        .response_content
+        .get(code)
+        .into_iter()
+        .flatten()
+        .any(|content| !content.examples.is_empty() || content.schema_example.is_some());
+    if has_example {
+        warnings.push(format!(
+            "{place} has an example, which is not used, because handlers have no case for a status range"
+        ));
+    }
+}
+
+fn warn_other_media_examples(
+    operation: &OperationNode,
+    code: &str,
+    chosen: &MediaContent,
+    place: &str,
+    warnings: &mut Vec<String>,
+) {
+    for other in operation.response_content.get(code).into_iter().flatten() {
+        if other.content_type != chosen.content_type && !other.examples.is_empty() {
             warnings.push(format!(
-                "{} is only an externalValue ({}), which handlers can't inline, so its handler {fallback}",
-                describe(external.0),
-                external.1
+                "{place} has an example for {}, which is not used, because handlers send {}",
+                other.content_type, chosen.content_type
             ));
         }
-        return None;
-    };
-    let value = example.value.as_ref()?;
-    let checked = schema.without_write_only();
-    if let Some(reason) = mismatch(value, &checked, schemas) {
-        warnings.push(format!(
-            "{} doesn't match its schema ({reason}), so its handler {fallback}",
-            describe(&example.name)
-        ));
-        return None;
     }
-    let text_body = sender != Sender::Json && encoding == Encoding::AsIs;
-    Some(match value {
-        Value::String(_) => value.to_string(),
-        _ if text_body => quote(&value.to_string()),
-        _ => value.to_string(),
-    })
+}
+
+struct ExampleChoice<'a> {
+    content: &'a MediaContent,
+    schema: &'a SchemaNode,
+    schemas: &'a SchemaMap,
+    sender: Sender,
+    encoding: Encoding,
+    place: &'a str,
+    fallback: &'a str,
+}
+
+struct Candidate<'a> {
+    description: String,
+    value: &'a Value,
+}
+
+impl ExampleChoice<'_> {
+    fn body(&self, warnings: &mut Vec<String>) -> Option<ExampleBody> {
+        let candidates = self.candidates();
+        let checked = self.schema.without_write_only();
+        let mut rejected = Vec::new();
+        let mut chosen = None;
+        for candidate in &candidates {
+            match self.accept(candidate.value, &checked) {
+                Ok(body) => {
+                    chosen = Some((candidate, body));
+                    break;
+                }
+                Err(reason) => rejected.push((candidate, reason)),
+            }
+        }
+        let outcome = match &chosen {
+            Some((candidate, _)) => format!("uses {}", candidate.description),
+            None => self.fallback.to_string(),
+        };
+        for (candidate, reason) in &rejected {
+            warnings.push(format!(
+                "{} doesn't match its schema ({reason}), so its handler {outcome}",
+                candidate.description
+            ));
+        }
+        let has_value = self
+            .content
+            .examples
+            .iter()
+            .any(|example| example.value.is_some());
+        if !has_value {
+            for example in &self.content.examples {
+                if let Some(url) = &example.external_value {
+                    warnings.push(format!(
+                        "{} is only an externalValue ({url}), which handlers can't inline, so its handler {outcome}",
+                        self.describe(&example.name)
+                    ));
+                }
+            }
+        }
+        if let (Some((candidate, _)), Some(schema_example)) =
+            (&chosen, &self.content.schema_example)
+            && candidate.value != schema_example
+            && !rejected
+                .iter()
+                .any(|(other, _)| other.value == schema_example)
+        {
+            warnings.push(format!(
+                "the schema example of {} ({}) is not used, because its handler sends {}",
+                self.place, self.content.content_type, candidate.description
+            ));
+        }
+        chosen.map(|(_, body)| body)
+    }
+
+    fn candidates(&self) -> Vec<Candidate<'_>> {
+        let media = self.content.examples.iter().filter_map(|example| {
+            Some(Candidate {
+                description: self.describe(&example.name),
+                value: example.value.as_ref()?,
+            })
+        });
+        let schema = self.content.schema_example.as_ref().map(|value| Candidate {
+            description: format!(
+                "the schema example of {} ({})",
+                self.place, self.content.content_type
+            ),
+            value,
+        });
+        media.chain(schema).collect()
+    }
+
+    fn describe(&self, name: &Option<String>) -> String {
+        let Self { place, content, .. } = self;
+        match name {
+            Some(name) => format!("the example `{name}` of {place} ({})", content.content_type),
+            None => format!("the example of {place} ({})", content.content_type),
+        }
+    }
+
+    fn accept(&self, value: &Value, checked: &SchemaNode) -> Result<ExampleBody, String> {
+        if self.sender != Sender::Json
+            && let Value::String(text) = value
+            && (self.encoding != Encoding::AsIs || is_binary(checked, self.schemas))
+        {
+            return Ok(ExampleBody::Literal(quote(text)));
+        }
+        if let Some(reason) = mismatch(value, checked, self.schemas) {
+            return Err(reason);
+        }
+        let text_body = self.sender != Sender::Json && self.encoding == Encoding::AsIs;
+        Ok(ExampleBody::Typed(match value {
+            Value::String(_) => value.to_string(),
+            _ if text_body => quote(&value.to_string()),
+            _ => value.to_string(),
+        }))
+    }
+}
+
+fn is_binary(schema: &SchemaNode, schemas: &SchemaMap) -> bool {
+    let resolved = match schema {
+        SchemaNode::Ref { name } => schemas.get(resolve_ref_name(name, schemas)),
+        other => Some(other),
+    };
+    matches!(
+        resolved,
+        Some(SchemaNode::Primitive { format: Some(format), .. }) if format == "binary"
+    )
 }
 
 impl ResponsePlan {
@@ -193,18 +304,17 @@ impl ResponsePlan {
         }
     }
 
+    pub fn send_literal(&self, literal: &str, status: &str) -> String {
+        Self {
+            encoding: Encoding::AsIs,
+            ..self.clone()
+        }
+        .send(literal, status)
+    }
+
     pub fn sends_json(&self) -> bool {
         self.sender == Sender::Json
     }
-}
-
-fn response_content<'o>(operation: &'o OperationNode, code: &str) -> Option<&'o MediaContent> {
-    let contents = operation.response_content.get(code)?;
-    contents
-        .iter()
-        .find(|content| content.content_type == "application/json")
-        .or_else(|| contents.iter().find(|content| content.schema.is_some()))
-        .or_else(|| contents.first())
 }
 
 impl Sender {
@@ -259,7 +369,52 @@ fn encoding_for(schema: &SchemaNode, schemas: &SchemaMap) -> Encoding {
     }
 }
 
-fn header_value(value: &Value) -> Option<Result<String, &'static str>> {
+fn header_value(
+    header: &ParameterNode,
+    schemas: &SchemaMap,
+    place: &str,
+    warnings: &mut Vec<String>,
+) -> Option<String> {
+    let mut reasons = Vec::new();
+    let value = header
+        .examples
+        .iter()
+        .filter_map(header_text)
+        .find_map(|text| match text.and_then(sendable) {
+            Ok(text) => Some(text),
+            Err(reason) => {
+                reasons.push(reason);
+                None
+            }
+        });
+    let has_example = !reasons.is_empty() || value.is_some();
+    let value = value.or_else(|| {
+        if has_example {
+            return None;
+        }
+        first_enum_value(&header.schema, schemas).and_then(|text| sendable(text).ok())
+    });
+    let outcome = if value.is_some() {
+        "handlers use a later one"
+    } else {
+        "handlers don't set it"
+    };
+    for reason in reasons {
+        warnings.push(format!(
+            "the {} header of {place} has an example that {reason}, so {outcome}",
+            header.name
+        ));
+    }
+    if value.is_none() && !has_example {
+        warnings.push(format!(
+            "the {} header of {place} has no example, so handlers don't set it",
+            header.name
+        ));
+    }
+    value
+}
+
+fn header_text(value: &Value) -> Option<Result<String, &'static str>> {
     Some(match value {
         Value::String(text) => Ok(text.clone()),
         Value::Number(number) => Ok(number.to_string()),
@@ -276,6 +431,16 @@ fn header_value(value: &Value) -> Option<Result<String, &'static str>> {
         Value::Null => return None,
         Value::Object(_) => Err("is an object"),
     })
+}
+
+fn sendable(text: String) -> Result<String, &'static str> {
+    if text.contains(['\r', '\n', '\0']) {
+        Err("has a line break or NUL, which HTTP headers can't carry")
+    } else if text.chars().any(|c| c > '\u{ff}') {
+        Err("has characters outside Latin-1, which HTTP headers can't carry")
+    } else {
+        Ok(text)
+    }
 }
 
 fn first_enum_value(schema: &SchemaNode, schemas: &SchemaMap) -> Option<String> {
