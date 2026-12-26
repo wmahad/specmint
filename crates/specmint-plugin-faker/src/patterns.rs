@@ -219,29 +219,20 @@ pub fn randexp_gap(pattern: &str) -> Option<String> {
     let chars: Vec<char> = pattern.chars().collect();
     let mut index = 0;
     while index < chars.len() {
-        match chars[index] {
-            '[' => {
-                if let Some((class, length)) = parse_class(&chars[index + 1..]) {
-                    if !class.is_satisfiable() {
-                        return Some("a character class nothing it draws from matches".into());
-                    }
-                    let escapes_boundary = class
-                        .items
-                        .iter()
-                        .any(|item| matches!(item, ClassItem::Escape('b' | 'p' | 'P' | 'c')));
-                    if !escapes_boundary {
-                        index += length + 1;
-                        continue;
-                    }
-                }
+        if chars[index] == '['
+            && let Some((class, length)) = parse_class(&chars[index + 1..])
+        {
+            if !class.is_satisfiable() {
+                return Some("a character class nothing it draws from matches".into());
             }
-            '^' if index > 0 && !matches!(chars[index - 1], '|' | '(' | ':') => {
-                return Some("an anchor inside the pattern".into());
+            let escapes_boundary = class
+                .items
+                .iter()
+                .any(|item| matches!(item, ClassItem::Escape('b' | 'p' | 'P' | 'c')));
+            if !escapes_boundary {
+                index += length + 1;
+                continue;
             }
-            '$' if !matches!(chars.get(index + 1), None | Some('|' | ')')) => {
-                return Some("an anchor inside the pattern".into());
-            }
-            _ => {}
         }
         if chars[index] == '\\' {
             match chars.get(index + 1) {
@@ -254,7 +245,117 @@ pub fn randexp_gap(pattern: &str) -> Option<String> {
         }
         index += 1;
     }
-    None
+    misplaced_anchor(&chars).then(|| "an anchor inside the pattern".into())
+}
+
+#[derive(Clone, Copy, Default)]
+struct Path {
+    consumed: bool,
+    ended: bool,
+}
+
+impl Path {
+    fn or(self, other: Self) -> Self {
+        Self {
+            consumed: self.consumed || other.consumed,
+            ended: self.ended || other.ended,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Group {
+    start: Path,
+    branches: Path,
+    consumes: bool,
+    anchored: bool,
+}
+
+fn misplaced_anchor(chars: &[char]) -> bool {
+    let mut groups: Vec<Group> = Vec::new();
+    let mut group = Group::default();
+    let mut path = Path::default();
+    let mut index = 0;
+    while index < chars.len() {
+        match chars[index] {
+            '(' => {
+                let inner = Group {
+                    start: path,
+                    ..Group::default()
+                };
+                groups.push(std::mem::replace(&mut group, inner));
+                if chars.get(index + 1) == Some(&'?') {
+                    index += 2;
+                }
+            }
+            '|' => {
+                group.branches = group.branches.or(path);
+                path = group.start;
+            }
+            ')' => {
+                let Some(parent) = groups.pop() else {
+                    return false;
+                };
+                path = path.or(group.branches);
+                if group.anchored && group.consumes && repeats(&chars[index + 1..]) {
+                    return true;
+                }
+                let closed = std::mem::replace(&mut group, parent);
+                group.consumes |= closed.consumes;
+                group.anchored |= closed.anchored;
+            }
+            '^' => {
+                if path.consumed {
+                    return true;
+                }
+                group.anchored = true;
+            }
+            '$' => {
+                path.ended = true;
+                group.anchored = true;
+            }
+            '*' | '+' | '?' => {}
+            '{' if quantifier_length(&chars[index..]).is_some() => {
+                index += quantifier_length(&chars[index..]).unwrap_or(1) - 1;
+            }
+            atom => {
+                if path.ended {
+                    return true;
+                }
+                path.consumed = true;
+                group.consumes = true;
+                if atom == '\\' {
+                    index += 1;
+                } else if atom == '['
+                    && let Some((_, length)) = parse_class(&chars[index + 1..])
+                {
+                    index += length;
+                }
+            }
+        }
+        index += 1;
+    }
+    false
+}
+
+fn quantifier_length(chars: &[char]) -> Option<usize> {
+    let end = chars.iter().position(|c| *c == '}')?;
+    let inner = &chars[1..end];
+    (inner.first().is_some_and(char::is_ascii_digit)
+        && inner.iter().all(|c| c.is_ascii_digit() || *c == ','))
+    .then_some(end + 1)
+}
+
+fn repeats(rest: &[char]) -> bool {
+    match rest.first() {
+        Some('*' | '+') => true,
+        Some('{') => quantifier_length(rest).is_some_and(|length| {
+            let inner: String = rest[1..length - 1].iter().collect();
+            let max = inner.rsplit(',').next().unwrap_or_default();
+            max.parse::<u32>().map_or(true, |max| max > 1)
+        }),
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -287,6 +388,41 @@ mod tests {
             (r"a^b", "anchors inside the pattern"),
         ] {
             assert_eq!(faker_gap(pattern).as_deref(), Some(gap), "{pattern}");
+        }
+    }
+
+    #[test]
+    fn randexp_reports_anchors_that_input_can_precede_or_follow() {
+        for pattern in [
+            r"a(^|-)b",
+            r"^a(?:^|-)b$",
+            r"(a$|x)b",
+            r"^a:^b$",
+            r"a$b",
+            r"a?^b",
+            r"((^|-)x)+",
+            r"(a$){2}",
+            r"(a|b)^",
+            r"($|a)(b)",
+        ] {
+            assert_eq!(
+                randexp_gap(pattern).as_deref(),
+                Some("an anchor inside the pattern"),
+                "{pattern}"
+            );
+        }
+        for pattern in [
+            r"(^|-)x",
+            r"x(-|$)",
+            r"^a$|^b$",
+            r"(?:^a|b$)",
+            r"((^))a",
+            r"^(a|b)+$",
+            r"[$^]a\$\^b",
+            r"(^|-){1}x",
+            r"a{2,3}$",
+        ] {
+            assert_eq!(randexp_gap(pattern), None, "{pattern}");
         }
     }
 

@@ -857,3 +857,35 @@ test("a union example keeps the keys a member declares typed and spreads only th
   const handlers = readFileSync(path.join(project, "gen", "handlers.ts"), "utf8");
   assert.ok(handlers.includes('{"bark":"x",...{"extra":1}}'), handlers);
 });
+
+const anchorSpec = `
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:
+    Anchors:
+      type: object
+      required: [before, grouped, after, never, leading, trailing]
+      properties:
+        before: { type: string, pattern: "a(^|-)b" }
+        grouped: { type: string, pattern: "^a(?:^|-)b$" }
+        after: { type: string, pattern: "(a$|x)b" }
+        never: { type: string, pattern: "^a:^b$" }
+        leading: { type: string, pattern: "^(^|-)x$" }
+        trailing: { type: string, pattern: "^x(-|$)$" }
+`;
+
+test("randexp warns about anchors input can precede or follow, and keeps the ones it can honour", async () => {
+  const { project, stderr } = generate({ name: "anchors", faker: { regexGenerator: "randexp" }, msw: { parser: "data" } }, anchorSpec);
+  for (const name of ["before", "grouped", "after", "never"]) {
+    assert.match(stderr, new RegExp(`Anchors\\.properties\\.${name} has the pattern .*an anchor inside the pattern`));
+  }
+  assert.doesNotMatch(stderr, /properties\.(leading|trailing) has the pattern/);
+  const factories = await import(pathToFileURL(path.join(project, "gen", "factories.ts")).href);
+  for (let index = 0; index < 200; index++) {
+    const value = factories.createAnchors();
+    assert.match(value.leading, /^(^|-)x$/);
+    assert.match(value.trailing, /^x(-|$)$/);
+  }
+});
