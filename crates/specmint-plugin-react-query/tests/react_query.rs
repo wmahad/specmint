@@ -384,3 +384,21 @@ paths:
     assert!(hooks.contains("import { useQuery_2 } from '../clients/index';"));
     assert!(hooks.contains("export function useUseQuery<"));
 }
+
+#[test]
+fn hooks_are_the_same_whichever_runtime_the_client_sends_through() {
+    let fetch = generate_with(PETSTORE, json!(true), json!({ "hooks": true }));
+    for client in [
+        json!({ "client": "axios" }),
+        json!({ "importPath": "../../client" }),
+    ] {
+        assert_eq!(
+            generate_with(PETSTORE, client.clone(), json!({ "hooks": true })),
+            fetch,
+            "{client}"
+        );
+    }
+    assert!(fetch["hooks/getPetById.ts"].contains(
+        "import type { Options, ResponseErrorOf, UnwrappedResult } from '../clients/index';\n"
+    ));
+}

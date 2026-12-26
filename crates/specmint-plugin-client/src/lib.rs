@@ -32,7 +32,7 @@ pub struct ClientPlugin;
 
 const RUNTIME_DIR: &str = ".specmint";
 
-const RUNTIME: [(&str, &str); 6] = [
+const RUNTIME: [(&str, &str); 5] = [
     ("auth.ts", include_str!("../templates/auth.ts")),
     ("client.ts", include_str!("../templates/client.ts")),
     ("mediaTypes.ts", include_str!("../templates/mediaTypes.ts")),
@@ -40,9 +40,39 @@ const RUNTIME: [(&str, &str); 6] = [
         "serializers.ts",
         include_str!("../templates/serializers.ts"),
     ),
-    ("transport.ts", include_str!("../templates/transport.ts")),
     ("types.ts", include_str!("../templates/types.ts")),
 ];
+
+const TRANSPORT_FILE: &str = "transport.ts";
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum HttpClient {
+    #[default]
+    Fetch,
+    Axios,
+}
+
+impl HttpClient {
+    fn transport(self) -> &'static str {
+        match self {
+            Self::Fetch => include_str!("../templates/transport.ts"),
+            Self::Axios => include_str!("../templates/axiosTransport.ts"),
+        }
+    }
+
+    fn runtime(self) -> impl Iterator<Item = (&'static str, &'static str)> {
+        RUNTIME
+            .into_iter()
+            .chain([(TRANSPORT_FILE, self.transport())])
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClientRuntime<'a> {
+    Bundled(HttpClient),
+    Custom(&'a str),
+}
 
 struct FormMediaType {
     content_type: &'static str,
@@ -107,10 +137,10 @@ const EXTENSION_PLACEHOLDER: &str = "{{ext}}";
 
 const BARREL_NAME: &str = "index";
 
-fn barrel_runtime_exports() -> impl Iterator<Item = &'static str> {
-    RUNTIME
-        .iter()
-        .filter(|(file, _)| matches!(*file, "client.ts" | "types.ts"))
+fn barrel_runtime_exports(http_client: HttpClient) -> impl Iterator<Item = &'static str> {
+    http_client
+        .runtime()
+        .filter(|(file, _)| matches!(*file, "client.ts" | "types.ts" | TRANSPORT_FILE))
         .flat_map(|(_, source)| source.lines())
         .filter_map(|line| line.strip_prefix("export "))
         .flat_map(exported_names)
@@ -166,6 +196,10 @@ pub struct ClientOptions {
     #[serde(default)]
     pub validator: ClientValidator,
     #[serde(default)]
+    pub client: Option<HttpClient>,
+    #[serde(default)]
+    pub import_path: Option<String>,
+    #[serde(default)]
     pub naming: AffixNamingPatch,
     #[serde(default)]
     pub overrides: Vec<AffixOverride>,
@@ -179,6 +213,8 @@ impl Default for ClientOptions {
             throw_on_error_default: true,
             return_type: ClientReturnType::Full,
             validator: ClientValidator::default(),
+            client: None,
+            import_path: None,
             naming: AffixNamingPatch::default(),
             overrides: Vec::new(),
         }
@@ -339,7 +375,42 @@ impl ClientOptions {
                 options.output.path
             )));
         }
+        if let Some(import_path) = &options.import_path {
+            if import_path.trim().is_empty() {
+                return Err(Error::config(
+                    "plugins.client.importPath is empty; name your client module, or leave importPath out to write the bundled runtime",
+                ));
+            }
+            if options.client.is_some() {
+                return Err(Error::config(
+                    "plugins.client.client picks the bundled runtime's HTTP client, and plugins.client.importPath replaces that runtime with your own; remove one of them",
+                ));
+            }
+            if options.base_url.is_some() {
+                return Err(Error::config(
+                    "plugins.client.baseURL is written into the bundled runtime, which plugins.client.importPath replaces; set the base URL in your client module instead",
+                ));
+            }
+        }
         Ok(options)
+    }
+
+    pub fn runtime(&self) -> ClientRuntime<'_> {
+        match &self.import_path {
+            Some(import_path) => ClientRuntime::Custom(import_path),
+            None => ClientRuntime::Bundled(self.http_client()),
+        }
+    }
+
+    fn http_client(&self) -> HttpClient {
+        self.client.unwrap_or_default()
+    }
+
+    fn runtime_import(&self, output: &OutputConfig, from: &str) -> String {
+        match self.runtime() {
+            ClientRuntime::Custom(import_path) => import_path.to_string(),
+            ClientRuntime::Bundled(_) => import_between(output, from, &runtime_file("client.ts")),
+        }
     }
 
     pub fn function_names(&self) -> Result<FunctionNames> {
@@ -493,11 +564,14 @@ impl Plugin for ClientPlugin {
 
     fn output_files(&self, config: &Config) -> Result<Vec<PathBuf>> {
         let options = ClientOptions::from_config(config)?;
-        let mut files: Vec<PathBuf> = RUNTIME
-            .iter()
-            .map(|(name, _)| PathBuf::from(runtime_file(name)))
-            .collect();
-        files.push(PathBuf::from(runtime_file("config.ts")));
+        let mut files: Vec<PathBuf> = match options.runtime() {
+            ClientRuntime::Bundled(http_client) => http_client
+                .runtime()
+                .map(|(name, _)| PathBuf::from(runtime_file(name)))
+                .chain([PathBuf::from(runtime_file("config.ts"))])
+                .collect(),
+            ClientRuntime::Custom(_) => Vec::new(),
+        };
         files.push(PathBuf::from(options.file("index.ts")));
         Ok(files)
     }
@@ -513,7 +587,7 @@ impl Plugin for ClientPlugin {
             Slot::Reserved,
         )];
         declarations.extend(
-            barrel_runtime_exports()
+            barrel_runtime_exports(options.http_client())
                 .map(|name| Declaration::new(barrel.clone(), name, Slot::Reserved)),
         );
         let operation_types = OperationTypes::new(ctx.naming, ctx.spec);
@@ -555,17 +629,13 @@ impl Plugin for ClientPlugin {
     fn warnings(&self, ctx: &PluginContext<'_>, _selected: &[&str]) -> Result<Vec<String>> {
         let strip_readonly = TsOptions::from_config(ctx.config)?.strip_readonly;
         let options = ClientOptions::from_config(ctx.config)?;
+        let runtime = options.runtime();
         let mut warnings: Vec<String> = ctx
             .spec
             .operations
             .iter()
             .filter(|operation| cannot_be_fetched(operation))
-            .map(|operation| {
-                format!(
-                    "fetch cannot send a TRACE request, so the client writes no function for {}",
-                    operation.operation_id
-                )
-            })
+            .map(|operation| trace_warning(runtime, &operation.operation_id))
             .collect();
         let blobs = blob_schema_names(ctx.spec);
         let operations: Vec<&OperationNode> = ctx
@@ -576,7 +646,14 @@ impl Plugin for ClientPlugin {
             .collect();
         for operation in operations {
             let id = &operation.operation_id;
-            warnings.extend(security_warnings(operation, &ctx.spec.security_schemes));
+            warnings.extend(security_warnings(
+                runtime,
+                operation,
+                &ctx.spec.security_schemes,
+            ));
+            if matches!(runtime, ClientRuntime::Custom(_)) {
+                continue;
+            }
             warnings.extend(slot_warnings(operation, &ctx.spec.security_schemes));
             if operation.request_body.is_some() && !sends_body(operation) {
                 warnings.push(format!(
@@ -624,26 +701,12 @@ impl Plugin for ClientPlugin {
     fn generate(&self, ctx: &PluginContext<'_>) -> Result<Vec<OutputFile>> {
         let options = ClientOptions::from_config(ctx.config)?;
         let output = &ctx.config.output;
-        let mut files: Vec<OutputFile> = RUNTIME
-            .iter()
-            .map(|(name, source)| OutputFile {
-                relative_path: PathBuf::from(runtime_file(name)),
-                contents: source.replace(EXTENSION_PLACEHOLDER, output.extension.ts.as_str()),
-            })
-            .collect();
-        let forms = form_media_types(ctx.spec);
-        files.extend(forms.iter().map(|form| {
-            OutputFile {
-                relative_path: PathBuf::from(runtime_file(form.module)),
-                contents: form
-                    .source
-                    .replace(EXTENSION_PLACEHOLDER, output.extension.ts.as_str()),
+        let mut files = match options.runtime() {
+            ClientRuntime::Bundled(http_client) => {
+                runtime_files(output, &options, http_client, ctx.spec)
             }
-        }));
-        files.push(OutputFile {
-            relative_path: PathBuf::from(runtime_file("config.ts")),
-            contents: render_config(output, &options, &forms),
-        });
+            ClientRuntime::Custom(_) => Vec::new(),
+        };
 
         let ts = TsOptions::from_config(ctx.config)?;
         let ts_file = ts.output.path.clone();
@@ -670,7 +733,7 @@ impl Plugin for ClientPlugin {
                 types,
                 &OperationRender {
                     name: &name,
-                    runtime: &import_between(output, &file, &runtime_file("client.ts")),
+                    runtime: &options.runtime_import(output, &file),
                     ts_file: &import_between(output, &file, &ts_file),
                     return_type: options.return_type,
                     throw_on_error_default: options.throw_on_error_default,
@@ -690,7 +753,7 @@ impl Plugin for ClientPlugin {
         let _ = writeln!(
             barrel,
             "export * from {};",
-            quote(&import_between(output, &index, &runtime_file("client.ts")))
+            quote(&options.runtime_import(output, &index))
         );
         files.push(OutputFile {
             relative_path: PathBuf::from(index),
@@ -698,6 +761,28 @@ impl Plugin for ClientPlugin {
         });
         Ok(files)
     }
+}
+
+fn runtime_files(
+    output: &OutputConfig,
+    options: &ClientOptions,
+    http_client: HttpClient,
+    spec: &specmint::adapter::ParsedSpec,
+) -> Vec<OutputFile> {
+    let extension = output.extension.ts.as_str();
+    let forms = form_media_types(spec);
+    http_client
+        .runtime()
+        .chain(forms.iter().map(|form| (form.module, form.source)))
+        .map(|(name, source)| OutputFile {
+            relative_path: PathBuf::from(runtime_file(name)),
+            contents: source.replace(EXTENSION_PLACEHOLDER, extension),
+        })
+        .chain([OutputFile {
+            relative_path: PathBuf::from(runtime_file("config.ts")),
+            contents: render_config(output, options, &forms),
+        }])
+        .collect()
 }
 
 pub fn options_required(operation: &OperationNode) -> bool {
@@ -1105,7 +1190,39 @@ fn security_literal(operation: &OperationNode, schemes: &SecuritySchemes) -> Opt
     (!requirements.is_empty()).then(|| format!("[{}]", requirements.join(", ")))
 }
 
-fn security_warnings(operation: &OperationNode, schemes: &SecuritySchemes) -> Vec<String> {
+fn trace_warning(runtime: ClientRuntime<'_>, id: &str) -> String {
+    match runtime {
+        ClientRuntime::Bundled(HttpClient::Fetch) => {
+            format!("fetch cannot send a TRACE request, so the client writes no function for {id}")
+        }
+        ClientRuntime::Bundled(HttpClient::Axios) => {
+            format!("a web Request cannot carry TRACE, so the client writes no function for {id}")
+        }
+        ClientRuntime::Custom(_) => {
+            format!("the client writes no function for the TRACE operation {id}")
+        }
+    }
+}
+
+fn mutual_tls_warning(runtime: ClientRuntime<'_>, name: &str, id: &str) -> String {
+    match runtime {
+        ClientRuntime::Bundled(HttpClient::Fetch) => format!(
+            "fetch cannot present a client certificate, so the transport must supply the mutualTLS scheme {name} of {id}"
+        ),
+        ClientRuntime::Bundled(HttpClient::Axios) => format!(
+            "axios presents a client certificate only through an httpsAgent in options, so the transport must supply the mutualTLS scheme {name} of {id}"
+        ),
+        ClientRuntime::Custom(_) => format!(
+            "the generated functions pass no mutualTLS scheme, so your client must supply the mutualTLS scheme {name} of {id}"
+        ),
+    }
+}
+
+fn security_warnings(
+    runtime: ClientRuntime<'_>,
+    operation: &OperationNode,
+    schemes: &SecuritySchemes,
+) -> Vec<String> {
     let id = &operation.operation_id;
     let mut warnings = Vec::new();
     for name in operation
@@ -1116,9 +1233,7 @@ fn security_warnings(operation: &OperationNode, schemes: &SecuritySchemes) -> Ve
         if !matches!(schemes.get(name), Some(SecurityScheme::MutualTls)) {
             continue;
         }
-        let warning = format!(
-            "fetch cannot present a client certificate, so the transport must supply the mutualTLS scheme {name} of {id}"
-        );
+        let warning = mutual_tls_warning(runtime, name, id);
         if !warnings.contains(&warning) {
             warnings.push(warning);
         }

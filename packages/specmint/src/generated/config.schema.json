@@ -854,6 +854,13 @@
         "validator": {
           "$ref": "#/$defs/ClientValidator"
         },
+        "client": {
+          "$ref": "#/$defs/HttpClient"
+        },
+        "importPath": {
+          "type": "string",
+          "default": null
+        },
         "naming": {
           "$ref": "#/$defs/AffixNamingPatch"
         },
@@ -907,6 +914,13 @@
         }
       ],
       "default": false
+    },
+    "HttpClient": {
+      "type": "string",
+      "enum": [
+        "fetch",
+        "axios"
+      ]
     },
     "ReactQueryOptions": {
       "type": "object",

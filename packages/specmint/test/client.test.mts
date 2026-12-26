@@ -115,17 +115,19 @@ before(() => {
   assert.equal(generated.status, 0, generated.stderr);
   assert.doesNotMatch(generated.stderr + generated.stdout, /skipped/);
   writeFileSync(path.join(dir, "edges.yaml"), edgeSpec);
-  writeFileSync(
-    path.join(dir, "edges.config.json"),
-    JSON.stringify({
-      input: "edges.yaml",
-      output: { path: "edges", extension: { ".ts": ".ts" } },
-      plugins: { ts: true, client: { baseURL: "${process.env.SPECMINT_TEST_API}/v1" } },
-    }),
-  );
-  const edges = spawnSync(process.execPath, [cli, "--config", "edges.config.json", "--force"], { cwd: dir, encoding: "utf8" });
-  assert.equal(edges.status, 0, edges.stderr);
-  for (const file of [...tsFiles(path.join(dir, "gen")), ...tsFiles(path.join(dir, "edges"))]) {
+  for (const [output, client] of [["edges", "fetch"], ["axiosEdges", "axios"]]) {
+    writeFileSync(
+      path.join(dir, `${output}.config.json`),
+      JSON.stringify({
+        input: "edges.yaml",
+        output: { path: output, extension: { ".ts": ".ts" } },
+        plugins: { ts: true, client: { client, baseURL: "${process.env.SPECMINT_TEST_API}/v1" } },
+      }),
+    );
+    const edges = spawnSync(process.execPath, [cli, "--config", `${output}.config.json`, "--force"], { cwd: dir, encoding: "utf8" });
+    assert.equal(edges.status, 0, edges.stderr);
+  }
+  for (const file of ["gen", "edges", "axiosEdges"].flatMap((output) => tsFiles(path.join(dir, output)))) {
     writeFileSync(file, readFileSync(file, "utf8").replace("// @ts-nocheck\n", ""));
   }
 });
@@ -308,7 +310,7 @@ test("a generated GET function sends the path, query and headers and returns the
   assert.equal(seen[3].headers["x-request-id"], "abc");
 });
 
-async function edgeClient(): Promise<{ api: any; seen: Seen[] }> {
+async function edgeClient(output: string): Promise<{ api: any; seen: Seen[] }> {
   const seen: Seen[] = [];
   const server = createServer((request, response) => {
     seen.push({ method: request.method ?? "", url: request.url ?? "", headers: request.headers });
@@ -319,41 +321,43 @@ async function edgeClient(): Promise<{ api: any; seen: Seen[] }> {
   after(() => server.close());
   const { port } = server.address() as AddressInfo;
   process.env.SPECMINT_TEST_API = `http://127.0.0.1:${port}`;
-  const api = await import(`${pathToFileURL(path.join(dir, "edges", "clients", "index.ts")).href}`);
+  const api = await import(`${pathToFileURL(path.join(dir, output, "clients", "index.ts")).href}`);
   return { api, seen };
 }
 
-test("parameters that cannot make a path throw, and content and cookie parameters are sent", async () => {
-  const { api, seen } = await edgeClient();
+for (const output of ["edges", "axiosEdges"]) {
+  test(`parameters that cannot make a path throw, and content and cookie parameters are sent (${output})`, async () => {
+    const { api, seen } = await edgeClient(output);
 
-  for (const name of [undefined, null, "", ".", ".."]) {
-    await assert.rejects(api.getFile({ path: { name } }), /path parameter name/i, String(name));
-  }
-  await assert.rejects(api.getFile({ path: { name: ".." }, throwOnError: false }), /dot segment/);
-  await assert.rejects(api.getList({ path: { ids: [], filter: {} } }), /Missing path parameter ids/);
-  assert.equal(seen.length, 0);
+    for (const name of [undefined, null, "", ".", ".."]) {
+      await assert.rejects(api.getFile({ path: { name } }), /path parameter name/i, String(name));
+    }
+    await assert.rejects(api.getFile({ path: { name: ".." }, throwOnError: false }), /dot segment/);
+    await assert.rejects(api.getList({ path: { ids: [], filter: {} } }), /Missing path parameter ids/);
+    assert.equal(seen.length, 0);
 
-  await api.getFile({ path: { name: "a b/..?#" } });
-  await api.getList({
-    path: { ids: [1, 2], filter: { a: "b c" } },
-    query: { where: { x: [1] } },
-    headers: { "X-Trace": { id: "é" } },
-    cookies: { session: "a b;c", ids_c: [3, 4], flat: [5, 6], prefs: { dark: true } },
+    await api.getFile({ path: { name: "a b/..?#" } });
+    await api.getList({
+      path: { ids: [1, 2], filter: { a: "b c" } },
+      query: { where: { x: [1] } },
+      headers: { "X-Trace": { id: "é" } },
+      cookies: { session: "a b;c", ids_c: [3, 4], flat: [5, 6], prefs: { dark: true } },
+    });
+
+    assert.deepEqual(
+      seen.map(({ url }) => url),
+      [
+        "/v1/files/a%20b%2F..%3F%23",
+        `/v1/lists/.1,2/${encodeURIComponent('{"a":"b c"}')}?where=${encodeURIComponent('{"x":[1]}')}`,
+      ],
+    );
+    assert.equal(seen[1].headers["x-trace"], '{"id":"\\u00e9"}');
+    assert.equal(
+      seen[1].headers.cookie,
+      `session=a%20b%3Bc; ids_c=3; ids_c=4; flat=5,6; prefs=${encodeURIComponent('{"dark":true}')}`,
+    );
   });
-
-  assert.deepEqual(
-    seen.map(({ url }) => url),
-    [
-      "/v1/files/a%20b%2F..%3F%23",
-      `/v1/lists/.1,2/${encodeURIComponent('{"a":"b c"}')}?where=${encodeURIComponent('{"x":[1]}')}`,
-    ],
-  );
-  assert.equal(seen[1].headers["x-trace"], '{"id":"\\u00e9"}');
-  assert.equal(
-    seen[1].headers.cookie,
-    `session=a%20b%3Bc; ids_c=3; ids_c=4; flat=5,6; prefs=${encodeURIComponent('{"dark":true}')}`,
-  );
-});
+}
 
 test("path, query and header parameters follow the spec's style and explode", async () => {
   const serializers = await import(pathToFileURL(path.join(dir, "gen", ".specmint", "serializers.ts")).href);

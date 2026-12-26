@@ -1,0 +1,461 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { after, before, test } from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+import { GlobalRegistrator } from "@happy-dom/global-registrator";
+
+const packageDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const cli = path.join(packageDir, "dist", "cli.mjs");
+const tsc = path.join(packageDir, "node_modules", ".bin", process.platform === "win32" ? "tsc.cmd" : "tsc");
+const petstore = path.join(packageDir, "..", "..", "crates", "specmint-core", "tests", "fixtures", "petstore.openapi.yaml");
+
+const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "specmint-client-runtimes-")));
+after(() => rmSync(dir, { recursive: true, force: true }));
+
+const outputs = {
+  axios: { client: { client: "axios", validator: "zod" } },
+  custom: { client: { importPath: "../../client.ts", validator: "zod" } },
+} as const;
+
+const customClient = `
+type StandardResult = { readonly value: unknown; readonly issues?: undefined } | { readonly issues: ReadonlyArray<{ readonly message: string }> };
+type StandardSchema = { readonly "~standard": { readonly validate: (value: unknown) => StandardResult | Promise<StandardResult> } };
+type BySchema = StandardSchema | Record<string, StandardSchema>;
+
+export type DataShape = { body?: unknown; cookies?: unknown; headers?: unknown; path?: unknown; query?: unknown };
+
+export type Validators = {
+  body?: BySchema;
+  bodyRequired?: boolean;
+  path?: StandardSchema;
+  query?: StandardSchema;
+  headers?: StandardSchema;
+  cookies?: StandardSchema;
+  responses?: Record<string, BySchema>;
+};
+
+type CallConfig = {
+  baseURL?: string;
+  signal?: AbortSignal;
+  contentType?: string | { request?: string };
+  styles?: { path?: object; query?: object; header?: object; cookie?: object; encodings?: object; body?: object };
+  security?: unknown[];
+  validators?: Validators;
+};
+
+export type RequestConfig = CallConfig & DataShape & { method: string; url: string; serverURL?: string; throwOnError?: boolean };
+
+export type Options<TData extends DataShape, ThrowOnError extends boolean = true> = CallConfig &
+  TData & { client?: typeof client; throwOnError?: ThrowOnError };
+
+type DataOf<T> = T extends { contentType: string; data: infer TData } ? TData : T;
+type SuccessKey<TResponses> = Extract<keyof TResponses, \`2\${string}\`>;
+type ErrorKey<TResponses> = Exclude<keyof TResponses, \`2\${string}\`>;
+type Success<TResponses> = { status: number; data: DataOf<TResponses[SuccessKey<TResponses>]>; error: undefined; response: Response };
+type Failure<TResponses, TInvalid> = {
+  status: number;
+  data: undefined;
+  error: DataOf<TResponses[ErrorKey<TResponses>]> | TInvalid | undefined;
+  response: Response;
+};
+
+export type RequestResult<TResponses, ThrowOnError extends boolean = true, _THeaders = unknown, TInvalid = never> = ThrowOnError extends true
+  ? Success<TResponses>
+  : Success<TResponses> | Failure<TResponses, TInvalid>;
+
+export type UnwrappedResult<TResponses, ThrowOnError extends boolean = true, THeaders = unknown, TInvalid = never> = ThrowOnError extends true
+  ? Success<TResponses>["data"]
+  : RequestResult<TResponses, ThrowOnError, THeaders, TInvalid>;
+
+export type Unwrappable<T extends { data: unknown; error: unknown }> = Promise<T> & {
+  unwrap: () => Promise<Extract<T, { error: undefined }>["data"]>;
+};
+
+export function withUnwrap<T extends { data: unknown; error: unknown }>(promise: Promise<T>): Unwrappable<T> {
+  return Object.assign(promise, {
+    unwrap: () =>
+      promise.then((result) => {
+        if (result.error !== undefined) throw result.error;
+        return result.data as Extract<T, { error: undefined }>["data"];
+      }),
+  });
+}
+
+export function resolveThrowOnError<ThrowOnError extends boolean>(throwOnError: ThrowOnError | undefined, fallback: boolean): ThrowOnError {
+  return (throwOnError ?? fallback) as ThrowOnError;
+}
+
+export class HttpError<TError = unknown> extends Error {
+  status: number;
+  data: TError;
+  constructor(status: number, data: TError) {
+    super(\`Request failed with status \${status}\`);
+    this.status = status;
+    this.data = data;
+  }
+}
+
+export class ValidationError extends Error {
+  part: string;
+  constructor(part: string, issues: ReadonlyArray<{ readonly message: string }>) {
+    super(\`The \${part} is invalid: \${issues.map((issue) => issue.message).join("; ")}\`);
+    this.part = part;
+  }
+}
+
+export type ResponseErrorOf<TResponses> = HttpError<DataOf<TResponses[ErrorKey<TResponses>]>>;
+
+export const settings = { baseURL: "" };
+
+function pick(entry: BySchema | undefined, contentType: string): StandardSchema | undefined {
+  if (entry === undefined || "~standard" in entry) return entry as StandardSchema | undefined;
+  return (entry as Record<string, StandardSchema>)[contentType];
+}
+
+async function check(part: string, schema: StandardSchema | undefined, value: unknown): Promise<unknown> {
+  if (!schema) return value;
+  const result = await schema["~standard"].validate(value);
+  if (result.issues) throw new ValidationError(part, result.issues);
+  return result.value;
+}
+
+async function send(config: RequestConfig) {
+  const validators = config.validators ?? {};
+  await check("path", validators.path, config.path ?? {});
+  await check("query", validators.query, config.query ?? {});
+  if (config.body !== undefined) await check("body", pick(validators.body, "application/json"), config.body);
+  const path = (config.path ?? {}) as Record<string, unknown>;
+  const url = new URL(
+    (config.baseURL ?? settings.baseURL) + config.url.replace(/\\{([^}]+)\\}/g, (_, name: string) => encodeURIComponent(String(path[name]))),
+  );
+  for (const [key, value] of Object.entries((config.query ?? {}) as Record<string, unknown>)) {
+    for (const item of [value].flat()) if (item !== undefined) url.searchParams.append(key, String(item));
+  }
+  const headers = new Headers(config.headers as Record<string, string> | undefined);
+  if (config.body !== undefined) headers.set("content-type", "application/json");
+  const response = await fetch(url, {
+    method: config.method,
+    headers,
+    body: config.body === undefined ? undefined : JSON.stringify(config.body),
+    signal: config.signal ?? null,
+  });
+  const contentType = response.headers.get("content-type")?.split(";")[0] ?? "";
+  const text = await response.text();
+  const body = text && contentType === "application/json" ? JSON.parse(text) : text || undefined;
+  const data = await check("response", pick(validators.responses?.[String(response.status)], contentType), body);
+  if (response.ok) return { status: response.status, data, error: undefined, response };
+  if (config.throwOnError ?? true) throw new HttpError(response.status, data);
+  return { status: response.status, data: undefined, error: data, response };
+}
+
+export function client<TResponses = unknown, ThrowOnError extends boolean = true, THeaders = unknown, TInvalid = never>(
+  config: RequestConfig,
+): Promise<RequestResult<TResponses, ThrowOnError, THeaders, TInvalid>> {
+  return send(config) as Promise<never>;
+}
+`;
+
+function tsFiles(root: string): string[] {
+  return readdirSync(root, { recursive: true, encoding: "utf8" })
+    .filter((file) => file.endsWith(".ts"))
+    .map((file) => path.join(root, file));
+}
+
+const stderr: Record<string, string> = {};
+
+before(() => {
+  copyFileSync(petstore, path.join(dir, "petstore.yaml"));
+  symlinkSync(path.join(packageDir, "node_modules"), path.join(dir, "node_modules"), "dir");
+  writeFileSync(path.join(dir, "package.json"), JSON.stringify({ type: "module" }));
+  writeFileSync(path.join(dir, "client.ts"), customClient);
+  for (const [name, plugins] of Object.entries(outputs)) {
+    const config = `${name}.config.json`;
+    writeFileSync(
+      path.join(dir, config),
+      JSON.stringify({
+        input: "petstore.yaml",
+        output: { path: name, extension: { ".ts": ".ts" } },
+        plugins: { ts: true, zod: true, reactQuery: { hooks: true }, ...plugins },
+      }),
+    );
+    const generated = spawnSync(process.execPath, [cli, "--config", config, "--force"], { cwd: dir, encoding: "utf8" });
+    assert.equal(generated.status, 0, generated.stderr);
+    stderr[name] = generated.stderr;
+    for (const file of tsFiles(path.join(dir, name))) {
+      writeFileSync(file, readFileSync(file, "utf8").replace("// @ts-nocheck\n", ""));
+    }
+  }
+});
+
+test("an importPath writes no runtime and the functions and hooks import the module as given", () => {
+  assert.equal(existsSync(path.join(dir, "custom", ".specmint")), false);
+  assert.match(readFileSync(path.join(dir, "custom", "clients", "getPetById.ts"), "utf8"), /from '\.\.\/\.\.\/client\.ts';/);
+  assert.match(readFileSync(path.join(dir, "custom", "clients", "index.ts"), "utf8"), /export \* from '\.\.\/\.\.\/client\.ts';\n$/);
+  assert.match(readFileSync(path.join(dir, "axios", ".specmint", "transport.ts"), "utf8"), /^import axios from 'axios';$/m);
+  assert.doesNotMatch(stderr.axios + stderr.custom, /warn/i);
+});
+
+const axiosCallSite = `
+import { addPet, createAxiosTransport, getAxiosInstance, getPetById, isValidationError } from "./axios/clients/index.ts";
+import type { Pet, PetNotFound } from "./axios/types.ts";
+import axios from "axios";
+
+export async function calls(): Promise<void> {
+  const found = await getPetById({ path: { petId: 1 }, options: { timeout: 1000, withCredentials: true } });
+  if (found.contentType === "application/json") {
+    const pet: Pet = found.data;
+    const status: 200 = found.status;
+    const response: Response = found.response;
+    void [pet, status, response];
+  }
+  const added: Pet = await addPet({ body: { name: "Rex", photoUrls: [] } }).unwrap();
+  const lenient = await getPetById({ path: { petId: 2 }, throwOnError: false });
+  if (lenient.status === 404) {
+    const missing: PetNotFound | { status: number; statusText: string } = lenient.error;
+    void missing;
+  } else if (isValidationError(lenient.error)) {
+    void lenient.error.issues;
+  }
+  getAxiosInstance().defaults.timeout = 500;
+  await getPetById({ path: { petId: 1 }, transport: createAxiosTransport(axios.create()) });
+  // @ts-expect-error
+  await getPetById({ path: { petId: 1 }, options: { cache: "no-store" } });
+  void added;
+}
+`;
+
+const customCallSite = `
+import { useQuery } from "@tanstack/react-query";
+import { addPet, getPetById, HttpError, settings, ValidationError } from "./custom/clients/index.ts";
+import { getPetByIdQueryOptions, useAddPet } from "./custom/hooks/index.ts";
+import type { GetPetByIdResponses, Pet } from "./custom/types.ts";
+import type { ResponseErrorOf } from "./custom/clients/index.ts";
+
+export async function calls(): Promise<void> {
+  settings.baseURL = "https://petstore.test";
+  const found = await getPetById({ path: { petId: 1 } });
+  const pet: Pet | string = found.data;
+  const added: Pet = await addPet({ body: { name: "Rex", photoUrls: [] } }).unwrap();
+  const lenient = await getPetById({ path: { petId: 2 }, throwOnError: false });
+  if (lenient.error instanceof ValidationError) void lenient.error.part;
+  // @ts-expect-error
+  await getPetById({ path: { petId: "1" } });
+  void [pet, added];
+}
+
+export function Component(): void {
+  const query = useQuery(getPetByIdQueryOptions({ path: { petId: 1 } }));
+  const pet: Pet | string | undefined = query.data;
+  const error: ResponseErrorOf<GetPetByIdResponses> | Error | null = query.error;
+  if (error instanceof HttpError) void error.status;
+  useAddPet().mutate({ body: { name: "Rex", photoUrls: [] } });
+  void pet;
+}
+`;
+
+function typeCheck(check: string, roots: string[]): void {
+  const result = spawnSync(
+    tsc,
+    [
+      "--noEmit",
+      "--strict",
+      "--noUnusedLocals",
+      "--module", "nodenext",
+      "--moduleResolution", "nodenext",
+      "--target", "es2023",
+      "--lib", "es2023,dom",
+      "--allowImportingTsExtensions",
+      "--verbatimModuleSyntax",
+      "--erasableSyntaxOnly",
+      "--skipLibCheck",
+      "--pretty", "false",
+      "--types", "node",
+      check,
+      ...roots.flatMap((root) => tsFiles(path.join(dir, root))),
+    ],
+    { cwd: dir, encoding: "utf8" },
+  );
+  assert.equal(result.stdout + result.stderr, "");
+  assert.equal(result.status, 0);
+}
+
+test("the axios client and a call site type-check under tsc --strict, with axios request config as options", () => {
+  writeFileSync(path.join(dir, "axios-check.mts"), axiosCallSite);
+  typeCheck("axios-check.mts", ["axios"]);
+});
+
+test("functions and hooks calling a custom client module type-check under tsc --strict", () => {
+  writeFileSync(path.join(dir, "custom-check.mts"), customCallSite);
+  typeCheck("custom-check.mts", ["custom"]);
+});
+
+type Seen = { method: string; url: string; headers: Record<string, string | string[] | undefined>; body: string };
+
+async function petServer(): Promise<{ origin: string; seen: Seen[] }> {
+  const seen: Seen[] = [];
+  const server = createServer((request, response) => {
+    let body = "";
+    request.on("data", (chunk) => (body += chunk));
+    request.on("end", () => {
+      seen.push({ method: request.method ?? "", url: request.url ?? "", headers: request.headers, body });
+      const json = (status: number, value: unknown) => {
+        response.writeHead(status, { "content-type": "application/json" });
+        response.end(JSON.stringify(value));
+      };
+      if (request.url === "/api/pet/2") return json(404, { code: 404, message: "no pet 2" });
+      if (request.url === "/api/pet/3") return json(200, { id: 3, name: 7, photoUrls: [] });
+      if (request.method === "POST") return json(200, { id: 7, ...JSON.parse(body) });
+      if (request.method === "DELETE") {
+        response.writeHead(204);
+        return response.end();
+      }
+      if (request.url?.startsWith("/api/pet/findByTags")) return json(200, [{ name: "Rex", photoUrls: [] }]);
+      return json(200, { id: 1, name: "Rex", photoUrls: [] });
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  after(() => server.close());
+  return { origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, seen };
+}
+
+test("the axios client sends the path, query, headers and body and returns the parsed and validated response", async () => {
+  const { origin, seen } = await petServer();
+  const api = await import(pathToFileURL(path.join(dir, "axios", "clients", "index.ts")).href);
+  api.client.setConfig({ baseURL: `${origin}/api/` });
+
+  const found = await api.getPetById({ path: { petId: 1 } });
+  assert.equal(found.status, 200);
+  assert.deepEqual(found.data, { id: 1, name: "Rex", photoUrls: [] });
+  assert.equal(found.contentType, "application/json");
+  assert.equal(found.headers.get("content-type"), "application/json");
+  assert.ok(found.request instanceof Request);
+  assert.equal(found.request.url, `${origin}/api/pet/1`);
+  assert.ok(found.response instanceof Response);
+
+  const tagged = await api.findPetsByTags({ query: { tags: ["a b", "c/d"], page: "2" } });
+  assert.deepEqual(tagged.data, [{ name: "Rex", photoUrls: [] }]);
+  await api.getUserByName({ path: { username: "ada/l" }, headers: { "X-Request-Id": "abc" } });
+  const added = await api.addPet({ body: { name: "Tom", photoUrls: [] } }).unwrap();
+  assert.deepEqual(added, { id: 7, name: "Tom", photoUrls: [] });
+  const deleted = await api.deletePet({ path: { petId: 1 } });
+  assert.equal(deleted.status, 204);
+
+  const missing = await api.getPetById({ path: { petId: 2 }, throwOnError: false });
+  assert.equal(missing.status, 404);
+  assert.deepEqual(missing.error, { code: 404, message: "no pet 2" });
+  await assert.rejects(api.getPetById({ path: { petId: 2 } }), (error: Error & { status?: number }) => {
+    assert.equal(api.isResponseError(error), true);
+    assert.equal(error.status, 404);
+    assert.match(error.message, /^GET http:\/\/127\.0\.0\.1:\d+\/api\/pet\/2 failed with status 404/);
+    return true;
+  });
+
+  await assert.rejects(api.getPetById({ path: { petId: 3 } }), (error: Error & { part?: string; status?: number }) => {
+    assert.equal(api.isValidationError(error), true);
+    assert.equal(error.part, "response");
+    assert.equal(error.status, 200);
+    return true;
+  });
+  const before = seen.length;
+  await assert.rejects(api.addPet({ body: { name: 1, photoUrls: [] } }), (error: Error & { part?: string }) => error.part === "body");
+  assert.equal(seen.length, before);
+
+  const controller = new AbortController();
+  controller.abort(new Error("stopped"));
+  await assert.rejects(api.getPetById({ path: { petId: 1 }, signal: controller.signal }), /stopped/);
+
+  assert.deepEqual(
+    seen.map(({ method, url }) => `${method} ${url}`),
+    [
+      "GET /api/pet/1",
+      "GET /api/pet/findByTags?tags=a%20b&tags=c/d&page=2",
+      "GET /api/user/ada%2Fl",
+      "POST /api/pet",
+      "DELETE /api/pet/1",
+      "GET /api/pet/2",
+      "GET /api/pet/2",
+      "GET /api/pet/3",
+    ],
+  );
+  assert.equal(seen[2].headers["x-request-id"], "abc");
+  assert.equal(seen[3].headers["content-type"], "application/json");
+  assert.equal(seen[3].body, '{"name":"Tom","photoUrls":[]}');
+});
+
+test("a custom client module receives each call with its validators and React Query hooks call through it", async () => {
+  const { origin, seen } = await petServer();
+  const api = await import(pathToFileURL(path.join(dir, "custom", "clients", "index.ts")).href);
+  api.settings.baseURL = `${origin}/api`;
+
+  assert.deepEqual((await api.getPetById({ path: { petId: 1 } })).data, { id: 1, name: "Rex", photoUrls: [] });
+  assert.deepEqual(await api.addPet({ body: { name: "Tom", photoUrls: [] } }).unwrap(), { id: 7, name: "Tom", photoUrls: [] });
+  const missing = await api.getPetById({ path: { petId: 2 }, throwOnError: false });
+  assert.deepEqual(missing.error, { code: 404, message: "no pet 2" });
+  await assert.rejects(api.getPetById({ path: { petId: 3 } }), (error: Error & { part?: string }) => error.part === "response");
+  const before = seen.length;
+  await assert.rejects(api.addPet({ body: { name: 1, photoUrls: [] } }), (error: Error & { part?: string }) => error.part === "body");
+  await assert.rejects(api.getPetById({ path: { petId: 1.5 } }), (error: Error & { part?: string }) => error.part === "path");
+  assert.equal(seen.length, before);
+  assert.deepEqual(
+    seen.map(({ method, url }) => `${method} ${url}`),
+    ["GET /api/pet/1", "POST /api/pet", "GET /api/pet/2", "GET /api/pet/3"],
+  );
+});
+
+test("React Query hooks call the axios client and a custom client module in a React test", async () => {
+  const { origin, seen } = await petServer();
+  const axiosApi = await import(pathToFileURL(path.join(dir, "axios", "clients", "index.ts")).href);
+  const custom = await import(pathToFileURL(path.join(dir, "custom", "clients", "index.ts")).href);
+  axiosApi.client.setConfig({ baseURL: `${origin}/api` });
+  axiosApi.getAxiosInstance().defaults.adapter = "http";
+  custom.settings.baseURL = `${origin}/api`;
+  const nodeFetch = globalThis.fetch;
+  GlobalRegistrator.register({ url: "https://app.test/" });
+  after(() => GlobalRegistrator.unregister());
+  globalThis.fetch = (input: RequestInfo | URL, init?: RequestInit) => nodeFetch(input, { ...init, signal: null });
+
+  const query = await import("@tanstack/react-query");
+  const react = await import("react");
+  const testing = await import("@testing-library/react");
+  for (const name of ["axios", "custom"]) {
+    const hooks = await import(pathToFileURL(path.join(dir, name, "hooks", "index.ts")).href);
+    const client = new query.QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const wrapper = ({ children }: { children: unknown }) => react.createElement(query.QueryClientProvider, { client }, children as never);
+
+    const found = testing.renderHook(() => hooks.useGetPetById({ path: { petId: 1 } }), { wrapper });
+    await testing.waitFor(() => assert.equal(found.result.current.isSuccess, true, name));
+    assert.deepEqual(found.result.current.data, { id: 1, name: "Rex", photoUrls: [] });
+
+    const invalid = testing.renderHook(() => hooks.useGetPetById({ path: { petId: 3 } }), { wrapper });
+    await testing.waitFor(() => assert.equal(invalid.result.current.isError, true, name));
+    assert.equal(invalid.result.current.error.part, "response");
+
+    const missing = testing.renderHook(() => hooks.useGetPetById({ path: { petId: 2 } }), { wrapper });
+    await testing.waitFor(() => assert.equal(missing.result.current.isError, true, name));
+    assert.equal(missing.result.current.error.status, 404);
+
+    const mutation = testing.renderHook(() => hooks.useAddPet(), { wrapper });
+    const added = await testing.act(() => mutation.result.current.mutateAsync({ body: { name: "Ada", photoUrls: [] } }));
+    assert.deepEqual(added, { id: 7, name: "Ada", photoUrls: [] });
+    client.clear();
+  }
+  assert.deepEqual(
+    seen.map(({ method, url }) => `${method} ${url}`),
+    [
+      "GET /api/pet/1",
+      "GET /api/pet/3",
+      "GET /api/pet/2",
+      "POST /api/pet",
+      "GET /api/pet/1",
+      "GET /api/pet/3",
+      "GET /api/pet/2",
+      "POST /api/pet",
+    ],
+  );
+});

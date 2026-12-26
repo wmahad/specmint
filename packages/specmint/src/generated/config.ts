@@ -108,6 +108,7 @@ export type ClientValidator =
       params?: "zod" | false;
       response?: "zod" | false;
     };
+export type HttpClient = "fetch" | "axios";
 export type MethodGroupSetting = boolean | MethodGroupOptions;
 
 export interface Config {
@@ -270,6 +271,8 @@ export interface ClientOptions {
   throwOnErrorDefault?: boolean;
   returnType?: ClientReturnType;
   validator?: ClientValidator;
+  client?: HttpClient;
+  importPath?: string;
   naming?: AffixNamingPatch;
   overrides?: AffixOverride[];
 }
