@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -200,25 +201,39 @@ impl Plugin for ZodPlugin {
     }
 
     fn warnings(&self, ctx: &PluginContext<'_>, selected: &[&str]) -> Result<Vec<String>> {
+        let options = ZodOptions::from_config(ctx.config)?;
+        let (_, findings) = render_zod(ctx, &options)?;
+        let path = &options.output.path;
+        let mut warnings: Vec<String> = findings
+            .into_iter()
+            .map(|finding| match finding {
+                Finding::OpenUnion(name) => format!(
+                    "{name} has a oneOf in an allOf whose other parts are not plain objects, so {path} writes its members open: it accepts a value that matches more than one of them"
+                ),
+                Finding::RecursiveUnion(name, target) => format!(
+                    "{name} has {target} in an allOf, a recursive oneOf that {path} cannot merge the other allOf parts into, so its strict members can reject a valid value with their keys"
+                ),
+            })
+            .collect();
         let ts_name = TsPlugin.name();
         if !ctx.config.plugins.is_on(ts_name) || selected.contains(&ts_name) {
-            return Ok(Vec::new());
+            return Ok(warnings);
         }
         let cycles = Cycles::new(&ctx.spec.schemas);
         if annotated_components(&ctx.spec.schemas, &cycles).is_empty() {
-            return Ok(Vec::new());
+            return Ok(warnings);
         }
-        let options = ZodOptions::from_config(ctx.config)?;
         let ts = TsOptions::from_config(ctx.config)?;
-        Ok(vec![format!(
+        warnings.push(format!(
             "{} imports its cycle types from {}, which the `{ts_name}` plugin writes, but `{ts_name}` is not in this run. Generate {} too or the import will not resolve",
             options.output.path, ts.output.path, ts.output.path
-        )])
+        ));
+        Ok(warnings)
     }
 
     fn generate(&self, ctx: &PluginContext<'_>) -> Result<Vec<OutputFile>> {
         let options = ZodOptions::from_config(ctx.config)?;
-        let body = render_zod(ctx, &options)?;
+        let (body, _) = render_zod(ctx, &options)?;
         Ok(vec![OutputFile {
             relative_path: PathBuf::from(options.output.path),
             contents: body,
@@ -234,7 +249,13 @@ fn annotated_components<'s>(schemas: &'s SchemaMap, cycles: &Cycles<'_>) -> Vec<
         .collect()
 }
 
-fn render_zod(plugin: &PluginContext<'_>, zod: &ZodOptions) -> Result<String> {
+#[derive(PartialEq, Eq)]
+enum Finding {
+    OpenUnion(String),
+    RecursiveUnion(String, String),
+}
+
+fn render_zod(plugin: &PluginContext<'_>, zod: &ZodOptions) -> Result<(String, Vec<Finding>)> {
     let spec = plugin.spec;
     let naming = plugin.naming;
     let output = &plugin.config.output;
@@ -261,6 +282,7 @@ fn render_zod(plugin: &PluginContext<'_>, zod: &ZodOptions) -> Result<String> {
     }
     let local_name = |name: &str| local_names[name].as_str();
 
+    let findings: RefCell<Vec<Finding>> = RefCell::new(Vec::new());
     let mut out = String::new();
     let _ = writeln!(out, "{}", zod.import_line(output));
     let types_on = plugin.config.plugins.is_on(TsPlugin.name());
@@ -314,6 +336,8 @@ fn render_zod(plugin: &PluginContext<'_>, zod: &ZodOptions) -> Result<String> {
             component: name,
             in_getter: false,
             inlined: None,
+            siblings: &[],
+            findings: &findings,
         };
         let expr = schema_to_zod(schema, ctx)?;
         let annotation = if annotated.contains(&name.as_str()) {
@@ -329,7 +353,7 @@ fn render_zod(plugin: &PluginContext<'_>, zod: &ZodOptions) -> Result<String> {
         out.push('\n');
     }
 
-    Ok(out)
+    Ok((out, findings.into_inner()))
 }
 
 #[derive(Clone, Copy)]
@@ -341,6 +365,24 @@ struct ZodCtx<'a> {
     in_getter: bool,
     mini: bool,
     inlined: Option<&'a InlineStack<'a>>,
+    siblings: &'a [&'a SchemaNode],
+    findings: &'a RefCell<Vec<Finding>>,
+}
+
+impl ZodCtx<'_> {
+    fn alone(self) -> Self {
+        Self {
+            siblings: &[],
+            ..self
+        }
+    }
+
+    fn report(&self, finding: Finding) {
+        let mut findings = self.findings.borrow_mut();
+        if !findings.contains(&finding) {
+            findings.push(finding);
+        }
+    }
 }
 
 struct InlineStack<'a> {
@@ -382,9 +424,21 @@ fn schema_to_zod(schema: &SchemaNode, ctx: ZodCtx<'_>) -> Result<String> {
                     target_schema,
                     ZodCtx {
                         inlined: Some(&inlined),
-                        ..ctx
+                        ..ctx.alone()
                     },
                 );
+            }
+            if !ctx.siblings.is_empty()
+                && let Some((target_name, target)) = ctx.cycles.resolved_schema(name)
+                && needs_siblings(target, &ctx)
+            {
+                if !ctx.cycles.is_circular(name) {
+                    return schema_to_zod(target, ctx);
+                }
+                ctx.report(Finding::RecursiveUnion(
+                    ctx.component.to_string(),
+                    target_name.to_string(),
+                ));
             }
             ref_expr(name, "", ctx)
         }
@@ -489,21 +543,47 @@ fn schema_to_zod(schema: &SchemaNode, ctx: ZodCtx<'_>) -> Result<String> {
             nullable,
             ..
         } => {
-            let inner = schema_to_zod(items, ctx)?;
+            let inner = schema_to_zod(items, ctx.alone())?;
             let mut expr = format!("z.array({inner}){}", length_checks(*length));
             if *nullable {
                 expr = format!("{expr}.nullable()");
             }
             expr
         }
-        SchemaNode::Object { .. } => object_to_zod(schema, ObjectStyle::Open, ctx)?,
+        SchemaNode::Object { .. } => object_to_zod(schema, ObjectStyle::Open, &[], ctx)?,
         SchemaNode::AllOf { items, nullable } => {
             if items.is_empty() {
                 return Ok("z.unknown()".into());
             }
-            let mut expr = schema_to_zod(&items[0], ctx)?;
-            for item in items.iter().skip(1) {
-                let next = schema_to_zod(item, ctx)?;
+            let siblings_of = |index: usize| -> Vec<&SchemaNode> {
+                ctx.siblings
+                    .iter()
+                    .copied()
+                    .chain(
+                        items
+                            .iter()
+                            .enumerate()
+                            .filter(|(other, _)| *other != index)
+                            .map(|(_, other)| other),
+                    )
+                    .collect()
+            };
+            let render = |index: usize| {
+                let siblings = siblings_of(index);
+                schema_to_zod(
+                    &items[index],
+                    ZodCtx {
+                        siblings: &siblings,
+                        ..ctx
+                    },
+                )
+            };
+            let parts = match absorbing_part(items, &ctx) {
+                Some(index) => vec![render(index)?],
+                None => (0..items.len()).map(render).collect::<Result<Vec<_>>>()?,
+            };
+            let mut expr = parts[0].clone();
+            for next in parts.iter().skip(1) {
                 expr = format!("z.intersection({expr}, {next})");
             }
             if *nullable {
@@ -525,22 +605,19 @@ fn schema_to_zod(schema: &SchemaNode, ctx: ZodCtx<'_>) -> Result<String> {
                 return Ok("z.never()".into());
             }
             let tags = member_tags(items, discriminator.as_ref(), &ctx);
-            let kind = union_kind(schema, &tags, &ctx);
-            let parts = items
-                .iter()
-                .zip(&tags)
-                .map(|(item, tag)| match (item, tag, discriminator) {
-                    (SchemaNode::Ref { name }, MemberTag::Narrow(values), Some(discriminator))
-                        if extendable(item, &ctx) =>
-                    {
-                        Ok(tagged_member(name, item, discriminator, values, kind, ctx))
+            let (kind, spreads) = match union_kind(schema, &tags, &ctx) {
+                UnionKind::StrictUnion => match sibling_spreads(&ctx)? {
+                    Some(spreads) => (UnionKind::StrictUnion, spreads),
+                    None => {
+                        if items.iter().any(|item| strictable(item, &ctx)) {
+                            ctx.report(Finding::OpenUnion(ctx.component.to_string()));
+                        }
+                        (UnionKind::Union, Vec::new())
                     }
-                    _ => match kind {
-                        UnionKind::StrictUnion => strict_member(item, ctx),
-                        _ => schema_to_zod(item, ctx),
-                    },
-                })
-                .collect::<Result<Vec<_>>>()?;
+                },
+                kind => (kind, Vec::new()),
+            };
+            let parts = union_members(items, &tags, discriminator.as_ref(), kind, &spreads, ctx)?;
             let members = parts.join(", ");
             let mut expr = match kind {
                 _ if parts.len() == 1 => members,
@@ -560,13 +637,51 @@ fn schema_to_zod(schema: &SchemaNode, ctx: ZodCtx<'_>) -> Result<String> {
     Ok(base)
 }
 
+fn union_members(
+    items: &[SchemaNode],
+    tags: &[MemberTag],
+    discriminator: Option<&Discriminator>,
+    kind: UnionKind<'_>,
+    spreads: &[String],
+    ctx: ZodCtx<'_>,
+) -> Result<Vec<String>> {
+    items
+        .iter()
+        .zip(tags)
+        .map(|(item, tag)| match (item, tag, discriminator) {
+            (SchemaNode::Ref { name }, MemberTag::Narrow(values), Some(discriminator))
+                if extendable(item, &ctx) =>
+            {
+                Ok(tagged_member(
+                    name,
+                    item,
+                    discriminator,
+                    values,
+                    kind,
+                    spreads,
+                    ctx,
+                ))
+            }
+            _ => match kind {
+                UnionKind::StrictUnion => strict_member(item, spreads, ctx),
+                _ => schema_to_zod(item, ctx),
+            },
+        })
+        .collect()
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ObjectStyle {
     Open,
     Strict,
 }
 
-fn object_to_zod(schema: &SchemaNode, style: ObjectStyle, ctx: ZodCtx<'_>) -> Result<String> {
+fn object_to_zod(
+    schema: &SchemaNode,
+    style: ObjectStyle,
+    spreads: &[String],
+    ctx: ZodCtx<'_>,
+) -> Result<String> {
     let SchemaNode::Object {
         properties,
         required,
@@ -577,7 +692,11 @@ fn object_to_zod(schema: &SchemaNode, style: ObjectStyle, ctx: ZodCtx<'_>) -> Re
     else {
         return schema_to_zod(schema, ctx);
     };
-    let mut fields = Vec::new();
+    let ctx = ctx.alone();
+    let mut fields: Vec<String> = spreads
+        .iter()
+        .map(|spread| format!("  ...{spread}"))
+        .collect();
     for (prop, prop_schema) in properties {
         let in_cycle = ctx.cycles.property_kind(ctx.component, prop_schema) != CycleKind::None;
         let field_ctx = ZodCtx {
@@ -715,6 +834,7 @@ fn tagged_member(
     discriminator: &Discriminator,
     values: &[EnumValue],
     kind: UnionKind<'_>,
+    spreads: &[String],
     ctx: ZodCtx<'_>,
 ) -> String {
     let literals: Vec<String> = values.iter().map(EnumValue::literal).collect();
@@ -722,18 +842,34 @@ fn tagged_member(
         [one] => format!("z.literal({one})"),
         many => format!("z.literal([{}])", many.join(", ")),
     };
-    let shape = format!(
-        "{{ {}: {literal} }}",
-        property_key(&discriminator.property_name)
-    );
+    let field = format!("{}: {literal}", property_key(&discriminator.property_name));
+    let strict =
+        kind == UnionKind::StrictUnion && object_arm(item, &ctx).is_some_and(|arm| arm.closed());
+    if strict && (ctx.mini || !spreads.is_empty()) {
+        return strict_spread(name, spreads, Some(&field), ctx);
+    }
+    let shape = format!("{{ {field} }}");
     if ctx.mini {
         let base = ctx.zod.schema_name_for(ctx.naming, name);
         return lazy(format!("z.extend({base}, {shape})"), ctx);
     }
-    let strict =
-        kind == UnionKind::StrictUnion && object_arm(item, &ctx).is_some_and(|arm| arm.closed());
     let strictness = if strict { ".strict()" } else { "" };
     ref_expr(name, &format!(".extend({shape}){strictness}"), ctx)
+}
+
+fn strict_spread(name: &str, spreads: &[String], field: Option<&str>, ctx: ZodCtx<'_>) -> String {
+    let target = ctx
+        .cycles
+        .resolved_schema(name)
+        .map_or(name, |(target, _)| target);
+    let own = format!("{}.shape", ctx.zod.schema_name_for(ctx.naming, target));
+    let entries: Vec<String> = spreads
+        .iter()
+        .chain([&own])
+        .map(|spread| format!("...{spread}"))
+        .chain(field.map(str::to_string))
+        .collect();
+    lazy(format!("z.strictObject({{ {} }})", entries.join(", ")), ctx)
 }
 
 struct ObjectArm<'s> {
@@ -786,15 +922,167 @@ fn resolve<'s>(schema: &'s SchemaNode, ctx: &ZodCtx<'s>) -> Option<&'s SchemaNod
     }
 }
 
-fn strict_member(item: &SchemaNode, ctx: ZodCtx<'_>) -> Result<String> {
+fn strict_member(item: &SchemaNode, spreads: &[String], ctx: ZodCtx<'_>) -> Result<String> {
     match object_arm(item, &ctx).filter(ObjectArm::closed) {
-        Some(ObjectArm { via_ref: None, .. }) => object_to_zod(item, ObjectStyle::Strict, ctx),
+        Some(ObjectArm { via_ref: None, .. }) if spreads.is_empty() => {
+            object_to_zod(item, ObjectStyle::Strict, &[], ctx)
+        }
+        Some(ObjectArm { via_ref: None, .. }) => Ok(lazy(
+            object_to_zod(item, ObjectStyle::Strict, spreads, ctx)?,
+            ctx,
+        )),
         Some(
             arm @ ObjectArm {
                 via_ref: Some(name),
                 ..
             },
-        ) if !arm.nullable() => Ok(ref_expr(name, ".strict()", ctx)),
+        ) if !arm.nullable() => {
+            if ctx.mini || !spreads.is_empty() {
+                Ok(strict_spread(name, spreads, None, ctx))
+            } else {
+                Ok(ref_expr(name, ".strict()", ctx))
+            }
+        }
         _ => schema_to_zod(item, ctx),
     }
+}
+
+fn strictable(item: &SchemaNode, ctx: &ZodCtx<'_>) -> bool {
+    object_arm(item, ctx)
+        .filter(ObjectArm::closed)
+        .is_some_and(|arm| !arm.nullable())
+}
+
+fn needs_siblings(schema: &SchemaNode, ctx: &ZodCtx<'_>) -> bool {
+    match schema {
+        SchemaNode::Ref { name } if !ctx.cycles.is_circular(name) => ctx
+            .cycles
+            .resolved_schema(name)
+            .is_some_and(|(_, target)| needs_siblings(target, ctx)),
+        SchemaNode::OneOf {
+            items,
+            discriminator,
+            ..
+        }
+        | SchemaNode::AnyOf {
+            items,
+            discriminator,
+            ..
+        } => {
+            let tags = member_tags(items, discriminator.as_ref(), ctx);
+            let strict = union_kind(schema, &tags, ctx) == UnionKind::StrictUnion
+                && items.iter().any(|item| strictable(item, ctx));
+            strict || items.iter().any(|item| needs_siblings(item, ctx))
+        }
+        SchemaNode::AllOf { items, .. } => items.iter().any(|item| needs_siblings(item, ctx)),
+        _ => false,
+    }
+}
+
+fn sibling_spreads(ctx: &ZodCtx<'_>) -> Result<Option<Vec<String>>> {
+    if !ctx.siblings.iter().all(|sibling| mergeable(sibling, ctx)) {
+        return Ok(None);
+    }
+    let mut spreads = Vec::new();
+    for sibling in ctx.siblings {
+        push_spreads(sibling, ctx, &mut spreads)?;
+    }
+    Ok(Some(spreads))
+}
+
+fn mergeable(part: &SchemaNode, ctx: &ZodCtx<'_>) -> bool {
+    match part {
+        SchemaNode::Unknown { .. } => true,
+        SchemaNode::AllOf {
+            items,
+            nullable: false,
+        } => items.iter().all(|item| mergeable(item, ctx)),
+        SchemaNode::Ref { name } if !ctx.cycles.is_circular(name) => {
+            match ctx.cycles.resolved_schema(name) {
+                Some((_, schema @ SchemaNode::AllOf { .. })) => mergeable(schema, ctx),
+                Some((_, SchemaNode::Object { .. })) => {
+                    object_arm(part, ctx).is_some_and(|arm| arm.closed() && !arm.nullable())
+                }
+                _ => false,
+            }
+        }
+        SchemaNode::Object {
+            properties,
+            additional_properties: None,
+            nullable: false,
+            ..
+        } => properties
+            .values()
+            .all(|property| ctx.cycles.property_kind(ctx.component, property) == CycleKind::None),
+        _ => false,
+    }
+}
+
+fn push_spreads(part: &SchemaNode, ctx: &ZodCtx<'_>, spreads: &mut Vec<String>) -> Result<()> {
+    match part {
+        SchemaNode::AllOf { items, .. } => {
+            for item in items {
+                push_spreads(item, ctx, spreads)?;
+            }
+        }
+        SchemaNode::Ref { name } => {
+            if let Some((target, schema)) = ctx.cycles.resolved_schema(name) {
+                if matches!(schema, SchemaNode::AllOf { .. }) {
+                    return push_spreads(schema, ctx, spreads);
+                }
+                spreads.push(format!(
+                    "{}.shape",
+                    ctx.zod.schema_name_for(ctx.naming, target)
+                ));
+            }
+        }
+        SchemaNode::Object { .. } => {
+            let object = object_to_zod(part, ObjectStyle::Open, &[], *ctx)?;
+            spreads.push(format!("{object}.shape"));
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn absorbs(schema: &SchemaNode, ctx: &ZodCtx<'_>) -> bool {
+    match schema {
+        SchemaNode::Ref { name } if !ctx.cycles.is_circular(name) => ctx
+            .cycles
+            .resolved_schema(name)
+            .is_some_and(|(_, target)| absorbs(target, ctx)),
+        SchemaNode::OneOf {
+            items,
+            discriminator,
+            nullable: false,
+        }
+        | SchemaNode::AnyOf {
+            items,
+            discriminator,
+            nullable: false,
+        } => {
+            let tags = member_tags(items, discriminator.as_ref(), ctx);
+            union_kind(schema, &tags, ctx) == UnionKind::StrictUnion
+                && items
+                    .iter()
+                    .all(|item| strictable(item, ctx) || absorbs(item, ctx))
+        }
+        SchemaNode::AllOf {
+            items,
+            nullable: false,
+        } => absorbing_part(items, ctx).is_some(),
+        _ => false,
+    }
+}
+
+fn absorbing_part(items: &[SchemaNode], ctx: &ZodCtx<'_>) -> Option<usize> {
+    if !ctx.siblings.iter().all(|sibling| mergeable(sibling, ctx)) {
+        return None;
+    }
+    let index = items.iter().position(|item| absorbs(item, ctx))?;
+    items
+        .iter()
+        .enumerate()
+        .all(|(other, item)| other == index || mergeable(item, ctx))
+        .then_some(index)
 }
