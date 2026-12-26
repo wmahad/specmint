@@ -315,8 +315,8 @@ paths:
 fn a_picked_server_no_plugin_uses_is_reported_with_an_import_path() {
     let mut parsed = spec(PETSTORE);
     parsed.base_url = Some("https://api.test".into());
-    let run = |client: serde_json::Value, selected: &[&str]| {
-        let cfg = config(json!({ "plugins": { "ts": true, "client": client } }));
+    let run_with = |client: serde_json::Value, msw: serde_json::Value, selected: &[&str]| {
+        let cfg = config(json!({ "plugins": { "ts": true, "client": client, "msw": msw } }));
         let naming = specmint::naming::Naming::new(cfg.naming.clone()).unwrap();
         let ctx = PluginContext {
             config: &cfg,
@@ -325,13 +325,17 @@ fn a_picked_server_no_plugin_uses_is_reported_with_an_import_path() {
         };
         ClientPlugin.warnings(&ctx, selected).unwrap()
     };
+    let run = |client, selected: &[&str]| run_with(client, json!(true), selected);
     let custom = json!({ "importPath": "../client" });
-    assert_eq!(
-        run(custom.clone(), &["ts", "client"]),
-        [
-            "adapter.server picks https://api.test, which nothing uses, because plugins.client.importPath replaces the runtime it is written into; set the base URL in ../client instead"
-        ]
-    );
+    let unused = [
+        "adapter.server picks https://api.test, which nothing uses, because plugins.client.importPath replaces the runtime it is written into; set the base URL in ../client instead",
+    ];
+    assert_eq!(run(custom.clone(), &["ts", "client"]), unused);
+    let everything = ["ts", "client", "msw"];
+    let own_url = json!({ "baseURL": "http://localhost" });
+    assert_eq!(run_with(custom.clone(), own_url, &everything), unused);
+    let any_url = json!({ "baseURL": "*" });
+    assert!(run_with(custom.clone(), any_url, &everything).is_empty());
     assert!(run(custom, &["ts", "client", "msw"]).is_empty());
     assert!(run(json!(true), &["ts", "client"]).is_empty());
 }

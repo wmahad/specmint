@@ -255,7 +255,7 @@ export async function client<TResponses, ThrowOnError extends boolean = true, TH
   if (!response.ok && config.throwOnError) {
     throw Object.assign(new Error(`${config.method} ${url} failed with status ${status}`), { status, data: body });
   }
-  const result = response.ok ? { data: body, error: undefined } : { data: undefined, error: body };
+  const result = response.ok ? { data: body, error: undefined } : { data: undefined, error: body ?? { status, statusText: response.statusText } };
   return { status, ...result } as RequestResult<TResponses, ThrowOnError, THeaders, TInvalid>;
 }
 

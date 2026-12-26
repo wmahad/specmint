@@ -35,6 +35,18 @@ use specmint_plugin_zod::{
 
 pub struct ClientPlugin;
 
+fn msw_takes_the_server(config: &Config) -> Result<bool> {
+    #[derive(Deserialize)]
+    struct MswBase {
+        #[serde(rename = "baseURL")]
+        base_url: Option<String>,
+    }
+    let msw = config.plugins.section::<MswBase>("msw")?;
+    Ok(msw
+        .and_then(|msw| msw.base_url)
+        .is_none_or(|url| url == "*"))
+}
+
 const RUNTIME_DIR: &str = ".specmint";
 
 const RUNTIME: [(&str, &str); 5] = [
@@ -710,7 +722,7 @@ impl Plugin for ClientPlugin {
             .map(|operation| trace_warning(runtime, &operation.operation_id))
             .collect();
         if let (ClientRuntime::Custom(import_path), Some(server)) = (runtime, &ctx.spec.base_url)
-            && !selected.contains(&"msw")
+            && !(selected.contains(&"msw") && msw_takes_the_server(ctx.config)?)
         {
             warnings.push(format!(
                 "adapter.server picks {server}, which nothing uses, because plugins.client.importPath replaces the runtime it is written into; set the base URL in {import_path} instead"

@@ -163,10 +163,6 @@ pub fn outputs_exist(output_dir: &Path, relative_files: &[PathBuf]) -> bool {
         .all(|rel| output_dir.join(rel).is_file())
 }
 
-pub fn relative_import(output: &OutputConfig, file: &str) -> String {
-    import_between(output, "", file)
-}
-
 pub fn file_in(dir: &str, name: &str) -> String {
     let dir = dir.trim_end_matches('/');
     if dir.is_empty() || dir == "." {

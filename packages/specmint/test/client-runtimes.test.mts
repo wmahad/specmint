@@ -309,6 +309,8 @@ for (const returnType of ["full", "data", "plain"]) {
       assert.equal(seen[0].url, "/api/pet/4?fields=a%2Cb");
       await assert.rejects(api.getPet({ path: { petId: 2 } }), (error: Error & { status?: number }) => error.status === 404);
       assert.equal((await api.getPet({ path: { petId: 2 }, throwOnError: false })).status, 404);
+      const empty = await api.getPet({ path: { petId: 5 }, throwOnError: false });
+      assert.deepEqual([empty.data, empty.error], [undefined, { status: 404, statusText: "Not Found" }]);
     });
   }
 }
@@ -450,6 +452,10 @@ async function petServer(): Promise<{ origin: string; seen: Seen[] }> {
         response.end(JSON.stringify(value));
       };
       if (request.url === "/api/pet/2") return json(404, { code: 404, message: "no pet 2" });
+      if (request.url === "/api/pet/5") {
+        response.writeHead(404);
+        return response.end();
+      }
       if (request.url === "/api/pet/3") return json(200, { id: 3, name: 7, photoUrls: [] });
       if (request.url?.startsWith("/api/pet/4")) {
         response.writeHead(200, { "content-type": "application/json" });
