@@ -12,6 +12,11 @@ export type RootBarrel = false | RootBarrelOptions;
 export type BarrelType = "named" | "all";
 export type Validation = boolean | "strict";
 export type DiscriminatorMode = "preserve" | "propagate";
+export type DateType = "string" | "date";
+export type IntegerType = "number" | "bigint";
+export type UnknownType = "unknown" | "any";
+export type EnumPlacement = "inline" | "root";
+export type PathParamsCasing = "camelcase";
 export type CaseStyle = "PascalCase" | "CamelCase" | "SnakeCase";
 export type EnumMemberStrategy = "kubbCompat" | "case" | "preserve";
 export type OverrideKind = "schemaName" | "operationId";
@@ -165,6 +170,20 @@ export interface RootBarrelOptions {
 export interface AdapterConfig {
   validate?: Validation;
   discriminator?: DiscriminatorMode;
+  dateType?: DateType;
+  integerType?: IntegerType;
+  unknownType?: UnknownType;
+  emptySchemaType?: UnknownType;
+  contentType?: string;
+  server?: ServerSelection;
+  enums?: EnumPlacement;
+  pathParamsCasing?: PathParamsCasing;
+}
+export interface ServerSelection {
+  index?: number;
+  variables?: {
+    [k: string]: string | undefined;
+  };
 }
 export interface NamingConfig {
   schema?: IdentNamingRule;

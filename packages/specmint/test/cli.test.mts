@@ -173,6 +173,7 @@ test("validate exits 1 and names each problem with its location", () => {
   assert.deepEqual(stderr.trim().split("\n"), [
     'error: duplicate operationId `listPets` (at paths["/owners"].get.operationId)',
     'error: unresolved $ref `#/components/schemas/Owner` (no components/schemas/Owner) (at paths["/owners"].get.responses["200"].content["application/json"].schema)',
+    'note: several operations have the operationId `listPets`, so the names of the later ones get a number, such as `ListPetsStatus200_2` (at paths["/owners"].get)',
     `specmint: ${spec} has 2 problem(s)`,
   ]);
 });
@@ -269,6 +270,7 @@ test("generate prints spec problems, then plugin warnings, then notes", () => {
     'warning: duplicate operationId `listPets` (at paths["/owners"].get.operationId)',
     "warning: zod.ts imports its cycle types from types.ts, which the `ts` plugin writes, but `ts` is not in this run. Generate types.ts too or the import will not resolve",
     "note: $ref `#/components/schemas/Pet` inside example data is literal; OpenAPI doesn't follow it (at components.schemas.Pet.example)",
+    'note: several operations have the operationId `listPets`, so the names of the later ones get a number, such as `ListPetsStatus200_2` (at paths["/owners"].get)',
   ]);
 });
 
@@ -297,6 +299,7 @@ test("validate prints plugin warnings between spec problems and notes without ch
     'error: duplicate operationId `listFlags` (at paths["/others"].get.operationId)',
     flagWarning,
     flagNote,
+    'note: several operations have the operationId `listFlags`, so the names of the later ones get a number, such as `ListFlagsStatus200_2` (at paths["/others"].get)',
     `specmint: ${path.join(brokenDir, "settings", "spec.yaml")} has 1 problem(s)`,
   ]);
 });

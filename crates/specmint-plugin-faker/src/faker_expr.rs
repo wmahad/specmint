@@ -7,6 +7,7 @@ use specmint::adapter::{
     Constraints, Discriminator, EnumValue, MemberTag, NumberBounds, PrimitiveKind, SchemaMap,
     SchemaNode, fixed_values,
 };
+use specmint::config::Mapped;
 use specmint::cycles::{CycleKind, Cycles, resolve_ref_name, schema_is_array};
 use specmint::naming::{Naming, object_key, property_key, quote, regex_literal};
 use specmint_plugin_ts::{SchemaTypeNames, TagType};
@@ -146,7 +147,8 @@ pub fn faker_expr(
             format,
             constraints,
             ..
-        } => primitive_faker(*primitive, format.as_deref(), constraints, ctx),
+        } => mapped_faker(*primitive, format.as_deref(), constraints, ctx)
+            .unwrap_or_else(|| primitive_faker(*primitive, format.as_deref(), constraints, ctx)),
         SchemaNode::Enum { values, .. } => {
             let literals = enum_literal_list(values);
             match ctx.type_path {
@@ -463,6 +465,32 @@ fn merge_allof_for_faker(
         out.push(expr);
     }
     out
+}
+
+fn mapped_faker(
+    primitive: PrimitiveKind,
+    format: Option<&str>,
+    constraints: &Constraints,
+    ctx: FakerCtx<'_>,
+) -> Option<String> {
+    if ctx.schema_types.mapping().mapped(primitive, format)? == Mapped::Date {
+        return Some(any_date());
+    }
+    let bounds = &constraints.number;
+    let min = match (bounds.minimum, bounds.exclusive_minimum) {
+        (Some(min), _) => min.ceil(),
+        (None, Some(over)) => over.floor() + 1.0,
+        (None, None) => 0.0,
+    };
+    let max = match (bounds.maximum, bounds.exclusive_maximum) {
+        (Some(max), _) => max.floor(),
+        (None, Some(under)) => under.ceil() - 1.0,
+        (None, None) => min.max(0.0) + 1_000_000.0,
+    };
+    Some(format!(
+        "faker.number.bigInt({{ min: {min}n, max: {}n }})",
+        max.max(min)
+    ))
 }
 
 fn primitive_faker(
@@ -895,6 +923,9 @@ fn faker_expr_for_property(
     };
     if ctx.schema_types.binary_as_blob() && format.as_deref() == Some("binary") {
         return faker_expr(schema, naming, schemas, ctx);
+    }
+    if let Some(expr) = mapped_faker(*primitive, format.as_deref(), constraints, ctx) {
+        return expr;
     }
     let schema_decides = format.is_some() || constraints.pattern.is_some();
     let inferred = match primitive {

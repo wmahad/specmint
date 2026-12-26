@@ -1,5 +1,6 @@
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 
 pub type SchemaMap = IndexMap<String, SchemaNode>;
 
@@ -10,6 +11,97 @@ pub struct ParsedSpec {
     pub operations: Vec<OperationNode>,
     #[serde(default)]
     pub security_schemes: SecuritySchemes,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub servers: Vec<ServerNode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+}
+
+impl ParsedSpec {
+    pub fn any_schema(&self, test: &dyn Fn(&SchemaNode) -> bool) -> bool {
+        let operation_schemas = self.operations.iter().flat_map(|op| {
+            op.parameters
+                .iter()
+                .map(|param| &param.schema)
+                .chain(op.request_body.iter())
+                .chain(op.responses.values())
+                .chain(
+                    op.request_content
+                        .iter()
+                        .chain(op.response_content.values().flatten())
+                        .filter_map(|content| content.schema.as_ref()),
+                )
+                .chain(op.response_headers.values().flatten().map(|h| &h.schema))
+        });
+        self.schemas
+            .values()
+            .chain(operation_schemas)
+            .any(|schema| schema.any_node(test))
+    }
+}
+
+impl SchemaNode {
+    pub fn children(&self) -> Vec<&SchemaNode> {
+        match self {
+            SchemaNode::Object {
+                properties,
+                additional_properties,
+                ..
+            } => properties
+                .values()
+                .chain(additional_properties.as_deref())
+                .collect(),
+            SchemaNode::Array { items, .. } => vec![items],
+            SchemaNode::AllOf { items, .. }
+            | SchemaNode::OneOf { items, .. }
+            | SchemaNode::AnyOf { items, .. } => items.iter().collect(),
+            SchemaNode::Ref { .. }
+            | SchemaNode::Primitive { .. }
+            | SchemaNode::Enum { .. }
+            | SchemaNode::Unknown { .. } => Vec::new(),
+        }
+    }
+
+    pub fn any_node(&self, test: &dyn Fn(&SchemaNode) -> bool) -> bool {
+        test(self)
+            || self
+                .children()
+                .into_iter()
+                .any(|child| child.any_node(test))
+    }
+
+    pub fn reaches(&self, schemas: &SchemaMap, test: &dyn Fn(&SchemaNode) -> bool) -> bool {
+        let mut seen = HashSet::new();
+        let mut pending = vec![self];
+        while let Some(schema) = pending.pop() {
+            if test(schema) {
+                return true;
+            }
+            match schema {
+                SchemaNode::Ref { name } => {
+                    if seen.insert(name.as_str()) {
+                        pending.extend(schemas.get(name));
+                    }
+                }
+                other => pending.extend(other.children()),
+            }
+        }
+        false
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerNode {
+    pub url: String,
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub variables: IndexMap<String, ServerVariable>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerVariable {
+    pub default: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed: Vec<String>,
 }
 
 pub type SecurityRequirement = IndexMap<String, Vec<String>>;
@@ -87,6 +179,16 @@ impl OperationNode {
         default_content(&self.request_content)
     }
 
+    pub fn code_path(&self) -> String {
+        self.parameters
+            .iter()
+            .filter(|param| param.location == ParameterLocation::Path)
+            .filter_map(|param| Some((param.spec_name.as_deref()?, param.name.as_str())))
+            .fold(self.path.clone(), |path, (spec_name, name)| {
+                path.replace(&format!("{{{spec_name}}}"), &format!("{{{name}}}"))
+            })
+    }
+
     pub fn default_response_content(&self, code: &str) -> Option<&MediaContent> {
         let contents = self.response_content.get(code)?;
         self.status_content(code)
@@ -129,6 +231,8 @@ pub struct MediaContent {
     pub examples: Vec<MediaExample>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schema_example: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub identical_components: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -170,6 +274,17 @@ impl MediaType {
         let essence = content_type.split(';').next().unwrap_or_default();
         Self {
             essence: essence.trim().to_ascii_lowercase(),
+        }
+    }
+
+    pub fn covers(&self, other: &MediaType) -> bool {
+        match self.essence().split_once('/') {
+            Some(("*", "*")) => true,
+            Some((kind, "*")) => other
+                .essence()
+                .split_once('/')
+                .is_some_and(|(wanted, _)| wanted == kind),
+            _ => self == other,
         }
     }
 
@@ -221,6 +336,8 @@ pub struct ParameterNode {
     pub allow_reserved: bool,
     #[serde(default)]
     pub content_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec_name: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub examples: Vec<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

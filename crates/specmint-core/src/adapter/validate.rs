@@ -10,6 +10,8 @@ use crate::adapter::discriminator::{
     property_kind, resolve, usable_value,
 };
 use crate::adapter::model::{EnumValue, ParsedSpec, PrimitiveKind, SchemaMap, SchemaNode};
+use crate::adapter::parse::synthesize_operation_id;
+use crate::config::Validation;
 use crate::naming::{Naming, is_identifier_name};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -158,12 +160,17 @@ pub(crate) fn validate_located(spec: &OpenAPI, doc: &Value, origins: &Origins) -
     findings
 }
 
-pub fn naming_problems(naming: &Naming) -> Vec<SpecProblem> {
-    naming
-        .collisions()
-        .iter()
-        .map(|collision| SpecProblem::new(collision.message(), collision.location()))
-        .collect()
+pub fn naming_findings(naming: &Naming, validate: Validation) -> SpecFindings {
+    let mut findings = SpecFindings::default();
+    for collision in naming.collisions() {
+        let (message, location) = (collision.message(), collision.location());
+        if validate == Validation::Off || collision.repeats_operation_id() {
+            findings.notes.push(SpecNote::new(message, location));
+        } else {
+            findings.problems.push(SpecProblem::new(message, location));
+        }
+    }
+    findings
 }
 
 pub fn problems_message(problems: &[SpecProblem]) -> String {
@@ -198,15 +205,35 @@ pub fn operation_location(path: &str, method: &str) -> String {
 
 fn check_duplicate_operation_ids(spec: &OpenAPI, problems: &mut Vec<SpecProblem>) {
     let mut seen = BTreeSet::new();
+    let mut reported: BTreeMap<String, usize> = BTreeMap::new();
     for (path, method, op) in spec.operations() {
-        let Some(id) = op.operation_id.as_deref() else {
-            continue;
-        };
-        if !seen.insert(id.to_string()) {
-            problems.push(SpecProblem::new(
+        let location = operation_location(path, method);
+        let (id, message, location) = match &op.operation_id {
+            Some(id) => (
+                id.clone(),
                 format!("duplicate operationId `{id}`"),
-                key(&operation_location(path, method), "operationId"),
-            ));
+                key(&location, "operationId"),
+            ),
+            None => {
+                let id = synthesize_operation_id(method, path);
+                let message = format!(
+                    "duplicate operationId `{id}`, which this operation gets from its method and path because it declares none"
+                );
+                (id, message, location)
+            }
+        };
+        if seen.insert(id.clone()) {
+            continue;
+        }
+        match reported.get(&id) {
+            Some(first) => problems[*first].message.push_str(&format!(
+                ", also repeated by {} {path}",
+                method.to_ascii_uppercase()
+            )),
+            None => {
+                reported.insert(id, problems.len());
+                problems.push(SpecProblem::new(message, location));
+            }
         }
     }
 }

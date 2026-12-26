@@ -5,6 +5,7 @@ use specmint::adapter::{
     Constraints, EnumValue, LengthBounds, MemberTag, NumberBounds, PrimitiveKind, SchemaMap,
     SchemaNode,
 };
+use specmint::config::{Mapped, TypeMapping};
 
 const MAX_DEPTH: usize = 64;
 
@@ -114,6 +115,8 @@ fn check(
 pub struct Typing {
     pub ts_enums: bool,
     pub required_keys: bool,
+    pub mapping: TypeMapping,
+    pub bigint: bool,
 }
 
 pub struct Literal {
@@ -152,6 +155,7 @@ struct Members<'a> {
     tags: Vec<&'a str>,
     fallbacks: Vec<(&'a IndexMap<String, SchemaNode>, Option<&'a SchemaNode>)>,
     open: bool,
+    mapped: Option<Mapped>,
 }
 
 impl<'a> Writer<'a> {
@@ -170,6 +174,12 @@ impl<'a> Writer<'a> {
                 format!("[{}]", entries.join(","))
             }
             Value::Object(fields) => self.write_object(fields, &members, depth),
+            Value::String(_) if members.mapped == Some(Mapped::Date) => {
+                format!("new Date({value})")
+            }
+            Value::Number(_) if members.mapped == Some(Mapped::Bigint) => {
+                format!("BigInt(\"{value}\")")
+            }
             _ => value.to_string(),
         }
     }
@@ -256,7 +266,9 @@ impl<'a> Writer<'a> {
             SchemaNode::Array { items, .. } => members.items = Some(items),
             SchemaNode::Enum { .. } => self.asserted |= self.typing.ts_enums,
             SchemaNode::Unknown { .. } => members.open = true,
-            SchemaNode::Primitive { .. } => {}
+            SchemaNode::Primitive { .. } => {
+                members.mapped = members.mapped.or(self.typing.mapping.of(schema));
+            }
             SchemaNode::AllOf { items, .. } => {
                 for item in items {
                     self.gather(value, item, members, depth + 1);

@@ -328,6 +328,9 @@ fn a_rerun_prints_problems_then_plugin_warnings_then_notes() {
             err(
                 "note: $ref `#/components/schemas/Pet` inside example data is literal; OpenAPI doesn't follow it (at components.schemas.Pet.example)"
             ),
+            err(
+                r#"note: several operations have the operationId `listPets`, so the names of the later ones get a number, such as `ListPetsStatus200_2` (at paths["/owners"].get)"#
+            ),
             out("gen/zod.ts"),
         ]
     );
