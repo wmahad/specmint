@@ -1,0 +1,215 @@
+openapi: 3.0.3
+info: { title: discriminator-edges, version: "1" }
+paths: {}
+components:
+  schemas:
+    Level:
+      oneOf:
+        - $ref: "#/components/schemas/LowLevel"
+        - $ref: "#/components/schemas/HighLevel"
+      discriminator:
+        propertyName: level
+    MappedLevel:
+      oneOf:
+        - $ref: "#/components/schemas/LowLevel"
+        - $ref: "#/components/schemas/HighLevel"
+      discriminator:
+        propertyName: level
+        mapping:
+          "1": "#/components/schemas/LowLevel"
+          "2": "#/components/schemas/HighLevel"
+    LowLevel:
+      type: object
+      required: [level]
+      properties:
+        level: { type: integer }
+        low: { type: boolean }
+    HighLevel:
+      type: object
+      required: [level]
+      properties:
+        level: { type: integer }
+        high: { type: boolean }
+    Creature:
+      oneOf:
+        - $ref: "#/components/schemas/Mammal"
+        - $ref: "#/components/schemas/Bird"
+      discriminator:
+        propertyName: kind
+    Mammal:
+      oneOf:
+        - $ref: "#/components/schemas/Dog"
+        - $ref: "#/components/schemas/Cat"
+    Dog:
+      type: object
+      required: [kind, bark]
+      properties:
+        kind: { type: string, enum: [dog] }
+        bark: { type: boolean }
+    Cat:
+      type: object
+      required: [kind, meow]
+      properties:
+        kind: { type: string, enum: [cat] }
+        meow: { type: boolean }
+    Bird:
+      type: object
+      required: [kind, wings]
+      properties:
+        kind: { type: string }
+        wings: { type: integer }
+    Wild:
+      oneOf:
+        - $ref: "#/components/schemas/Pack"
+        - $ref: "#/components/schemas/Hawk"
+      discriminator:
+        propertyName: kind
+    Pack:
+      oneOf:
+        - $ref: "#/components/schemas/Wolf"
+        - $ref: "#/components/schemas/Fox"
+    Wolf:
+      type: object
+      properties:
+        kind: { type: string, enum: [wolf] }
+        howl: { type: boolean }
+    Fox:
+      type: object
+      properties:
+        kind: { type: string, enum: [fox] }
+        den: { type: string }
+    Hawk:
+      type: object
+      required: [kind]
+      properties:
+        kind: { type: string }
+        talons: { type: integer }
+    Thing:
+      oneOf:
+        - $ref: "#/components/schemas/Gadget"
+        - $ref: "#/components/schemas/Rock"
+      discriminator:
+        propertyName: kind
+    Gadget:
+      oneOf:
+        - $ref: "#/components/schemas/Plain"
+        - $ref: "#/components/schemas/Fancy"
+    Plain:
+      type: object
+      required: [kind]
+      properties:
+        kind: { type: string }
+    Fancy:
+      type: object
+      required: [kind]
+      properties:
+        kind: { type: string }
+        sparkle: { type: boolean }
+    Rock:
+      type: object
+      required: [kind]
+      properties:
+        kind: { type: string }
+    Left:
+      type: object
+      required: [k]
+      discriminator:
+        propertyName: k
+        mapping:
+          a: "#/components/schemas/Both"
+      properties:
+        k: { type: string }
+    Right:
+      type: object
+      required: [k]
+      discriminator:
+        propertyName: k
+        mapping:
+          b: "#/components/schemas/Both"
+      properties:
+        k: { type: string }
+    Both:
+      allOf:
+        - $ref: "#/components/schemas/Left"
+        - $ref: "#/components/schemas/Right"
+    Twin:
+      oneOf:
+        - $ref: "#/components/schemas/Alpha"
+        - $ref: "#/components/schemas/Beta"
+      discriminator:
+        propertyName: t
+        mapping:
+          Alpha: "#/components/schemas/Beta"
+    Alpha:
+      type: object
+      required: [t]
+      properties:
+        t: { type: string }
+    Beta:
+      type: object
+      required: [t]
+      properties:
+        t: { type: string }
+    Machine:
+      type: object
+      required: [kind]
+      discriminator:
+        propertyName: kind
+        mapping:
+          truck: "#/components/schemas/Truck"
+      properties:
+        kind: { type: string }
+        wheels: { type: integer }
+    Truck:
+      allOf:
+        - $ref: "#/components/schemas/Machine"
+      required: [load]
+      properties:
+        load: { type: integer }
+    Car:
+      allOf:
+        - $ref: "#/components/schemas/Machine"
+        - type: object
+          properties:
+            seats: { type: integer }
+    Sedan:
+      allOf:
+        - $ref: "#/components/schemas/Car"
+        - type: object
+          properties:
+            trunk: { type: integer }
+    Fleet:
+      oneOf:
+        - $ref: "#/components/schemas/Truck"
+        - $ref: "#/components/schemas/Car"
+        - $ref: "#/components/schemas/Sedan"
+      discriminator:
+        propertyName: kind
+    Signal:
+      oneOf:
+        - $ref: "#/components/schemas/Ping"
+        - type: object
+          properties:
+            kind: { type: string, enum: [burst] }
+            power: { type: integer }
+        - type: object
+          required: [kind]
+          properties:
+            kind: { type: string, enum: [steady] }
+            amount: { type: integer }
+      discriminator:
+        propertyName: kind
+    Ping:
+      type: object
+      required: [kind]
+      properties:
+        kind: { type: string }
+        echo: { type: string }
+    Loose:
+      oneOf:
+        - $ref: "#/components/schemas/Ping"
+        - type: object
+          properties:
+            other: { type: string }
+      discriminator:
+        propertyName: kind

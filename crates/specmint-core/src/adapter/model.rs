@@ -299,6 +299,17 @@ pub enum EnumValue {
     Null,
 }
 
+impl EnumValue {
+    pub fn literal(&self) -> String {
+        match self {
+            EnumValue::String(value) => crate::naming::quote(value),
+            EnumValue::Number(value) => value.to_string(),
+            EnumValue::Bool(value) => value.to_string(),
+            EnumValue::Null => "null".into(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum PrimitiveKind {

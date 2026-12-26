@@ -6,16 +6,16 @@ use openapiv3::{
 };
 use serde_json::Value;
 
-use crate::adapter::discriminator::narrow_inherited_children;
+use crate::adapter::discriminator::{InheritedConflict, narrow_inherited_children};
 use crate::adapter::model::*;
 use crate::adapter::validate::{
-    SpecFindings, discriminator_findings, problems_message, validate_openapi,
+    SpecFindings, discriminator_findings, inheritance_problems, problems_message, validate_openapi,
 };
 use crate::config::Validation;
 use crate::error::{Error, Result};
 
 pub fn parse_openapi(bytes: &[u8]) -> Result<ParsedSpec> {
-    convert_spec(load_openapi(bytes)?)
+    Ok(convert_spec_reporting(load_openapi(bytes)?)?.0)
 }
 
 pub fn parse_and_validate(
@@ -27,8 +27,9 @@ pub fn parse_and_validate(
         Validation::Off => SpecFindings::default(),
         Validation::Warn | Validation::Strict => validate_openapi(&spec, &doc),
     };
-    let parsed = convert_spec(spec)?;
+    let (parsed, conflicts) = convert_spec_reporting(spec)?;
     if validation != Validation::Off {
+        findings.problems.extend(inheritance_problems(&conflicts));
         let discriminators = discriminator_findings(&doc, &parsed);
         findings.problems.extend(discriminators.problems);
         findings.notes.extend(discriminators.notes);
@@ -91,7 +92,7 @@ fn operation_callback_ref(doc: &Value) -> Option<String> {
     None
 }
 
-fn convert_spec(spec: OpenAPI) -> Result<ParsedSpec> {
+fn convert_spec_reporting(spec: OpenAPI) -> Result<(ParsedSpec, Vec<InheritedConflict>)> {
     let meta = SpecMeta {
         title: Some(spec.info.title.clone()),
         version: Some(spec.info.version.clone()),
@@ -108,7 +109,7 @@ fn convert_spec(spec: OpenAPI) -> Result<ParsedSpec> {
             }
         }
     }
-    narrow_inherited_children(&mut schemas, &bases);
+    let conflicts = narrow_inherited_children(&mut schemas, &bases);
 
     let components = ComponentLookup::from_spec(&spec);
 
@@ -128,11 +129,14 @@ fn convert_spec(spec: OpenAPI) -> Result<ParsedSpec> {
         }
     }
 
-    Ok(ParsedSpec {
-        meta,
-        schemas,
-        operations,
-    })
+    Ok((
+        ParsedSpec {
+            meta,
+            schemas,
+            operations,
+        },
+        conflicts,
+    ))
 }
 
 fn base_discriminator(schema: &ReferenceOr<Schema>) -> Option<Discriminator> {
@@ -819,7 +823,7 @@ fn convert_any_schema(
         return Ok(normalize_enum_node(values, schema_data));
     }
     if !any_schema.all_of.is_empty() {
-        let items = any_schema
+        let mut items = any_schema
             .all_of
             .iter()
             .enumerate()
@@ -827,6 +831,9 @@ fn convert_any_schema(
                 convert_ref_or_schema(schema, &format!("{hint_name}AllOf{index}"))
             })
             .collect::<Result<Vec<_>>>()?;
+        if !any_schema.properties.is_empty() {
+            items.push(shared_properties(any_schema, hint_name)?);
+        }
         if items.len() == 1 {
             return Ok(flatten_single_allof(items, nullable));
         }
@@ -872,15 +879,8 @@ fn convert_any_schema(
             set_root_nullable(&mut union, nullable);
             return Ok(union);
         }
-        let shared = openapiv3::ObjectType {
-            properties: any_schema.properties.clone(),
-            required: any_schema.required.clone(),
-            additional_properties: None,
-            min_properties: None,
-            max_properties: None,
-        };
         return Ok(SchemaNode::AllOf {
-            items: vec![union, convert_object(&shared, hint_name, false, None)?],
+            items: vec![union, shared_properties(any_schema, hint_name)?],
             nullable,
         });
     }
@@ -893,6 +893,17 @@ fn convert_any_schema(
         max_properties: any_schema.max_properties,
     };
     convert_object(&object_type, hint_name, nullable, description)
+}
+
+fn shared_properties(any_schema: &openapiv3::AnySchema, hint_name: &str) -> Result<SchemaNode> {
+    let shared = openapiv3::ObjectType {
+        properties: any_schema.properties.clone(),
+        required: any_schema.required.clone(),
+        additional_properties: None,
+        min_properties: None,
+        max_properties: None,
+    };
+    convert_object(&shared, hint_name, false, None)
 }
 
 fn convert_object(

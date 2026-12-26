@@ -6,9 +6,10 @@ use regex::Regex;
 use serde_json::{Map, Value};
 
 use crate::adapter::discriminator::{
-    declares_property, fixed_values, is_object_like, property_kind, resolve, typed_value,
+    InheritedConflict, ancestors, contains_union, declares_property, fixed_values, is_object_like,
+    property_kind, resolve, usable_value,
 };
-use crate::adapter::model::{EnumValue, ParsedSpec, SchemaNode};
+use crate::adapter::model::{ParsedSpec, PrimitiveKind, SchemaNode};
 use crate::naming::{Naming, is_identifier_name};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -375,6 +376,28 @@ fn data_kind(name: &str, child: &Value) -> Option<&'static str> {
     }
 }
 
+pub(crate) fn inheritance_problems(conflicts: &[InheritedConflict]) -> Vec<SpecProblem> {
+    conflicts
+        .iter()
+        .map(|conflict| {
+            let bases: Vec<String> = conflict
+                .bases
+                .iter()
+                .map(|base| format!("`{base}`"))
+                .collect();
+            SpecProblem::new(
+                format!(
+                    "`{}` inherits the discriminator property `{}` from {}, which tag it with values no schema can satisfy together",
+                    conflict.schema,
+                    conflict.property,
+                    bases.join(" and ")
+                ),
+                key(&key("components", "schemas"), &conflict.schema),
+            )
+        })
+        .collect()
+}
+
 pub(crate) fn discriminator_findings(doc: &Value, spec: &ParsedSpec) -> SpecFindings {
     let mut findings = SpecFindings::default();
     visit_schema_nodes(doc, String::new(), false, &mut |map, loc| {
@@ -476,7 +499,9 @@ fn check_discriminator(
             continue;
         }
         if let Some(base) = base
-            && !extends(&schemas[target], base)
+            && !ancestors(target, schemas)
+                .iter()
+                .any(|parent| parent == base)
         {
             findings.problems.push(SpecProblem::new(
                 format!(
@@ -490,10 +515,20 @@ fn check_discriminator(
             name: target.clone(),
         };
         let kind = property_kind(&member, property, schemas);
+        let Some(tag) = usable_value(value, kind) else {
+            findings.problems.push(SpecProblem::new(
+                format!(
+                    "discriminator mapping `{value}` cannot be a value of `{property}`, which is {}",
+                    kind_name(kind)
+                ),
+                at,
+            ));
+            continue;
+        };
         if let Some(fixed) = fixed_values(&member, property, schemas)
-            && !fixed.contains(&typed_value(value, kind))
+            && !fixed.contains(&tag)
         {
-            let allowed: Vec<String> = fixed.iter().map(shown_value).collect();
+            let allowed: Vec<String> = fixed.iter().map(|value| value.literal()).collect();
             findings.problems.push(SpecProblem::new(
                 format!(
                     "discriminator value `{value}` maps to `{target}`, whose `{property}` allows only {}",
@@ -514,16 +549,48 @@ fn check_discriminator(
                 let Some(target) = resolve(&name, schemas) else {
                     continue;
                 };
+                let reference = SchemaNode::Ref { name: name.clone() };
                 if !is_object_like(target, schemas) {
                     findings.problems.push(not_an_object(property, at));
-                } else if !declares_property(
-                    &SchemaNode::Ref { name: name.clone() },
-                    property,
-                    schemas,
-                ) {
+                    continue;
+                }
+                if !declares_property(&reference, property, schemas) {
                     findings.notes.push(SpecNote::new(
                         format!(
                             "`{name}` does not declare the discriminator property `{property}`"
+                        ),
+                        at,
+                    ));
+                    continue;
+                }
+                let fixed = fixed_values(&reference, property, schemas);
+                if fixed.is_none() && contains_union(target, schemas) {
+                    findings.notes.push(SpecNote::new(
+                        format!(
+                            "`{name}` is itself a union whose members do not all fix `{property}`, so it stays untagged"
+                        ),
+                        at,
+                    ));
+                    continue;
+                }
+                if fixed.is_some() || mapping.iter().any(|(_, target)| target == &name) {
+                    continue;
+                }
+                let kind = property_kind(&reference, property, schemas);
+                if usable_value(&name, kind).is_none() {
+                    findings.problems.push(SpecProblem::new(
+                        format!(
+                            "`{name}` has no mapping entry and its schema name cannot be a value of `{property}`, which is {}; map a key it can use",
+                            kind_name(kind)
+                        ),
+                        at,
+                    ));
+                } else if let Some((value, other)) =
+                    mapping.iter().find(|(value, _)| value.as_str() == name)
+                {
+                    findings.problems.push(SpecProblem::new(
+                        format!(
+                            "`{name}` is tagged with its schema name, but the mapping key `{value}` already points at `{other}`; the tag is ambiguous"
                         ),
                         at,
                     ));
@@ -572,22 +639,13 @@ fn ref_name(reference: &str) -> String {
         .to_string()
 }
 
-fn extends(schema: &SchemaNode, base: &str) -> bool {
-    match schema {
-        SchemaNode::Ref { name } => name == base,
-        SchemaNode::AllOf { items, .. } => items
-            .iter()
-            .any(|item| matches!(item, SchemaNode::Ref { name } if name == base)),
-        _ => false,
-    }
-}
-
-fn shown_value(value: &EnumValue) -> String {
-    match value {
-        EnumValue::String(s) => format!("`{s}`"),
-        EnumValue::Number(n) => format!("`{n}`"),
-        EnumValue::Bool(b) => format!("`{b}`"),
-        EnumValue::Null => "`null`".into(),
+fn kind_name(kind: Option<PrimitiveKind>) -> &'static str {
+    match kind {
+        Some(PrimitiveKind::Integer) => "an integer",
+        Some(PrimitiveKind::Number) => "a number",
+        Some(PrimitiveKind::Boolean) => "a boolean",
+        Some(PrimitiveKind::Null) => "null",
+        Some(PrimitiveKind::String) | None => "a string",
     }
 }
 

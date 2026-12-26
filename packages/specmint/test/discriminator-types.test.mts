@@ -206,3 +206,249 @@ for (const { mode, enumType } of cases) {
     assert.equal(schemas.carSchema.safeParse({ kind: "bus", seats: 2 }).success, false);
   });
 }
+
+const edgeFixture = path.join(path.dirname(fixture), "discriminator-edges.openapi.yaml");
+
+const edgeNarrowing = `
+import * as z from "zod";
+import type { Creature, Fleet, MappedLevel, Sedan, Signal, Wild } from "./gen/types";
+import { creatureSchema, fleetSchema, mappedLevelSchema, sedanSchema, signalSchema, wildSchema } from "./gen/zod";
+import { createCreature, createFleet, createMappedLevel, createSedan, createSignal, createWild } from "./gen/factories";
+
+function unreachable(value: never): never {
+  throw new Error(String(value));
+}
+
+export function creature(value: Creature): number {
+  switch (value.kind) {
+    case "dog":
+      return value.bark ? 1 : 0;
+    case "cat":
+      return value.meow ? 1 : 0;
+    case "Bird":
+      return value.wings;
+    default:
+      return unreachable(value);
+  }
+}
+
+export function wild(value: Wild): number | string | undefined {
+  switch (value.kind) {
+    case "wolf":
+      return value.howl ? 1 : 0;
+    case "fox":
+      return value.den;
+    case "Hawk":
+      return value.talons;
+    default:
+      return unreachable(value);
+  }
+}
+
+export function mappedLevel(value: MappedLevel): boolean | undefined {
+  return value.level === 1 ? value.low : value.high;
+}
+
+export function fleet(value: Fleet): number | undefined {
+  switch (value.kind) {
+    case "truck":
+      return value.load;
+    case "Car":
+      return value.seats;
+    case "Sedan":
+      return value.trunk;
+    default:
+      return unreachable(value);
+  }
+}
+
+export function signal(value: Signal): number | string | undefined {
+  switch (value.kind) {
+    case "burst":
+      return value.power;
+    case "steady":
+      return value.amount;
+    case "Ping":
+      return value.echo;
+    default:
+      return unreachable(value);
+  }
+}
+
+export const sedanKind: "Sedan" = ({} as Sedan).kind;
+
+type ZodCreature = z.infer<typeof creatureSchema>;
+type ZodMappedLevel = z.infer<typeof mappedLevelSchema>;
+type ZodSignal = z.infer<typeof signalSchema>;
+type ZodSedan = z.infer<typeof sedanSchema>;
+
+export function zodCreature(value: ZodCreature): number {
+  switch (value.kind) {
+    case "dog":
+      return value.bark ? 1 : 0;
+    case "cat":
+      return value.meow ? 1 : 0;
+    case "Bird":
+      return value.wings;
+    default:
+      return unreachable(value);
+  }
+}
+
+export function zodMappedLevel(value: ZodMappedLevel): boolean | undefined {
+  return value.level === 1 ? value.low : value.high;
+}
+
+export function zodSignal(value: ZodSignal): number | string | undefined {
+  if (value.kind === "steady") return value.amount;
+  if (value.kind === "Ping") return value.echo;
+  return value.power;
+}
+
+export const zodSedanKind: "Sedan" = ({} as ZodSedan).kind;
+export const creatureFromZod: Creature = {} as ZodCreature;
+
+export function made(): unknown[] {
+  return [createCreature(), createWild(), createMappedLevel(), createFleet(), createSignal(), createSedan()];
+}
+`;
+
+const tscStrict = (project: string, files: string[]) =>
+  spawnSync(
+    tsc,
+    [
+      "--noEmit",
+      "--strict",
+      "--module", "esnext",
+      "--moduleResolution", "bundler",
+      "--target", "es2023",
+      "--skipLibCheck",
+      "--types", "",
+      "--pretty", "false",
+      ...files,
+    ],
+    { cwd: project, encoding: "utf8" },
+  );
+
+for (const mode of ["preserve", "propagate"]) {
+  const project = path.join(dir, `edges-${mode}`);
+
+  test(`nested unions, grandchildren, allOf beside properties and inline members narrow in every plugin under ${mode}`, () => {
+    mkdirSync(project);
+    copyFileSync(edgeFixture, path.join(project, "spec.yaml"));
+    writeFileSync(path.join(project, "narrowing.ts"), edgeNarrowing);
+    writeFileSync(
+      path.join(project, "specmint.config.json"),
+      JSON.stringify({
+        input: "spec.yaml",
+        output: { path: "gen", defaultBanner: false },
+        adapter: { discriminator: mode },
+        plugins: { ts: true, zod: true, faker: true },
+      }),
+    );
+    const generated = spawnSync(process.execPath, [cli, "--force"], { cwd: project, encoding: "utf8" });
+    assert.equal(generated.status, 0, generated.stderr);
+    assert.match(generated.stderr, /`HighLevel` has no mapping entry/);
+    assert.match(generated.stderr, /`Both` inherits the discriminator property `k`/);
+    assert.match(generated.stderr, /the tag is ambiguous/);
+    assert.match(generated.stderr, /`Gadget` is itself a union/);
+
+    const checked = tscStrict(project, [
+      path.join(project, "narrowing.ts"),
+      ...["types", "zod", "factories"].map((file) => path.join(project, "gen", `${file}.ts`)),
+    ]);
+    assert.equal(checked.stdout + checked.stderr, "");
+    assert.equal(checked.status, 0);
+  });
+
+  test(`factories build values the zod schemas accept for nested, grandchild and inline members under ${mode}`, async () => {
+    const factories = await import(path.join(project, "gen", "factories.ts"));
+    const schemas = await import(path.join(project, "gen", "zod.ts"));
+    const seen = new Set<string>();
+    for (let run = 0; run < 60; run++) {
+      seen.add(schemas.creatureSchema.parse(factories.createCreature()).kind);
+      seen.add(schemas.wildSchema.parse(factories.createWild()).kind);
+      seen.add(schemas.fleetSchema.parse(factories.createFleet()).kind);
+      seen.add(schemas.signalSchema.parse(factories.createSignal()).kind);
+      assert.equal(schemas.sedanSchema.parse(factories.createSedan()).kind, "Sedan");
+      assert.ok([1, 2].includes(schemas.mappedLevelSchema.parse(factories.createMappedLevel()).level));
+    }
+    assert.deepEqual(
+      [...seen].sort(),
+      ["Bird", "Car", "Hawk", "Ping", "Sedan", "burst", "cat", "dog", "fox", "steady", "truck", "wolf"],
+    );
+  });
+}
+
+const miniSpec = `
+openapi: 3.0.3
+info: { title: mini, version: "1" }
+paths: {}
+components:
+  schemas:
+    Payment:
+      oneOf:
+        - $ref: "#/components/schemas/CardPayment"
+        - $ref: "#/components/schemas/WalletPayment"
+      discriminator:
+        propertyName: method
+        mapping:
+          card: "#/components/schemas/CardPayment"
+          wallet: "#/components/schemas/WalletPayment"
+    CardPayment:
+      type: object
+      required: [method, last4]
+      properties:
+        method: { type: string }
+        last4: { type: string }
+    WalletPayment:
+      type: object
+      required: [method, provider]
+      properties:
+        method: { type: string }
+        provider: { type: string }
+`;
+
+for (const mode of ["preserve", "propagate"]) {
+  test(`a zod/mini discriminated union type-checks and narrows under ${mode}`, () => {
+    const project = path.join(dir, `mini-${mode}`);
+    mkdirSync(project);
+    writeFileSync(path.join(project, "spec.yaml"), miniSpec);
+    writeFileSync(
+      path.join(project, "specmint.config.json"),
+      JSON.stringify({
+        input: "spec.yaml",
+        output: { path: "gen", defaultBanner: false },
+        adapter: { discriminator: mode },
+        plugins: { zod: { importPath: "zod/mini" } },
+      }),
+    );
+    writeFileSync(
+      path.join(project, "narrowing.ts"),
+      `
+import * as z from "zod/mini";
+import { paymentSchema } from "./gen/zod";
+
+function unreachable(value: never): never {
+  throw new Error(String(value));
+}
+
+export function payment(value: z.infer<typeof paymentSchema>): string {
+  switch (value.method) {
+    case "card":
+      return value.last4;
+    case "wallet":
+      return value.provider;
+    default:
+      return unreachable(value);
+  }
+}
+`,
+    );
+    const generated = spawnSync(process.execPath, [cli, "--force"], { cwd: project, encoding: "utf8" });
+    assert.equal(generated.status, 0, generated.stderr);
+    const checked = tscStrict(project, [path.join(project, "narrowing.ts"), path.join(project, "gen", "zod.ts")]);
+    assert.equal(checked.stdout + checked.stderr, "");
+    assert.equal(checked.status, 0);
+  });
+}

@@ -242,7 +242,7 @@ fn a_discriminator_that_cannot_work_as_written_is_a_spec_problem_where_the_spec_
         findings.problems,
         [
             at(
-                "discriminator value `note` maps to `Memo`, whose `kind` allows only `memo`",
+                "discriminator value `note` maps to `Memo`, whose `kind` allows only 'memo'",
                 "components.schemas.Note.discriminator.mapping.note",
             ),
             at(
@@ -314,4 +314,228 @@ fn discriminator_findings_are_skipped_when_validation_is_off() {
         findings.problems.is_empty() && findings.notes.is_empty(),
         "{findings:?}"
     );
+}
+
+const EDGES: &[u8] = include_bytes!("fixtures/discriminator-edges.openapi.yaml");
+
+fn edges() -> ParsedSpec {
+    parse_openapi(EDGES).unwrap()
+}
+
+fn edge_findings() -> specmint::adapter::SpecFindings {
+    parse_and_validate(EDGES, Validation::Warn).unwrap().1
+}
+
+fn problem_at(location: &str) -> Vec<String> {
+    edge_findings()
+        .problems
+        .into_iter()
+        .filter(|problem| problem.location == location)
+        .map(|problem| problem.message)
+        .collect()
+}
+
+fn note_at(location: &str) -> Vec<String> {
+    edge_findings()
+        .notes
+        .into_iter()
+        .filter(|note| note.location == location)
+        .map(|note| note.message)
+        .collect()
+}
+
+#[test]
+fn an_integer_property_without_a_mapping_leaves_the_member_untagged_and_is_a_problem() {
+    let spec = edges();
+    assert_eq!(
+        union_tags(&spec, &spec.schemas["Level"]),
+        [MemberTag::Free, MemberTag::Free]
+    );
+    assert_eq!(
+        union_tags(&spec, &spec.schemas["MappedLevel"]),
+        [
+            MemberTag::Narrow(vec![EnumValue::Number(1.0)]),
+            MemberTag::Narrow(vec![EnumValue::Number(2.0)])
+        ]
+    );
+    assert_eq!(
+        problem_at("components.schemas.Level.oneOf[1]"),
+        [
+            "`HighLevel` has no mapping entry and its schema name cannot be a value of `level`, which is an integer; map a key it can use"
+        ]
+    );
+    assert!(problem_at("components.schemas.MappedLevel.oneOf[0]").is_empty());
+}
+
+#[test]
+fn a_mapping_key_the_property_type_cannot_hold_is_a_problem() {
+    let (_, findings) = parse_and_validate(
+        br##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:
+    U:
+      oneOf: [{ $ref: "#/components/schemas/L" }]
+      discriminator: { propertyName: level, mapping: { low: L } }
+    L:
+      type: object
+      required: [level]
+      properties:
+        level: { type: integer }
+"##,
+        Validation::Warn,
+    )
+    .unwrap();
+    assert_eq!(
+        findings.problems[0].message,
+        "discriminator mapping `low` cannot be a value of `level`, which is an integer"
+    );
+}
+
+#[test]
+fn a_member_that_is_a_union_is_never_tagged_with_its_own_name() {
+    let spec = edges();
+    assert_eq!(
+        union_tags(&spec, &spec.schemas["Creature"]),
+        [MemberTag::Free, MemberTag::Narrow(strings(&["Bird"]))]
+    );
+    assert_eq!(
+        union_tags(&spec, &spec.schemas["Thing"]),
+        [MemberTag::Free, MemberTag::Narrow(strings(&["Rock"]))]
+    );
+    assert_eq!(
+        note_at("components.schemas.Thing.oneOf[0]"),
+        ["`Gadget` is itself a union whose members do not all fix `kind`, so it stays untagged"]
+    );
+    assert!(note_at("components.schemas.Creature.oneOf[0]").is_empty());
+}
+
+#[test]
+fn preserve_and_propagate_tag_a_nested_union_the_same_way() {
+    let spec = edges();
+    assert_eq!(
+        union_tags(&spec, &spec.schemas["Wild"]),
+        [
+            MemberTag::Narrow(strings(&["wolf", "fox"])),
+            MemberTag::Narrow(strings(&["Hawk"]))
+        ]
+    );
+    let propagated = propagate_discriminators(edges());
+    let SchemaNode::AllOf { items, .. } = &propagated.schemas["Pack"] else {
+        panic!("{:?}", propagated.schemas["Pack"]);
+    };
+    assert!(matches!(&items[0], SchemaNode::OneOf { .. }));
+    assert_eq!(property(&items[1], "kind"), (&tag(&["wolf", "fox"]), true));
+    assert_eq!(
+        union_tags(&propagated, &propagated.schemas["Wild"]),
+        [MemberTag::Free, MemberTag::Free]
+    );
+}
+
+#[test]
+fn two_bases_that_tag_a_child_differently_are_a_problem_and_pin_nothing() {
+    let spec = edges();
+    assert_eq!(
+        spec.schemas["Both"],
+        SchemaNode::AllOf {
+            items: vec![
+                SchemaNode::Ref {
+                    name: "Left".into()
+                },
+                SchemaNode::Ref {
+                    name: "Right".into()
+                }
+            ],
+            nullable: false,
+        }
+    );
+    assert_eq!(
+        problem_at("components.schemas.Both"),
+        [
+            "`Both` inherits the discriminator property `k` from `Left` and `Right`, which tag it with values no schema can satisfy together"
+        ]
+    );
+}
+
+#[test]
+fn a_schema_name_that_is_also_a_mapping_key_for_another_schema_is_ambiguous() {
+    assert_eq!(
+        problem_at("components.schemas.Twin.oneOf[0]"),
+        [
+            "`Alpha` is tagged with its schema name, but the mapping key `Alpha` already points at `Beta`; the tag is ambiguous"
+        ]
+    );
+}
+
+#[test]
+fn an_all_of_beside_properties_keeps_the_properties() {
+    let spec = edges();
+    let SchemaNode::AllOf { items, .. } = &spec.schemas["Truck"] else {
+        panic!("{:?}", spec.schemas["Truck"]);
+    };
+    assert_eq!(
+        items[0],
+        SchemaNode::Ref {
+            name: "Machine".into()
+        }
+    );
+    assert!(property(&items[1], "load").1);
+    assert_eq!(
+        property(items.last().unwrap(), "kind"),
+        (&tag(&["truck"]), true)
+    );
+}
+
+#[test]
+fn a_grandchild_gets_the_base_tag_and_its_parent_allows_it() {
+    let spec = edges();
+    let pinned = |name: &str| {
+        let SchemaNode::AllOf { items, .. } = &spec.schemas[name] else {
+            panic!("{:?}", spec.schemas[name]);
+        };
+        property(items.last().unwrap(), "kind").0.clone()
+    };
+    assert_eq!(pinned("Sedan"), tag(&["Sedan"]));
+    assert_eq!(pinned("Car"), tag(&["Car", "Sedan"]));
+    assert_eq!(
+        union_tags(&spec, &spec.schemas["Fleet"]),
+        [
+            MemberTag::Free,
+            MemberTag::Narrow(strings(&["Car"])),
+            MemberTag::Free
+        ]
+    );
+    assert!(problem_at("components.schemas.Sedan").is_empty());
+}
+
+#[test]
+fn an_inline_member_that_fixes_the_property_is_its_own_tag() {
+    let spec = edges();
+    assert_eq!(
+        union_tags(&spec, &spec.schemas["Signal"]),
+        [
+            MemberTag::Narrow(strings(&["Ping"])),
+            MemberTag::Narrow(strings(&["burst"])),
+            MemberTag::Free
+        ]
+    );
+    assert_eq!(
+        union_tags(&spec, &spec.schemas["Loose"]),
+        [MemberTag::Narrow(strings(&["Ping"])), MemberTag::Free]
+    );
+    assert_eq!(
+        note_at("components.schemas.Loose.oneOf[1]"),
+        ["an inline member does not declare the discriminator property `kind`"]
+    );
+}
+
+#[test]
+fn propagate_pins_an_inline_member_in_place() {
+    let spec = propagate_discriminators(edges());
+    let SchemaNode::OneOf { items, .. } = &spec.schemas["Signal"] else {
+        panic!("{:?}", spec.schemas["Signal"]);
+    };
+    assert_eq!(property(&items[1], "kind"), (&tag(&["burst"]), true));
 }

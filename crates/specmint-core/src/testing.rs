@@ -10,6 +10,8 @@ pub const FORMATS: &str = include_str!("../tests/fixtures/formats.openapi.yaml")
 pub const FILTERS: &str = include_str!("../tests/fixtures/filters.openapi.yaml");
 pub const AWKWARD_NAMES: &str = include_str!("../tests/fixtures/awkward-names.openapi.yaml");
 pub const DISCRIMINATORS: &str = include_str!("../tests/fixtures/discriminators.openapi.yaml");
+pub const DISCRIMINATOR_EDGES: &str =
+    include_str!("../tests/fixtures/discriminator-edges.openapi.yaml");
 
 pub fn spec(yaml: &str) -> ParsedSpec {
     parse_openapi(yaml.as_bytes()).unwrap()

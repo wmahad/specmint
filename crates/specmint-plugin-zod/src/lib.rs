@@ -158,8 +158,12 @@ impl ZodOptions {
         )
     }
 
+    fn is_mini(&self, output: &OutputConfig) -> bool {
+        specmint::write::import_specifier(output, &self.import_path) == ZOD_PACKAGE_PATHS[1]
+    }
+
     fn type_annotation(&self, output: &OutputConfig) -> &'static str {
-        if specmint::write::import_specifier(output, &self.import_path) == ZOD_PACKAGE_PATHS[1] {
+        if self.is_mini(output) {
             "z.ZodMiniType"
         } else {
             "z.ZodType"
@@ -305,6 +309,7 @@ fn render_zod(plugin: &PluginContext<'_>, zod: &ZodOptions) -> Result<String> {
         let ctx = ZodCtx {
             naming,
             zod,
+            mini: zod.is_mini(output),
             cycles: &cycles,
             component: name,
             in_getter: false,
@@ -334,6 +339,7 @@ struct ZodCtx<'a> {
     cycles: &'a Cycles<'a>,
     component: &'a str,
     in_getter: bool,
+    mini: bool,
     inlined: Option<&'a InlineStack<'a>>,
 }
 
@@ -523,9 +529,11 @@ fn schema_to_zod(schema: &SchemaNode, ctx: ZodCtx<'_>) -> Result<String> {
             let parts = items
                 .iter()
                 .zip(&tags)
-                .map(|(item, tag)| match (tag, discriminator) {
-                    (MemberTag::Narrow(values), Some(discriminator)) if extendable(item, &ctx) => {
-                        Ok(tagged_member(item, discriminator, values, kind, ctx))
+                .map(|(item, tag)| match (item, tag, discriminator) {
+                    (SchemaNode::Ref { name }, MemberTag::Narrow(values), Some(discriminator))
+                        if extendable(item, &ctx) =>
+                    {
+                        Ok(tagged_member(name, item, discriminator, values, kind, ctx))
                     }
                     _ => match kind {
                         UnionKind::StrictUnion => strict_member(item, ctx),
@@ -604,10 +612,14 @@ fn object_to_zod(schema: &SchemaNode, style: ObjectStyle, ctx: ZodCtx<'_>) -> Re
 
 fn ref_expr(name: &str, method: &str, ctx: ZodCtx<'_>) -> String {
     let zod_name = ctx.zod.schema_name_for(ctx.naming, name);
+    lazy(format!("{zod_name}{method}"), ctx)
+}
+
+fn lazy(expression: String, ctx: ZodCtx<'_>) -> String {
     if ctx.in_getter {
-        format!("{zod_name}{method}")
+        expression
     } else {
-        format!("z.lazy(() => {zod_name}{method})")
+        format!("z.lazy(() => {expression})")
     }
 }
 
@@ -652,11 +664,7 @@ fn member_tags(
 ) -> Vec<MemberTag> {
     items
         .iter()
-        .map(|item| {
-            discriminator.map_or(MemberTag::Free, |discriminator| {
-                discriminator.member_tag(item, ctx.cycles.schemas())
-            })
-        })
+        .map(|item| MemberTag::of(discriminator, item, ctx.cycles.schemas()))
         .collect()
 }
 
@@ -702,37 +710,30 @@ fn extendable<'s>(item: &'s SchemaNode, ctx: &ZodCtx<'s>) -> bool {
 }
 
 fn tagged_member(
+    name: &str,
     item: &SchemaNode,
     discriminator: &Discriminator,
     values: &[EnumValue],
     kind: UnionKind<'_>,
     ctx: ZodCtx<'_>,
 ) -> String {
-    let SchemaNode::Ref { name } = item else {
-        unreachable!("only a $ref member is extended with its tag");
-    };
-    let literals: Vec<String> = values.iter().map(literal_value).collect();
+    let literals: Vec<String> = values.iter().map(EnumValue::literal).collect();
     let literal = match literals.as_slice() {
         [one] => format!("z.literal({one})"),
         many => format!("z.literal([{}])", many.join(", ")),
     };
+    let shape = format!(
+        "{{ {}: {literal} }}",
+        property_key(&discriminator.property_name)
+    );
+    if ctx.mini {
+        let base = ctx.zod.schema_name_for(ctx.naming, name);
+        return lazy(format!("z.extend({base}, {shape})"), ctx);
+    }
     let strict =
         kind == UnionKind::StrictUnion && object_arm(item, &ctx).is_some_and(|arm| arm.closed());
-    let method = format!(
-        ".extend({{ {}: {literal} }}){}",
-        property_key(&discriminator.property_name),
-        if strict { ".strict()" } else { "" }
-    );
-    ref_expr(name, &method, ctx)
-}
-
-fn literal_value(value: &EnumValue) -> String {
-    match value {
-        EnumValue::String(s) => quote(s),
-        EnumValue::Number(n) => n.to_string(),
-        EnumValue::Bool(b) => b.to_string(),
-        EnumValue::Null => "null".into(),
-    }
+    let strictness = if strict { ".strict()" } else { "" };
+    ref_expr(name, &format!(".extend({shape}){strictness}"), ctx)
 }
 
 struct ObjectArm<'s> {

@@ -9,34 +9,52 @@ pub enum MemberTag {
     Conflict(Vec<EnumValue>),
 }
 
+impl MemberTag {
+    pub fn of(
+        discriminator: Option<&Discriminator>,
+        member: &SchemaNode,
+        schemas: &SchemaMap,
+    ) -> MemberTag {
+        discriminator.map_or(MemberTag::Free, |discriminator| {
+            discriminator.member_tag(member, schemas)
+        })
+    }
+}
+
 impl Discriminator {
     pub fn member_tag(&self, member: &SchemaNode, schemas: &SchemaMap) -> MemberTag {
+        let property = self.property_name.as_str();
         let SchemaNode::Ref { name } = member else {
+            return inline_tag(member, property, schemas);
+        };
+        let Some(target) = resolve(name, schemas).filter(|target| is_object_like(target, schemas))
+        else {
             return MemberTag::Free;
         };
-        let property = self.property_name.as_str();
-        if !resolve(name, schemas).is_some_and(|target| is_object_like(target, schemas)) {
-            return MemberTag::Free;
-        }
         let fixed = fixed_values(member, property, schemas);
         let required = requires_property(member, property, schemas);
         let kind = property_kind(member, property, schemas);
-        let mapped = self.values_for(name, kind);
         let Some(fixed) = fixed else {
-            return MemberTag::Narrow(if mapped.is_empty() {
-                vec![typed_value(name, kind)]
+            if contains_union(target, schemas) {
+                return MemberTag::Free;
+            }
+            let values = self.named_values(name, kind);
+            return if values.is_empty() {
+                MemberTag::Free
             } else {
-                mapped
-            });
+                MemberTag::Narrow(values)
+            };
         };
-        let allowed: Vec<EnumValue> = if mapped.is_empty() {
-            fixed.clone()
-        } else {
+        let mapped = self.values_for(name, kind);
+        let implicit = usable_value(name, kind).filter(|value| fixed.contains(value));
+        let allowed: Vec<EnumValue> = if self.maps_to(name) && !mapped.is_empty() {
             mapped
                 .iter()
                 .filter(|value| fixed.contains(value))
                 .cloned()
                 .collect()
+        } else {
+            implicit.map_or_else(|| fixed.clone(), |value| vec![value])
         };
         if allowed.is_empty() {
             MemberTag::Conflict(mapped)
@@ -47,6 +65,18 @@ impl Discriminator {
         }
     }
 
+    pub(crate) fn maps_to(&self, schema_name: &str) -> bool {
+        self.mapping.values().any(|target| target == schema_name)
+    }
+
+    fn named_values(&self, schema_name: &str, kind: Option<PrimitiveKind>) -> Vec<EnumValue> {
+        if self.maps_to(schema_name) {
+            self.values_for(schema_name, kind)
+        } else {
+            usable_value(schema_name, kind).into_iter().collect()
+        }
+    }
+
     pub(crate) fn values_for(
         &self,
         schema_name: &str,
@@ -54,7 +84,9 @@ impl Discriminator {
     ) -> Vec<EnumValue> {
         let mut values = Vec::new();
         for (key, target) in &self.mapping {
-            let value = typed_value(key, kind);
+            let Some(value) = usable_value(key, kind) else {
+                continue;
+            };
             if target == schema_name && !values.contains(&value) {
                 values.push(value);
             }
@@ -63,19 +95,95 @@ impl Discriminator {
     }
 }
 
+fn inline_tag(member: &SchemaNode, property: &str, schemas: &SchemaMap) -> MemberTag {
+    if !matches!(member, SchemaNode::Object { .. }) {
+        return MemberTag::Free;
+    }
+    match fixed_values(member, property, schemas) {
+        Some(values) if !values.is_empty() => {
+            if requires_property(member, property, schemas) {
+                MemberTag::Free
+            } else {
+                MemberTag::Narrow(values)
+            }
+        }
+        _ => MemberTag::Free,
+    }
+}
+
+pub(crate) fn contains_union(schema: &SchemaNode, schemas: &SchemaMap) -> bool {
+    union_inside(schema, schemas, &mut Vec::new())
+}
+
+fn union_inside<'s>(
+    schema: &'s SchemaNode,
+    schemas: &'s SchemaMap,
+    seen: &mut Vec<&'s str>,
+) -> bool {
+    match schema {
+        SchemaNode::OneOf { .. } | SchemaNode::AnyOf { .. } => true,
+        SchemaNode::Ref { name } => {
+            if seen.contains(&name.as_str()) {
+                return false;
+            }
+            seen.push(name);
+            schemas
+                .get(name)
+                .is_some_and(|target| union_inside(target, schemas, seen))
+        }
+        SchemaNode::AllOf { items, .. } => {
+            items.iter().any(|item| union_inside(item, schemas, seen))
+        }
+        _ => false,
+    }
+}
+
 pub fn propagate_discriminators(mut spec: ParsedSpec) -> ParsedSpec {
+    let snapshot = spec.schemas.clone();
     let mut targets: IndexMap<String, IndexMap<String, Vec<EnumValue>>> = IndexMap::new();
     for schema in spec_schemas(&spec) {
-        collect_member_tags(schema, &spec.schemas, &mut targets);
+        collect_member_tags(schema, &snapshot, &mut targets);
     }
-    for (name, properties) in targets {
-        if let Some(schema) = spec.schemas.get_mut(&name) {
+    for (name, properties) in &targets {
+        if let Some(schema) = spec.schemas.get_mut(name) {
             for (property, values) in properties {
-                pin_property(schema, &property, values);
+                if !rules_out_a_child(name, property, values, &snapshot, &targets) {
+                    pin_property(schema, property, values.clone());
+                }
             }
         }
     }
+    for schema in spec_schemas_mut(&mut spec) {
+        pin_inline_members(schema, &snapshot);
+    }
     spec
+}
+
+fn rules_out_a_child(
+    parent: &str,
+    property: &str,
+    values: &[EnumValue],
+    schemas: &SchemaMap,
+    targets: &IndexMap<String, IndexMap<String, Vec<EnumValue>>>,
+) -> bool {
+    schemas
+        .keys()
+        .filter(|child| {
+            ancestors(child, schemas)
+                .iter()
+                .any(|found| found == parent)
+        })
+        .any(|child| {
+            let member = SchemaNode::Ref {
+                name: child.clone(),
+            };
+            targets
+                .get(child)
+                .and_then(|properties| properties.get(property))
+                .cloned()
+                .or_else(|| fixed_values(&member, property, schemas))
+                .is_some_and(|own| !own.iter().any(|value| values.contains(value)))
+        })
 }
 
 fn spec_schemas(spec: &ParsedSpec) -> impl Iterator<Item = &SchemaNode> {
@@ -102,6 +210,77 @@ fn spec_schemas(spec: &ParsedSpec) -> impl Iterator<Item = &SchemaNode> {
                         .filter_map(|content| content.schema.as_ref()),
                 )
         }))
+}
+
+fn spec_schemas_mut(spec: &mut ParsedSpec) -> impl Iterator<Item = &mut SchemaNode> {
+    spec.schemas
+        .values_mut()
+        .chain(spec.operations.iter_mut().flat_map(|operation| {
+            operation
+                .parameters
+                .iter_mut()
+                .map(|parameter| &mut parameter.schema)
+                .chain(operation.request_body.iter_mut())
+                .chain(
+                    operation
+                        .request_content
+                        .iter_mut()
+                        .filter_map(|content| content.schema.as_mut()),
+                )
+                .chain(operation.responses.values_mut())
+                .chain(
+                    operation
+                        .response_content
+                        .values_mut()
+                        .flatten()
+                        .filter_map(|content| content.schema.as_mut()),
+                )
+        }))
+}
+
+fn pin_inline_members(schema: &mut SchemaNode, schemas: &SchemaMap) {
+    match schema {
+        SchemaNode::OneOf {
+            items,
+            discriminator,
+            ..
+        }
+        | SchemaNode::AnyOf {
+            items,
+            discriminator,
+            ..
+        } => {
+            for item in items.iter_mut() {
+                if !matches!(item, SchemaNode::Ref { .. })
+                    && let MemberTag::Narrow(values) =
+                        MemberTag::of(discriminator.as_ref(), item, schemas)
+                    && let Some(discriminator) = discriminator
+                {
+                    pin_property(item, &discriminator.property_name, values);
+                }
+                pin_inline_members(item, schemas);
+            }
+        }
+        SchemaNode::AllOf { items, .. } => {
+            for item in items {
+                pin_inline_members(item, schemas);
+            }
+        }
+        SchemaNode::Object {
+            properties,
+            additional_properties,
+            ..
+        } => {
+            for property in properties.values_mut() {
+                pin_inline_members(property, schemas);
+            }
+            if let Some(additional) = additional_properties {
+                pin_inline_members(additional, schemas);
+            }
+        }
+        SchemaNode::Array { items, .. } => pin_inline_members(items, schemas),
+        _ => {}
+    }
 }
 
 fn collect_member_tags(
@@ -178,6 +357,14 @@ pub(crate) fn pin_property(schema: &mut SchemaNode, property: &str, values: Vec<
             }
         }
         SchemaNode::AllOf { items, .. } => items.push(tag_object(property, values)),
+        SchemaNode::OneOf { nullable, .. } | SchemaNode::AnyOf { nullable, .. } => {
+            let outer = std::mem::replace(nullable, false);
+            let union = std::mem::replace(schema, SchemaNode::Unknown { description: None });
+            *schema = SchemaNode::AllOf {
+                items: vec![union, tag_object(property, values)],
+                nullable: outer,
+            };
+        }
         SchemaNode::Ref { .. } => {
             let target = std::mem::replace(schema, SchemaNode::Unknown { description: None });
             *schema = SchemaNode::AllOf {
@@ -255,7 +442,7 @@ fn object_like<'s>(
     }
 }
 
-pub(crate) fn fixed_values(
+pub fn fixed_values(
     schema: &SchemaNode,
     property: &str,
     schemas: &SchemaMap,
@@ -424,15 +611,20 @@ pub(crate) fn property_kind(
     }
 }
 
-pub(crate) fn typed_value(key: &str, kind: Option<PrimitiveKind>) -> EnumValue {
+pub(crate) fn usable_value(key: &str, kind: Option<PrimitiveKind>) -> Option<EnumValue> {
     match kind {
-        Some(PrimitiveKind::Integer | PrimitiveKind::Number) => match key.trim().parse::<f64>() {
-            Ok(number) if !key.trim().is_empty() && number.is_finite() => EnumValue::Number(number),
-            _ => EnumValue::String(key.to_string()),
-        },
-        Some(PrimitiveKind::Boolean) if key.eq_ignore_ascii_case("true") => EnumValue::Bool(true),
-        Some(PrimitiveKind::Boolean) if key.eq_ignore_ascii_case("false") => EnumValue::Bool(false),
-        _ => EnumValue::String(key.to_string()),
+        None | Some(PrimitiveKind::String) => Some(EnumValue::String(key.to_string())),
+        Some(PrimitiveKind::Integer | PrimitiveKind::Number) => {
+            let number = key.trim().parse::<f64>().ok()?;
+            (!key.trim().is_empty() && number.is_finite()).then_some(EnumValue::Number(number))
+        }
+        Some(PrimitiveKind::Boolean) if key.eq_ignore_ascii_case("true") => {
+            Some(EnumValue::Bool(true))
+        }
+        Some(PrimitiveKind::Boolean) if key.eq_ignore_ascii_case("false") => {
+            Some(EnumValue::Bool(false))
+        }
+        Some(PrimitiveKind::Boolean | PrimitiveKind::Null) => None,
     }
 }
 
@@ -446,12 +638,20 @@ fn is_null(schema: &SchemaNode) -> bool {
     )
 }
 
-pub(crate) fn narrow_inherited_children(
-    schemas: &mut SchemaMap,
-    bases: &IndexMap<String, Discriminator>,
-) {
-    let mut pins = Vec::new();
-    for (name, schema) in schemas.iter() {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct InheritedConflict {
+    pub schema: String,
+    pub property: String,
+    pub bases: Vec<String>,
+}
+
+pub(crate) fn ancestors(name: &str, schemas: &SchemaMap) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    let mut pending = vec![name.to_string()];
+    while let Some(current) = pending.pop() {
+        let Some(schema) = schemas.get(&current) else {
+            continue;
+        };
         let parents: Vec<&str> = match schema {
             SchemaNode::Ref { name } => vec![name.as_str()],
             SchemaNode::AllOf { items, .. } => items
@@ -464,18 +664,97 @@ pub(crate) fn narrow_inherited_children(
             _ => Vec::new(),
         };
         for parent in parents {
-            let Some(base) = bases.get(parent).filter(|_| parent != name) else {
-                continue;
-            };
-            let member = SchemaNode::Ref { name: name.clone() };
-            if let MemberTag::Narrow(values) = base.member_tag(&member, schemas) {
-                pins.push((name.clone(), base.property_name.clone(), values));
+            if parent != name && !found.iter().any(|seen| seen == parent) {
+                found.push(parent.to_string());
+                pending.push(parent.to_string());
             }
         }
     }
-    for (name, property, values) in pins {
+    found
+}
+
+type PinKey = (String, String);
+
+struct OwnTag {
+    values: Vec<EnumValue>,
+    bases: Vec<String>,
+}
+
+pub(crate) fn narrow_inherited_children(
+    schemas: &mut SchemaMap,
+    bases: &IndexMap<String, Discriminator>,
+) -> Vec<InheritedConflict> {
+    let mut own: IndexMap<PinKey, OwnTag> = IndexMap::new();
+    let mut dead: Vec<PinKey> = Vec::new();
+    let mut conflicts = Vec::new();
+    let mut lineage: IndexMap<String, Vec<String>> = IndexMap::new();
+    for name in schemas.keys() {
+        let parents = ancestors(name, schemas);
+        let member = SchemaNode::Ref { name: name.clone() };
+        for parent in &parents {
+            let Some(base) = bases.get(parent) else {
+                continue;
+            };
+            let MemberTag::Narrow(values) = base.member_tag(&member, schemas) else {
+                continue;
+            };
+            let key = (name.clone(), base.property_name.clone());
+            if dead.contains(&key) {
+                continue;
+            }
+            match own.get_mut(&key) {
+                None => {
+                    own.insert(
+                        key,
+                        OwnTag {
+                            values,
+                            bases: vec![parent.clone()],
+                        },
+                    );
+                }
+                Some(existing) => {
+                    existing.bases.push(parent.clone());
+                    existing.values.retain(|value| values.contains(value));
+                    if existing.values.is_empty() {
+                        conflicts.push(InheritedConflict {
+                            schema: name.clone(),
+                            property: key.1.clone(),
+                            bases: existing.bases.clone(),
+                        });
+                        own.shift_remove(&key);
+                        dead.push(key);
+                    }
+                }
+            }
+        }
+        lineage.insert(name.clone(), parents);
+    }
+    let mut pins: IndexMap<PinKey, Vec<EnumValue>> = own
+        .iter()
+        .map(|(key, tag)| (key.clone(), tag.values.clone()))
+        .collect();
+    for ((child, property), tag) in &own {
+        for parent in &lineage[child] {
+            if bases
+                .get(parent)
+                .is_some_and(|base| &base.property_name == property)
+            {
+                continue;
+            }
+            let key = (parent.clone(), property.clone());
+            if let Some(widened) = pins.get_mut(&key) {
+                for value in &tag.values {
+                    if !widened.contains(value) {
+                        widened.push(value.clone());
+                    }
+                }
+            }
+        }
+    }
+    for ((name, property), values) in pins {
         if let Some(schema) = schemas.get_mut(&name) {
             pin_property(schema, &property, values);
         }
     }
+    conflicts
 }

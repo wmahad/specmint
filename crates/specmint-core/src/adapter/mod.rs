@@ -4,7 +4,7 @@ mod model;
 mod parse;
 mod validate;
 
-pub use discriminator::{MemberTag, declared_property, propagate_discriminators};
+pub use discriminator::{MemberTag, declared_property, fixed_values, propagate_discriminators};
 pub use filter::SpecFilter;
 pub use model::*;
 pub use parse::{parse_and_validate, parse_openapi};

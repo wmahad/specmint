@@ -2,11 +2,11 @@ use crate::FactoryNames;
 use crate::names;
 use specmint::adapter::{
     Constraints, Discriminator, EnumValue, MemberTag, NumberBounds, PrimitiveKind, SchemaMap,
-    SchemaNode,
+    SchemaNode, fixed_values,
 };
 use specmint::cycles::{CycleKind, Cycles, resolve_ref_name, schema_is_array};
 use specmint::naming::{Naming, property_key, quote, regex_literal};
-use specmint_plugin_ts::{SchemaTypeNames, literal_type};
+use specmint_plugin_ts::{SchemaTypeNames, TagType};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TypePath {
@@ -256,66 +256,18 @@ fn faker_union_expr(
     } else {
         concrete
     };
-    let tagged: Vec<(&SchemaNode, MemberTag)> = items
-        .into_iter()
-        .map(|item| {
-            let tag = discriminator.map_or(MemberTag::Free, |discriminator| {
-                discriminator.member_tag(item, schemas)
-            });
-            (item, tag)
-        })
-        .filter(|(_, tag)| !matches!(tag, MemberTag::Conflict(_)))
-        .collect();
-    if tagged.is_empty() {
+    let members = reachable_members(items, discriminator, schemas);
+    if members.is_empty() {
         return "undefined as never".into();
     }
-    let tag_entry = |item: &SchemaNode, tag: &MemberTag| match (tag, discriminator) {
-        (MemberTag::Narrow(values), Some(discriminator)) => {
-            let property = &discriminator.property_name;
-            let value = literal_type(&values[0]);
-            let tag_type = ctx.schema_types.tag_type(item, property, &values[..1]);
-            let cast = if tag_type == value {
-                "const".to_string()
-            } else {
-                tag_type
-            };
-            Some(format!("{}: {value} as {cast}", property_key(property)))
-        }
-        _ => None,
-    };
-    if tagged.len() == 1 && tag_entry(tagged[0].0, &tagged[0].1).is_none() {
-        return faker_expr(tagged[0].0, naming, schemas, ctx);
-    }
-    let all_refs = tagged
+    let entries: Vec<Option<TagEntry>> = members
         .iter()
-        .all(|(item, _)| matches!(item, SchemaNode::Ref { .. }));
-    let union_path = ctx.type_path.map(TypePath::in_union);
-    let member_ctx = if all_refs {
-        ctx
-    } else {
-        ctx.with_type(union_path.as_ref())
-    };
-    let branches: Vec<String> = tagged
-        .iter()
-        .filter(|(item, _)| match item {
-            SchemaNode::Ref { name } if all_refs => {
-                ctx.root_schema != Some(resolve_ref_name(name, schemas))
-            }
-            _ => true,
-        })
-        .map(|(item, tag)| {
-            let expr = match item {
-                SchemaNode::Ref { name } if all_refs => {
-                    ref_factory_call(name, naming, schemas, ctx.factory_names)
-                }
-                other => faker_expr(other, naming, schemas, member_ctx),
-            };
-            match tag_entry(item, tag) {
-                Some(entry) => format!("() => ({{ ...{expr}, {entry} }})"),
-                None => format!("() => ({expr})"),
-            }
-        })
+        .map(|(item, tag)| tag_entry(item, tag, discriminator, naming, schemas, ctx))
         .collect();
+    if members.len() == 1 && entries[0].is_none() {
+        return faker_expr(members[0].0, naming, schemas, ctx);
+    }
+    let branches = union_branches(&members, &entries, naming, schemas, ctx);
     if branches.is_empty() {
         return "undefined as never".into();
     }
@@ -334,6 +286,102 @@ fn ref_factory_call(
         Some(SchemaNode::Ref { name }) => ref_factory_call(name, naming, schemas, factory_names),
         _ => format!("{factory}()"),
     }
+}
+
+fn reachable_members<'a>(
+    items: Vec<&'a SchemaNode>,
+    discriminator: Option<&Discriminator>,
+    schemas: &SchemaMap,
+) -> Vec<(&'a SchemaNode, MemberTag)> {
+    items
+        .into_iter()
+        .map(|item| (item, MemberTag::of(discriminator, item, schemas)))
+        .filter(|(_, tag)| !matches!(tag, MemberTag::Conflict(_)))
+        .collect()
+}
+
+enum TagEntry {
+    Set(String),
+    Assert(String),
+}
+
+fn tag_entry(
+    item: &SchemaNode,
+    tag: &MemberTag,
+    discriminator: Option<&Discriminator>,
+    naming: &Naming,
+    schemas: &SchemaMap,
+    ctx: FakerCtx<'_>,
+) -> Option<TagEntry> {
+    let (MemberTag::Narrow(values), Some(discriminator)) = (tag, discriminator) else {
+        return None;
+    };
+    let property = &discriminator.property_name;
+    let already_tagged = values.len() > 1
+        && fixed_values(item, property, schemas)
+            .is_some_and(|own| own.iter().all(|value| values.contains(value)));
+    if already_tagged {
+        let SchemaNode::Ref { name } = item else {
+            return None;
+        };
+        let factory = ctx.factory_names.name(&naming.schema_value_name(name));
+        return Some(TagEntry::Assert(format!(
+            "ReturnType<typeof {factory}> & {{ {}: {} }}",
+            property_key(property),
+            ctx.schema_types.tag_type(item, property, values)
+        )));
+    }
+    let value = &values[0];
+    let cast = match ctx.schema_types.tag_member(item, property, value) {
+        TagType::Literal(_) => "const".to_string(),
+        TagType::EnumMember(ty) => ty,
+    };
+    Some(TagEntry::Set(format!(
+        "{}: {} as {cast}",
+        property_key(property),
+        value.literal()
+    )))
+}
+
+fn union_branches(
+    members: &[(&SchemaNode, MemberTag)],
+    entries: &[Option<TagEntry>],
+    naming: &Naming,
+    schemas: &SchemaMap,
+    ctx: FakerCtx<'_>,
+) -> Vec<String> {
+    let all_refs = members
+        .iter()
+        .all(|(item, _)| matches!(item, SchemaNode::Ref { .. }));
+    let union_path = ctx.type_path.map(TypePath::in_union);
+    let member_ctx = if all_refs {
+        ctx
+    } else {
+        ctx.with_type(union_path.as_ref())
+    };
+    members
+        .iter()
+        .zip(entries)
+        .filter(|((item, _), _)| match item {
+            SchemaNode::Ref { name } if all_refs => {
+                ctx.root_schema != Some(resolve_ref_name(name, schemas))
+            }
+            _ => true,
+        })
+        .map(|((item, _), entry)| {
+            let expr = match item {
+                SchemaNode::Ref { name } if all_refs => {
+                    ref_factory_call(name, naming, schemas, ctx.factory_names)
+                }
+                other => faker_expr(other, naming, schemas, member_ctx),
+            };
+            match entry {
+                Some(TagEntry::Set(entry)) => format!("() => ({{ ...{expr}, {entry} }})"),
+                Some(TagEntry::Assert(ty)) => format!("() => ({expr} as {ty})"),
+                None => format!("() => ({expr})"),
+            }
+        })
+        .collect()
 }
 
 fn merge_allof_for_faker(

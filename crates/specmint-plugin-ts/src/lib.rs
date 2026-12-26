@@ -299,20 +299,24 @@ impl<'a> SchemaTypeNames<'a> {
         }
     }
 
-    pub fn tag_type(&self, member: &SchemaNode, property: &str, values: &[EnumValue]) -> String {
-        let enum_ref = match declared_property(member, property, self.schemas) {
+    pub fn tag_member(&self, member: &SchemaNode, property: &str, value: &EnumValue) -> TagType {
+        match declared_property(member, property, self.schemas) {
             Some(SchemaNode::Ref { name }) if self.enum_shape(name) == Some(EnumShape::TsEnum) => {
-                Some(name.as_str())
+                self.enum_member_type(name, value)
+                    .map(TagType::EnumMember)
+                    .unwrap_or_else(|| TagType::Literal(value.literal()))
             }
-            _ => None,
-        };
+            _ => TagType::Literal(value.literal()),
+        }
+    }
+
+    pub fn tag_type(&self, member: &SchemaNode, property: &str, values: &[EnumValue]) -> String {
+        if values.is_empty() {
+            return "never".into();
+        }
         values
             .iter()
-            .map(|value| {
-                enum_ref
-                    .and_then(|name| self.enum_member_type(name, value))
-                    .unwrap_or_else(|| literal_type(value))
-            })
+            .map(|value| self.tag_member(member, property, value).into_text())
             .collect::<Vec<_>>()
             .join(" | ")
     }
@@ -344,12 +348,16 @@ impl<'a> SchemaTypeNames<'a> {
     }
 }
 
-pub fn literal_type(value: &EnumValue) -> String {
-    match value {
-        EnumValue::String(s) => quote(s),
-        EnumValue::Number(n) => n.to_string(),
-        EnumValue::Bool(b) => b.to_string(),
-        EnumValue::Null => "null".into(),
+pub enum TagType {
+    Literal(String),
+    EnumMember(String),
+}
+
+impl TagType {
+    pub fn into_text(self) -> String {
+        match self {
+            TagType::Literal(text) | TagType::EnumMember(text) => text,
+        }
     }
 }
 
@@ -1705,7 +1713,7 @@ fn discriminated_union_parts(
             let Some(disc) = discriminator else {
                 return Ok(base);
             };
-            let values = match disc.member_tag(item, schema_types.schemas) {
+            let values = match MemberTag::of(discriminator, item, schema_types.schemas) {
                 MemberTag::Free => return Ok(base),
                 MemberTag::Narrow(values) | MemberTag::Conflict(values) => values,
             };
