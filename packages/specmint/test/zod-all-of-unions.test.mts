@@ -122,12 +122,48 @@ components:
               properties:
                 sails: { type: integer }
           discriminator: { propertyName: kind }
+    StatusBase: { type: object, required: [id, status], properties: { id: { type: string }, status: { type: string, enum: [a, b] } } }
+    StatusCar: { type: object, required: [wheels, status], properties: { wheels: { type: integer }, status: { type: string } } }
+    StatusVehicle: { allOf: [{ $ref: "#/components/schemas/StatusBase" }, { oneOf: [{ $ref: "#/components/schemas/StatusCar" }, { $ref: "#/components/schemas/Bike" }] }] }
+    InlineStatusVehicle: { allOf: [{ $ref: "#/components/schemas/StatusBase" }, { oneOf: [{ type: object, required: [wheels, status], properties: { wheels: { type: integer }, status: { type: string } } }, { $ref: "#/components/schemas/Bike" }] }] }
+    SiblingStatusVehicle: { allOf: [{ $ref: "#/components/schemas/VBase" }, { type: object, required: [status], properties: { status: { type: string, enum: [a, b] } } }, { type: object, required: [status], properties: { status: { type: string } } }, { oneOf: [{ $ref: "#/components/schemas/Car" }, { $ref: "#/components/schemas/Bike" }] }] }
+    KindBase: { type: object, required: [kind], properties: { kind: { type: string, enum: [Car] } } }
+    KindVehicle: { allOf: [{ $ref: "#/components/schemas/KindBase" }, { oneOf: [{ $ref: "#/components/schemas/Car" }, { $ref: "#/components/schemas/Bike" }, { type: object, required: [sails], properties: { sails: { type: integer } } }], discriminator: { propertyName: kind } }] }
+    Circle: { type: object, required: [radius], properties: { radius: { type: integer } } }
+    Group: { type: object, required: [children], properties: { children: { type: array, items: { $ref: "#/components/schemas/Shape" } } } }
+    Shape: { oneOf: [{ $ref: "#/components/schemas/Circle" }, { $ref: "#/components/schemas/Group" }] }
+    Node: { type: object, required: [next], properties: { next: { allOf: [{ $ref: "#/components/schemas/VBase" }, { $ref: "#/components/schemas/Shape" }] } } }
+    Tree: { type: object, required: [next], properties: { next: { allOf: [{ $ref: "#/components/schemas/VBase" }, { $ref: "#/components/schemas/TreeShape" }] } } }
+    TreeGroup: { type: object, required: [children], properties: { children: { type: array, items: { $ref: "#/components/schemas/Tree" } } } }
+    Ball: { type: object, required: [radius], properties: { radius: { type: number } } }
+    TreeShape: { oneOf: [{ $ref: "#/components/schemas/Circle" }, { $ref: "#/components/schemas/Ball" }, { $ref: "#/components/schemas/TreeGroup" }] }
+    ShapeOrExtra: { anyOf: [{ $ref: "#/components/schemas/Shape" }, { $ref: "#/components/schemas/Extra" }] }
+    IndirectShape: { allOf: [{ $ref: "#/components/schemas/VBase" }, { $ref: "#/components/schemas/ShapeOrExtra" }] }
+`;
+
+const constrainedSpec = `
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:
+    IdBase: { type: object, required: [id], properties: { id: { type: string } } }
+    IdCar: { type: object, required: [wheels], properties: { id: { type: string }, wheels: { type: integer } } }
+    Bike: { type: object, required: [pedals], properties: { pedals: { type: boolean } } }
+    IdVehicle: { allOf: [{ $ref: "#/components/schemas/IdBase" }, { oneOf: [{ $ref: "#/components/schemas/IdCar" }, { $ref: "#/components/schemas/Bike" }] }] }
+    InlineIdVehicle: { allOf: [{ $ref: "#/components/schemas/IdBase" }, { oneOf: [{ type: object, required: [wheels], properties: { id: { type: string }, wheels: { type: integer } } }, { $ref: "#/components/schemas/Bike" }] }] }
+    CodeBase: { type: object, required: [code], properties: { code: { type: string, maxLength: 3 } } }
+    CodeCar: { type: object, required: [code, wheels], properties: { code: { type: string }, wheels: { type: integer } } }
+    CodeVehicle: { allOf: [{ $ref: "#/components/schemas/CodeBase" }, { oneOf: [{ $ref: "#/components/schemas/CodeCar" }, { $ref: "#/components/schemas/Bike" }] }] }
+    NoteBase: { type: object, required: [], properties: { note: { type: string, maxLength: 3 } } }
+    NoteCar: { type: object, required: [wheels], properties: { note: { type: string }, wheels: { type: integer } } }
+    NoteVehicle: { allOf: [{ $ref: "#/components/schemas/NoteBase" }, { oneOf: [{ $ref: "#/components/schemas/NoteCar" }, { $ref: "#/components/schemas/Bike" }] }] }
 `;
 
 const check = (zod: string) => `
 import * as z from "${zod}";
-import type { AnyVehicle, DiscriminatedVehicle, MappedVehicle, NestedVehicle, TruckVehicle, Vehicle } from "./gen/types.ts";
-import { anyVehicleSchema, discriminatedVehicleSchema, mappedVehicleSchema, nestedVehicleSchema, truckVehicleSchema, vehicleSchema } from "./gen/zod.ts";
+import type { AnyVehicle, DiscriminatedVehicle, MappedVehicle, NestedVehicle, SiblingStatusVehicle, StatusVehicle, TruckVehicle, Vehicle } from "./gen/types.ts";
+import { anyVehicleSchema, discriminatedVehicleSchema, mappedVehicleSchema, nestedVehicleSchema, siblingStatusVehicleSchema, statusVehicleSchema, truckVehicleSchema, vehicleSchema } from "./gen/zod.ts";
 
 declare const vehicle: z.infer<typeof vehicleSchema>;
 declare const truckVehicle: z.infer<typeof truckVehicleSchema>;
@@ -150,6 +186,10 @@ export const nestedToSchema: typeof nested = expectedNested;
 export const discriminatedFromSchema: DiscriminatedVehicle = discriminated;
 export const discriminatedToSchema: typeof discriminated = expectedDiscriminated;
 export const mappedFromSchema: MappedVehicle = mapped;
+declare const status: z.infer<typeof statusVehicleSchema>;
+declare const siblingStatus: z.infer<typeof siblingStatusVehicleSchema>;
+export const statusFromSchema: StatusVehicle = status;
+export const siblingStatusFromSchema: SiblingStatusVehicle = siblingStatus;
 // @ts-expect-error
 export const noBase: typeof vehicle = { wheels: 4 };
 `;
@@ -251,3 +291,66 @@ for (const importPath of ["zod", "zod/mini"]) {
     rejects(schemas.mappedVehicleSchema, { id: "v4", wheels: 4 });
   });
 }
+
+const generate = (cwd: string, document: string, importPath: string) => {
+  mkdirSync(cwd);
+  writeFileSync(path.join(cwd, "spec.yaml"), document);
+  writeFileSync(
+    path.join(cwd, "specmint.config.json"),
+    JSON.stringify({
+      input: "spec.yaml",
+      output: { path: "gen", defaultBanner: false },
+      plugins: { ts: true, zod: { importPath } },
+    }),
+  );
+  const generated = spawnSync(process.execPath, [cli, "--force"], { cwd, encoding: "utf8" });
+  assert.equal(generated.status, 0, generated.stderr);
+  return generated.stdout + generated.stderr;
+};
+
+for (const importPath of ["zod", "zod/mini"]) {
+  const suffix = importPath.replace("/", "-");
+
+  test(`a key shared by allOf parts is checked against every part with ${importPath}`, async () => {
+    const schemas = await import(path.join(dir, suffix, "gen", "zod.ts"));
+
+    for (const name of ["statusVehicleSchema", "inlineStatusVehicleSchema", "siblingStatusVehicleSchema"]) {
+      const schema = schemas[name];
+      accepts(schema, { id: "v1", status: "a", wheels: 4 });
+      accepts(schema, { id: "v2", status: "b", pedals: true });
+      rejects(schema, { id: "v3", status: "zzz", wheels: 4 });
+      rejects(schema, { id: "v4", status: "a", wheels: 4, wings: 2 });
+    }
+    accepts(schemas.kindVehicleSchema, { kind: "Car", wheels: 4 });
+    rejects(schemas.kindVehicleSchema, { kind: "Bike", pedals: true });
+  });
+
+  test(`a recursive union inside a getter accepts the other parts' keys with ${importPath}`, async () => {
+    const schemas = await import(path.join(dir, suffix, "gen", "zod.ts"));
+
+    accepts(schemas.treeSchema, { next: { id: "n1", radius: 2 } });
+    accepts(schemas.treeSchema, { next: { id: "n2", children: [] } });
+    rejects(schemas.treeSchema, { next: { radius: 2 } });
+  });
+
+  test(`a recursive union reached through another union is reported with ${importPath}`, () => {
+    const output = generate(path.join(dir, `warned-${suffix}`), spec, importPath);
+    assert.match(output, /IndirectShape has Shape in an allOf/);
+  });
+}
+
+test("a key shared by allOf parts keeps every part's constraints and requiredness", async () => {
+  const project = path.join(dir, "constrained");
+  generate(project, constrainedSpec, "zod");
+  const schemas = await import(path.join(project, "gen", "zod.ts"));
+
+  for (const name of ["idVehicleSchema", "inlineIdVehicleSchema"]) {
+    accepts(schemas[name], { id: "v1", wheels: 4 });
+    rejects(schemas[name], { wheels: 4 });
+  }
+  accepts(schemas.codeVehicleSchema, { code: "abc", wheels: 4 });
+  rejects(schemas.codeVehicleSchema, { code: "ABCDEF", wheels: 4 });
+  accepts(schemas.noteVehicleSchema, { wheels: 4 });
+  accepts(schemas.noteVehicleSchema, { note: "abc", wheels: 4 });
+  rejects(schemas.noteVehicleSchema, { note: "ABCDEF", wheels: 4 });
+});
