@@ -25,6 +25,69 @@ const outputs = {
   customPlain: { client: { importPath: "../../client.ts", returnType: "plain" } },
 } as const;
 
+const exactBigints = (() => {
+  let source: string | undefined;
+  JSON.parse("1", (_key, value: unknown, context?: { source?: string }) => {
+    source = context?.source;
+    return value;
+  });
+  return source === "1";
+})();
+
+const readme = readFileSync(path.join(packageDir, "..", "..", "README.md"), "utf8");
+const documentedClient =
+  readme
+    .split("### Axios and your own client")[1]
+    .split("\n### ")[0]
+    .split("```ts\n")
+    .map((block) => block.split("```")[0])
+    .find((block) => block.includes("export type Options<")) ?? "";
+
+const documentedSpec = `
+openapi: 3.0.3
+info: { title: documented, version: "1" }
+security: [{ key: [] }]
+paths:
+  /pet/{petId}:
+    get:
+      operationId: getPet
+      parameters:
+        - { name: petId, in: path, required: true, style: label, schema: { type: integer } }
+        - { name: fields, in: query, explode: false, schema: { type: array, items: { type: string } } }
+        - { name: X-Ids, in: header, explode: true, schema: { type: array, items: { type: string } } }
+        - { name: session, in: cookie, explode: false, schema: { type: array, items: { type: string } } }
+      responses:
+        "200":
+          description: ok
+          headers: { X-Total: { schema: { type: integer } } }
+          content: { application/json: { schema: { $ref: "#/components/schemas/Pet" } } }
+        "404":
+          description: missing
+          content: { application/json: { schema: { $ref: "#/components/schemas/Problem" } } }
+    post:
+      operationId: updatePet
+      servers: [{ url: https://other.test }]
+      parameters:
+        - { name: petId, in: path, required: true, schema: { type: integer } }
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema: { type: object, properties: { tags: { type: array, items: { type: string } } } }
+            encoding: { tags: { style: pipeDelimited, explode: false } }
+      responses: { "204": { description: none } }
+components:
+  securitySchemes:
+    key: { type: apiKey, in: header, name: X-API-Key }
+  schemas:
+    Pet:
+      type: object
+      required: [id]
+      properties:
+        id: { type: integer, format: int64 }
+        born: { type: string, format: date-time }
+    Problem: { type: object, required: [message], properties: { message: { type: string } } }
+`;
+
 const hooksFolder: Record<string, string> = { axios: "hooks", custom: "api/hooks" };
 
 const customClient = `
@@ -207,6 +270,49 @@ before(() => {
   }
 });
 
+for (const returnType of ["full", "data", "plain"]) {
+  for (const mapped of [false, true]) {
+    test(`the client the README documents compiles and runs with functions and hooks (returnType ${returnType}, mapped types ${mapped})`, async () => {
+      assert.notEqual(documentedClient, "");
+      const name = `documented-${returnType}-${mapped}`;
+      writeFileSync(path.join(dir, `${name}-client.ts`), documentedClient);
+      writeFileSync(path.join(dir, `${name}.yaml`), documentedSpec);
+      writeFileSync(
+        path.join(dir, `${name}.config.json`),
+        JSON.stringify({
+          input: `${name}.yaml`,
+          output: { path: name, extension: { ".ts": ".ts" } },
+          adapter: mapped ? { dateType: "date", integerType: "bigint" } : {},
+          plugins: { ts: true, zod: true, client: { importPath: `../../${name}-client.ts`, returnType, validator: "zod" }, reactQuery: { hooks: true } },
+        }),
+      );
+      const generated = spawnSync(process.execPath, [cli, "--config", `${name}.config.json`, "--force"], { cwd: dir, encoding: "utf8" });
+      assert.equal(generated.status, 0, generated.stderr);
+      for (const file of tsFiles(path.join(dir, name))) {
+        writeFileSync(file, readFileSync(file, "utf8").replace("// @ts-nocheck\n", ""));
+      }
+      typeCheck(`${name}-client.ts`, [name]);
+      assert.deepEqual(existsSync(path.join(dir, name, ".specmint")) ? readdirSync(path.join(dir, name, ".specmint")) : [], mapped ? ["revivers.ts"] : []);
+
+      const { origin, seen } = await petServer();
+      const api = await import(pathToFileURL(path.join(dir, name, "clients", "index.ts")).href);
+      const { settings } = await import(pathToFileURL(path.join(dir, `${name}-client.ts`)).href);
+      settings.baseURL = `${origin}/api`;
+      const result = await api.getPet({ path: { petId: 4 }, query: { fields: ["a", "b"] } });
+      const pet = returnType === "data" ? result : result.data;
+      if (mapped) {
+        assert.equal(pet.id, exactBigints ? 9007199254740993n : 9007199254740992n);
+        assert.deepEqual(pet.born, new Date("2024-01-02T03:04:05.000Z"));
+      } else {
+        assert.equal(pet.born, "2024-01-02T03:04:05.000Z");
+      }
+      assert.equal(seen[0].url, "/api/pet/4?fields=a%2Cb");
+      await assert.rejects(api.getPet({ path: { petId: 2 } }), (error: Error & { status?: number }) => error.status === 404);
+      assert.equal((await api.getPet({ path: { petId: 2 }, throwOnError: false })).status, 404);
+    });
+  }
+}
+
 test("an importPath writes no runtime and the functions and hooks import the module, which the barrel leaves out", () => {
   assert.equal(existsSync(path.join(dir, "custom", ".specmint")), false);
   assert.match(readFileSync(path.join(dir, "custom", "clients", "getPetById.ts"), "utf8"), /from '\.\.\/\.\.\/client\.ts';/);
@@ -345,6 +451,10 @@ async function petServer(): Promise<{ origin: string; seen: Seen[] }> {
       };
       if (request.url === "/api/pet/2") return json(404, { code: 404, message: "no pet 2" });
       if (request.url === "/api/pet/3") return json(200, { id: 3, name: 7, photoUrls: [] });
+      if (request.url?.startsWith("/api/pet/4")) {
+        response.writeHead(200, { "content-type": "application/json" });
+        return response.end('{"id":9007199254740993,"born":"2024-01-02T03:04:05.000Z"}');
+      }
       if (request.method === "POST") return json(200, { id: 7, ...JSON.parse(body) });
       if (request.method === "DELETE") {
         response.writeHead(204);
@@ -459,6 +569,63 @@ test("the axios transport names a Blob's own type, reports the URL axios sends a
       (error) => error === reason,
     );
   }
+});
+
+test("the axios transport rejects what an interceptor or adapter returns in place of an axios response", async () => {
+  const { origin } = await petServer();
+  const api = await import(pathToFileURL(path.join(dir, "axios", "clients", "index.ts")).href);
+  const { default: axios } = await import("axios");
+  const unwrapping = axios.create();
+  unwrapping.interceptors.response.use((response) => response.data);
+  for (const petId of [1, 2]) {
+    for (const throwOnError of [true, false]) {
+      await assert.rejects(
+        api.getPetById({ path: { petId }, throwOnError, baseURL: `${origin}/api`, transport: api.createAxiosTransport(unwrapping) }),
+        /axios resolved GET http:.*\/api\/pet\/\d without an axios response.*response interceptor or adapter/,
+      );
+    }
+  }
+  const parsing = axios.create({ adapter: async (config) => ({ data: { id: 1 }, status: 200, statusText: "OK", headers: {}, config }) });
+  await assert.rejects(
+    api.getPetById({ path: { petId: 1 }, baseURL: origin, transport: api.createAxiosTransport(parsing) }),
+    /body that is already parsed.*response interceptor or adapter/,
+  );
+});
+
+test("a stream body goes through the adapter an instance or call was given, and through fetch only by default", async () => {
+  const { origin, seen } = await petServer();
+  const { createAxiosTransport } = await import(pathToFileURL(path.join(dir, "axios", "clients", "index.ts")).href);
+  const { default: axios } = await import("axios");
+  const mocked: unknown[] = [];
+  const mock = async (config: { data?: unknown }) => {
+    mocked.push(config.data);
+    return { data: "", status: 204, statusText: "", headers: {}, config } as never;
+  };
+  const send = (instance: unknown, options: object = {}) => {
+    const body = new Blob(["streamed"]).stream();
+    return createAxiosTransport(instance)({ url: `${origin}/api/form`, method: "PUT", headers: {}, body, options });
+  };
+  await send(axios.create({ adapter: mock }));
+  await send(axios.create({ adapter: [mock, "fetch"] }));
+  await send(axios.create(), { adapter: mock });
+  const later = axios.create();
+  later.defaults.adapter = mock;
+  await send(later);
+  const standard = axios.defaults.adapter;
+  axios.defaults.adapter = mock;
+  try {
+    await send(axios.create());
+  } finally {
+    axios.defaults.adapter = standard;
+  }
+  assert.equal(mocked.length, 5);
+  assert.ok(mocked.every((data) => data instanceof ReadableStream));
+  await assert.rejects(send(axios.create({ adapter: "http" })));
+  assert.equal(seen.length, 0);
+
+  await send(axios.create());
+  await send(axios.create({ adapter: ["http", "fetch"] }));
+  assert.deepEqual(seen.map(({ body }) => body), ["streamed", "streamed"]);
 });
 
 test("a custom client module receives each call with its validators and React Query hooks call through it", async () => {

@@ -13,6 +13,12 @@ fn generate(yaml: &str, react_query: serde_json::Value) -> BTreeMap<String, Stri
     generate_with(yaml, json!({}), react_query)
 }
 
+fn rooted(value: serde_json::Value) -> specmint::config::Config {
+    let mut config = config(value);
+    config.output.path = "src/gen".into();
+    config
+}
+
 fn generate_with(
     yaml: &str,
     client: serde_json::Value,
@@ -419,12 +425,18 @@ fn a_relative_import_path_is_rewritten_for_hooks_in_a_folder_of_another_depth() 
         ),
         ("../http/client", "http/hooks", "../client"),
         ("./http", "hooks", "../clients/http"),
+        ("..", "api/hooks", "../.."),
+        (".", "api/hooks", "../../clients"),
+        ("..", "hooks", ".."),
+        (".", "hooks", "../clients"),
+        ("../../client", "../sib/hooks", "../../client"),
+        ("../local", "../sib/hooks", "../../gen/local"),
         ("@app/client", "api/react/hooks", "@app/client"),
     ] {
         let files = files(
             &[&ClientPlugin, &ReactQueryPlugin],
             &spec(PETSTORE),
-            &config(json!({ "plugins": {
+            &rooted(json!({ "plugins": {
                 "ts": true,
                 "client": { "importPath": import_path },
                 "reactQuery": { "hooks": true, "output": { "path": hooks_folder } },
@@ -437,5 +449,32 @@ fn a_relative_import_path_is_rewritten_for_hooks_in_a_folder_of_another_depth() 
             )),
             "{import_path} from {hooks_folder}: {hook}"
         );
+    }
+}
+
+#[test]
+fn hooks_outside_the_output_root_import_back_into_it() {
+    for (folder, up) in [
+        ("../sib/hooks", "../../gen"),
+        ("../../hooks", "../src/gen"),
+        ("../gen/hooks", ".."),
+        ("inner/../hooks", ".."),
+    ] {
+        let files = files(
+            &[&ClientPlugin, &ReactQueryPlugin],
+            &spec(PETSTORE),
+            &rooted(json!({ "plugins": {
+                "ts": true,
+                "client": true,
+                "reactQuery": { "output": { "path": folder } },
+            } })),
+        );
+        let hook = &files[&format!("{folder}/getPetById.ts")];
+        for file in ["types", ".specmint/client", "clients/getPetById"] {
+            assert!(
+                hook.contains(&format!("from '{up}/{file}';")),
+                "{folder} {file}: {hook}"
+            );
+        }
     }
 }

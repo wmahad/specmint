@@ -181,13 +181,106 @@ still there as the last run left them (`--force` overrides).
 client: { transport: "axios" }
 ```
 
-`axios` 1.7 or later is then a peer dependency of your app: specmint does not install it, so run `pnpm add axios`. Only `.specmint/transport.ts` changes, and the barrel exports two more names from it. Results still carry a web `Request` and `Response`, a call's `options` are axios request config such as `{ timeout: 1000 }`, and `getAxiosInstance()` returns the axios instance, for interceptors and defaults. To send through an instance of your own, pass `transport: createAxiosTransport(instance)` to `client.setConfig` or to one call.
+`axios` 1.7 or later is then your app's own dependency: specmint does not install it, so run `pnpm add axios`. Only `.specmint/transport.ts` changes, and the barrel exports two more names from it. Results still carry a web `Request` and `Response`, a call's `options` are axios request config such as `{ timeout: 1000 }`, and `getAxiosInstance()` returns the axios instance, for interceptors and defaults. To send through an instance of your own, pass `transport: createAxiosTransport(instance)` to `client.setConfig` or to one call.
+
+The transport sets `url`, `method`, `headers`, `data`, `transformRequest`, `transformResponse`, `responseType` and `validateStatus` itself, so those have no effect in `options`; use the call's own `headers` and `body`. A response interceptor must return the axios response with its body untouched: one that returns `response.data`, or an adapter that returns a parsed object, makes the call reject with an error saying so. A stream body goes through axios's fetch adapter unless the instance or the call sets another one.
 
 ```ts
 client: { importPath: "../../client" }
 ```
 
-The functions then call the module you name, as with kubb v5's `plugin-client`, and nothing is written into `.specmint/`. A relative path is read from the client's folder and written as given, so add an extension yourself if your imports need one. `transport` or `baseURL` beside `importPath` is a config error, and barrels do not re-export your module. It must export:
+The functions then call the module you name, as with kubb v5's `plugin-client`, and no runtime is written. A relative path is read from the client's folder and written as given, so add an extension yourself if your imports need one. `transport` or `baseURL` beside `importPath` is a config error, and barrels do not re-export your module. This one has everything the generated code can ask for, with any `returnType` and with reactQuery's hooks:
+
+```ts
+type Body<T> = T extends { contentType: string; data: infer TData } ? TData : T;
+type Success<T> = Body<T[Extract<keyof T, `2${string}`>]>;
+type Failure<T> = Body<T[Exclude<keyof T, `2${string}`>]>;
+
+export type Options<TData, ThrowOnError extends boolean = true> = TData & {
+  client?: typeof client;
+  throwOnError?: ThrowOnError;
+  signal?: AbortSignal;
+  security?: unknown;
+  contentType?: string | { request?: string };
+  styles?: { path?: object; query?: object; header?: object; cookie?: object; encodings?: object };
+  validators?: object;
+};
+
+type Parts = { path?: unknown; query?: unknown; headers?: unknown; cookies?: unknown; body?: unknown };
+type Config = Options<Parts, boolean> & {
+  method: string;
+  url: string;
+  serverURL?: string;
+  parseJson?: (text: string) => unknown;
+  revive?: (status: number, data: unknown) => unknown;
+};
+
+export type RequestResult<TResponses, ThrowOnError extends boolean = true, _THeaders = unknown, TInvalid = never> =
+  | { status: number; data: Success<TResponses>; error: undefined }
+  | (ThrowOnError extends true ? never : { status: number; data: undefined; error: Failure<TResponses> | TInvalid });
+
+type Unwrapped<T, ThrowOnError extends boolean> = ThrowOnError extends true ? (T extends { data: infer TData } ? TData : never) : T;
+export type UnwrappedResult<TResponses, ThrowOnError extends boolean = true, THeaders = unknown, TInvalid = never> = Unwrapped<
+  RequestResult<TResponses, ThrowOnError, THeaders, TInvalid>,
+  ThrowOnError
+>;
+export type Unwrappable<T> = Promise<T> & { unwrap: () => Promise<Unwrapped<Extract<T, { error: undefined }>, true>> };
+export type ResponseErrorOf<TResponses> = Error & { status: number; data: Failure<TResponses> };
+export class ValidationError extends Error {}
+
+export const settings = { baseURL: "" };
+
+const asText = (value: unknown) => (value instanceof Date ? value.toISOString() : String(value));
+const entries = (values: unknown) =>
+  Object.entries(values ?? {}).flatMap(([name, value]) => (value === undefined ? [] : [[name, asText(value)] as [string, string]]));
+
+export async function client<TResponses, ThrowOnError extends boolean = true, THeaders = unknown, TInvalid = never>(
+  config: Config,
+): Promise<RequestResult<TResponses, ThrowOnError, THeaders, TInvalid>> {
+  let url = (config.serverURL ?? settings.baseURL) + config.url;
+  for (const [name, value] of entries(config.path)) url = url.replace(`{${name}}`, () => encodeURIComponent(value));
+  const query = new URLSearchParams(entries(config.query)).toString();
+  const headers = new Headers(entries(config.headers));
+  if (config.body !== undefined) headers.set("content-type", "application/json");
+  const response = await fetch(query ? `${url}?${query}` : url, {
+    method: config.method,
+    headers,
+    body: config.body === undefined ? null : JSON.stringify(config.body),
+    signal: config.signal ?? null,
+  });
+  const { status } = response;
+  const text = await response.text();
+  const parsed = text ? (config.parseJson ?? JSON.parse)(text) : undefined;
+  const body = parsed !== undefined && config.revive ? config.revive(status, parsed) : parsed;
+  if (!response.ok && config.throwOnError) {
+    throw Object.assign(new Error(`${config.method} ${url} failed with status ${status}`), { status, data: body });
+  }
+  const result = response.ok ? { data: body, error: undefined } : { data: undefined, error: body };
+  return { status, ...result } as RequestResult<TResponses, ThrowOnError, THeaders, TInvalid>;
+}
+
+export function resolveThrowOnError<ThrowOnError extends boolean>(value: ThrowOnError | undefined, fallback: boolean): ThrowOnError {
+  return (value ?? fallback) as ThrowOnError;
+}
+
+export function withUnwrap<T extends { data: unknown; error: unknown }>(promise: Promise<T>): Unwrappable<T> {
+  const unwrap = async () => {
+    const { data, error } = await promise;
+    if (error !== undefined) throw error;
+    return data;
+  };
+  return Object.assign(promise, { unwrap }) as Unwrappable<T>;
+}
+
+export function unwrapResult<T extends { data: unknown }, ThrowOnError extends boolean>(
+  promise: Promise<T>,
+  throwOnError: ThrowOnError,
+): Promise<Unwrapped<T, ThrowOnError>> {
+  return promise.then((result) => (throwOnError ? result.data : result) as Unwrapped<T, ThrowOnError>);
+}
+```
+
+Leave out the exports your config doesn't use:
 
 | Export | Needed for |
 | --- | --- |
@@ -198,11 +291,12 @@ The functions then call the module you name, as with kubb v5's `plugin-client`, 
 | `ValidationError` | `validator` checking responses |
 | `ResponseErrorOf`, `UnwrappedResult` | reactQuery |
 
-- `client<TResponses, ThrowOnError, THeaders, TInvalid>(config)` sends the request and resolves to `{ data, error, ... }`; reactQuery reads `data`. `config` holds `method`, `url` (with its `{param}` placeholders), `serverURL`, the caller's options (`path`, `query`, `headers`, `cookies`, `body` and any you add) and the operation's `security`, `contentType`, `styles`, `validators` and `throwOnError`. Filling in the path, encoding the body, running `validators` and throwing on an error status are up to your client.
-- `Options<TData, ThrowOnError>` is what a caller passes: `TData` plus at least `client`, `throwOnError`, `security`, `contentType`, `styles` and `validators`, all optional.
-- `resolveThrowOnError(value, fallback)` returns `value ?? fallback`, `withUnwrap(promise)` adds `.unwrap()` to a result promise, and `unwrapResult(promise, throwOnError)` resolves to the body when the call throws, else to the whole result; its return type must be the `UnwrappedResult` of the same call.
+- `Options<TData, ThrowOnError>` is what a caller passes. The functions read `client`, `throwOnError`, `security`, `contentType`, `styles` and `validators` from it, and reactQuery passes `signal`; `ThrowOnError` defaults to `true`. Any field you add reaches `client`.
+- `client` gets those fields with `method`, `url` (its `{param}` placeholders unfilled) and `serverURL`, and applying them is up to it. The example ignores `security`, `styles`, `validators`, cookies and bodies or responses that aren't JSON.
+- With `adapter.dateType: "date"` or `adapter.integerType: "bigint"`, `client` also gets `revive` and, for `bigint`, `parseJson`. Parse the response text with `parseJson` in place of `JSON.parse` and pass the result through `revive(status, data)`, for errors too and before validating, or callers get strings and numbers typed as `Date` and `bigint`. The converters are the one file then written into `.specmint/`, `revivers.ts`. `JSON.stringify` throws on a `bigint` in a body, so send it with a replacer that uses `JSON.rawJSON`.
+- `adapter.server` does not reach your client, and the run warns when the msw plugin doesn't use it either. Set the base URL in your module.
 
-To start from a working one, generate once without `importPath` and copy `.specmint/`.
+To start from a fuller one, generate once without `importPath` and copy `.specmint/`.
 
 ### Several configs, function configs and the API
 

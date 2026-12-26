@@ -32,6 +32,25 @@ function toHeaders(raw: AxiosResponse['headers']): Headers {
   return headers;
 }
 
+const builtInAdapters = new Set<unknown>(['xhr', 'http', 'fetch']);
+
+function choosesFetch(adapter: AxiosRequestConfig['adapter']): boolean {
+  if (adapter === undefined) return true;
+  return Array.isArray(adapter) && adapter.includes('fetch') && adapter.every((name) => builtInAdapters.has(name));
+}
+
+function assertResponse(sent: unknown, target: string): asserts sent is AxiosResponse<ArrayBuffer | string | null> {
+  const { status, headers, data } = (typeof sent === 'object' && sent !== null ? sent : {}) as Partial<AxiosResponse<unknown>>;
+  const cause = 'A response interceptor or adapter of the axios instance most likely';
+  if (typeof status !== 'number' || typeof headers !== 'object' || headers === null) {
+    throw new TypeError(`axios resolved ${target} without an axios response. ${cause} returned something else, such as response.data.`);
+  }
+  const raw = data === undefined || data === null || typeof data === 'string' || data instanceof Blob || (typeof data === 'object' && 'byteLength' in data);
+  if (!raw) {
+    throw new TypeError(`axios resolved ${target} with a body that is already parsed. ${cause} replaced the raw bytes or text the client decodes.`);
+  }
+}
+
 function requestUrl(instance: AxiosInstance, { url, options }: ResolvedRequest): string {
   const location = (globalThis as { location?: { href: string } }).location;
   return new URL(instance.getUri({ ...options, url }), location?.href).href;
@@ -60,12 +79,13 @@ export function createAxiosTransport(instance: AxiosInstance): Transport {
       validateStatus: () => true,
     };
     if (signal) config.signal = signal;
-    if (body instanceof ReadableStream && !config.adapter) config.adapter = 'fetch';
-    const sent = await instance.request<ArrayBuffer | null>(config).catch((error: unknown) => {
+    if (body instanceof ReadableStream && choosesFetch(config.adapter ?? instance.defaults.adapter)) config.adapter = 'fetch';
+    const sent = await instance.request<unknown, unknown>(config).catch((error: unknown) => {
       throw signal instanceof AbortSignal && signal.aborted && axios.isCancel(error) ? signal.reason : error;
     });
+    assertResponse(sent, `${resolved.method} ${request.url.split(/[?#]/)[0]}`);
     const { status, statusText, data } = sent;
-    const empty = emptyStatuses.has(status) || !data || data.byteLength === 0;
+    const empty = emptyStatuses.has(status) || !data || (typeof data === 'object' && data.byteLength === 0);
     const response = new Response(empty ? null : data, { status, statusText, headers: toHeaders(sent.headers) });
     return { request, response };
   };

@@ -276,3 +276,62 @@ fn an_import_path_reports_only_what_the_generated_functions_leave_out() {
         ]
     );
 }
+
+#[test]
+fn an_import_path_reserves_what_each_return_type_and_validator_imports() {
+    let yaml = r#"
+openapi: 3.1.0
+info: { title: t, version: "1" }
+paths:
+  /a:
+    get:
+      operationId: withUnwrap
+      responses: { "204": { description: none } }
+  /b:
+    get:
+      operationId: unwrapResult
+      responses: { "204": { description: none } }
+"#;
+    for (return_type, with_unwrap, unwrap_result) in [
+        ("full", "withUnwrap_2", "unwrapResult"),
+        ("data", "withUnwrap", "unwrapResult_2"),
+        ("plain", "withUnwrap", "unwrapResult"),
+    ] {
+        let files = generate(
+            yaml,
+            json!({ "ts": true, "client": { "importPath": "../client", "returnType": return_type } }),
+        );
+        for name in [with_unwrap, unwrap_result] {
+            assert!(
+                files.contains_key(&format!("clients/{name}.ts")),
+                "{return_type} {name}: {:?}",
+                files.keys()
+            );
+        }
+    }
+}
+
+#[test]
+fn a_picked_server_no_plugin_uses_is_reported_with_an_import_path() {
+    let mut parsed = spec(PETSTORE);
+    parsed.base_url = Some("https://api.test".into());
+    let run = |client: serde_json::Value, selected: &[&str]| {
+        let cfg = config(json!({ "plugins": { "ts": true, "client": client } }));
+        let naming = specmint::naming::Naming::new(cfg.naming.clone()).unwrap();
+        let ctx = PluginContext {
+            config: &cfg,
+            naming: &naming,
+            spec: &parsed,
+        };
+        ClientPlugin.warnings(&ctx, selected).unwrap()
+    };
+    let custom = json!({ "importPath": "../client" });
+    assert_eq!(
+        run(custom.clone(), &["ts", "client"]),
+        [
+            "adapter.server picks https://api.test, which nothing uses, because plugins.client.importPath replaces the runtime it is written into; set the base URL in ../client instead"
+        ]
+    );
+    assert!(run(custom, &["ts", "client", "msw"]).is_empty());
+    assert!(run(json!(true), &["ts", "client"]).is_empty());
+}

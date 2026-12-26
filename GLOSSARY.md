@@ -49,7 +49,7 @@ A generated MSW request handler that answers one operation with the data a test 
 _Avoid_: mock, stub, route
 
 **Client**:
-The generated functions that call the API, one per operation, with typed parameters and typed results, plus the small runtime they send requests through.
+The generated functions that call the API, one per operation, with typed parameters and typed results, plus the small runtime they send requests through, unless a custom client takes the runtime's place.
 _Avoid_: SDK, API wrapper, fetcher
 
 **Transport**:
