@@ -123,19 +123,34 @@ pub struct RootBarrelOptions {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RootBarrel(pub Option<BarrelType>);
 
+fn false_or<'de, D, T>(deserializer: D, shape: &str) -> std::result::Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::Bool(false) => Ok(None),
+        raw @ serde_json::Value::Object(_) => serde_json::from_value(raw)
+            .map(Some)
+            .map_err(serde::de::Error::custom),
+        other => Err(serde::de::Error::custom(format!(
+            "expected false or {shape}, got {other}"
+        ))),
+    }
+}
+
+fn false_or_schema<T: JsonSchema>(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    let options = generator.subschema_for::<T>();
+    schemars::json_schema!({ "anyOf": [{ "const": false }, options] })
+}
+
 impl<'de> Deserialize<'de> for RootBarrel {
     fn deserialize<D: serde::Deserializer<'de>>(
         deserializer: D,
     ) -> std::result::Result<Self, D::Error> {
-        match serde_json::Value::deserialize(deserializer)? {
-            serde_json::Value::Bool(false) => Ok(Self(None)),
-            raw @ serde_json::Value::Object(_) => serde_json::from_value::<RootBarrelOptions>(raw)
-                .map(|options| Self(Some(options.barrel_type)))
-                .map_err(serde::de::Error::custom),
-            other => Err(serde::de::Error::custom(format!(
-                "expected false or {{ \"type\": \"named\" | \"all\" }}, got {other}"
-            ))),
-        }
+        let options =
+            false_or::<D, RootBarrelOptions>(deserializer, "{ \"type\": \"named\" | \"all\" }")?;
+        Ok(Self(options.map(|options| options.barrel_type)))
     }
 }
 
@@ -145,8 +160,9 @@ impl JsonSchema for RootBarrel {
     }
 
     fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
-        let options = generator.subschema_for::<RootBarrelOptions>();
-        schemars::json_schema!({ "anyOf": [{ "const": false }, options], "default": false })
+        let mut schema = false_or_schema::<RootBarrelOptions>(generator);
+        schema.insert("default".to_string(), false.into());
+        schema
     }
 }
 
@@ -185,15 +201,11 @@ impl<'de> Deserialize<'de> for PluginBarrel {
     fn deserialize<D: serde::Deserializer<'de>>(
         deserializer: D,
     ) -> std::result::Result<Self, D::Error> {
-        match serde_json::Value::deserialize(deserializer)? {
-            serde_json::Value::Bool(false) => Ok(Self::Off),
-            raw @ serde_json::Value::Object(_) => serde_json::from_value(raw)
-                .map(Self::On)
-                .map_err(serde::de::Error::custom),
-            other => Err(serde::de::Error::custom(format!(
-                "expected false or {{ \"type\": \"named\" | \"all\", \"nested\"?: boolean, \"namespace\"?: boolean }}, got {other}"
-            ))),
-        }
+        let options = false_or(
+            deserializer,
+            "{ \"type\": \"named\" | \"all\", \"nested\"?: boolean, \"namespace\"?: boolean }",
+        )?;
+        Ok(options.map_or(Self::Off, Self::On))
     }
 }
 
@@ -203,8 +215,7 @@ impl JsonSchema for PluginBarrel {
     }
 
     fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
-        let options = generator.subschema_for::<PluginBarrelOptions>();
-        schemars::json_schema!({ "anyOf": [{ "const": false }, options] })
+        false_or_schema::<PluginBarrelOptions>(generator)
     }
 }
 

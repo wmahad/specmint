@@ -9,6 +9,10 @@ pub enum Kind {
 }
 
 impl Kind {
+    fn exported(type_only: bool, otherwise: Kind) -> Kind {
+        if type_only { Kind::Type } else { otherwise }
+    }
+
     fn or(self, other: Kind) -> Kind {
         if self == Kind::Value || other == Kind::Value {
             Kind::Value
@@ -25,6 +29,12 @@ pub struct Export {
 }
 
 pub type Names = IndexMap<String, Export>;
+
+struct ListItem {
+    imported: String,
+    exported: String,
+    type_only: bool,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Listing {
@@ -145,12 +155,12 @@ impl Module {
             .split_once('}')
             .and_then(|(_, after)| after.contains("from").then(|| specifier(after)))
             .flatten();
-        for (imported, exported, item_type) in list_items(statement) {
+        for item in list_items(statement) {
             self.items.push(Item::Named {
-                exported,
-                imported,
+                exported: item.exported,
+                imported: item.imported,
                 from: from.clone(),
-                type_only: type_only || item_type,
+                type_only: type_only || item.type_only,
             });
         }
     }
@@ -177,13 +187,13 @@ impl Module {
                 return;
             }
         }
-        for (imported, local, item_type) in list_items(rest) {
+        for item in list_items(rest) {
             self.locals.insert(
-                local,
+                item.exported,
                 Local::Imported {
-                    imported,
+                    imported: item.imported,
                     from: from.clone(),
-                    type_only: type_only || item_type,
+                    type_only: type_only || item.type_only,
                 },
             );
         }
@@ -195,7 +205,7 @@ fn type_list(rest: &str) -> Option<&str> {
     after.starts_with('{').then_some(after)
 }
 
-fn list_items(statement: &str) -> Vec<(String, String, bool)> {
+fn list_items(statement: &str) -> Vec<ListItem> {
     let Some(open) = statement.find('{') else {
         return Vec::new();
     };
@@ -206,7 +216,7 @@ fn list_items(statement: &str) -> Vec<(String, String, bool)> {
         .map(str::trim)
         .filter(|item| !item.is_empty())
         .filter_map(|item| {
-            let (item_type, item) = match item.strip_prefix("type ") {
+            let (type_only, item) = match item.strip_prefix("type ") {
                 Some(rest) => (true, rest.trim()),
                 None => (false, item),
             };
@@ -214,9 +224,11 @@ fn list_items(statement: &str) -> Vec<(String, String, bool)> {
                 Some((imported, exported)) => (imported.trim(), exported.trim()),
                 None => (item, item),
             };
-            let imported = identifier(imported)?;
-            let exported = identifier(exported)?;
-            Some((imported, exported, item_type))
+            Some(ListItem {
+                imported: identifier(imported)?,
+                exported: identifier(exported)?,
+                type_only,
+            })
         })
         .collect()
 }
@@ -272,6 +284,7 @@ pub struct Resolver {
     files: BTreeMap<String, String>,
     modules: HashMap<String, Module>,
     listings: HashMap<String, Listing>,
+    warnings: IndexSet<String>,
 }
 
 impl Resolver {
@@ -280,7 +293,12 @@ impl Resolver {
             files,
             modules: HashMap::new(),
             listings: HashMap::new(),
+            warnings: IndexSet::new(),
         }
+    }
+
+    pub fn take_warnings(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.warnings).into_iter().collect()
     }
 
     pub fn add(&mut self, path: String, contents: String) {
@@ -290,10 +308,11 @@ impl Resolver {
     }
 
     pub fn has_default(&mut self, path: &str) -> bool {
-        self.module(path)
-            .items
-            .iter()
-            .any(|item| matches!(item, Item::Default))
+        self.module(path).items.iter().any(|item| match item {
+            Item::Default => true,
+            Item::Named { exported, .. } => exported == "default",
+            _ => false,
+        })
     }
 
     pub fn list(&mut self, path: &str) -> Listing {
@@ -398,11 +417,11 @@ impl Resolver {
                             visiting,
                         ),
                         (None, Some(Local::Declared(kind))) => Export {
-                            kind: if *type_only { Kind::Type } else { *kind },
+                            kind: Kind::exported(*type_only, *kind),
                             origin: path.to_string(),
                         },
                         (None, None) => Export {
-                            kind: if *type_only { Kind::Type } else { Kind::Value },
+                            kind: Kind::exported(*type_only, Kind::Value),
                             origin: path.to_string(),
                         },
                     };
@@ -427,7 +446,7 @@ impl Resolver {
             }
         }
         let mut from_stars = Names::new();
-        let mut ambiguous = IndexSet::new();
+        let mut ambiguous: IndexMap<String, (String, String)> = IndexMap::new();
         for names in stars {
             for (name, export) in names {
                 if name == "default" || explicit.contains_key(&name) {
@@ -435,7 +454,9 @@ impl Resolver {
                 }
                 match from_stars.get(&name) {
                     Some(existing) if existing.origin != export.origin => {
-                        ambiguous.insert(name);
+                        ambiguous
+                            .entry(name)
+                            .or_insert((existing.origin.clone(), export.origin));
                     }
                     Some(_) => {}
                     None => {
@@ -444,8 +465,11 @@ impl Resolver {
                 }
             }
         }
-        for name in ambiguous {
+        for (name, (first, second)) in ambiguous {
             from_stars.shift_remove(&name);
+            self.warnings.insert(format!(
+                "{path} re-exports `{name}` from both {first} and {second} with `export *`, so it exports neither and barrels leave `{name}` out"
+            ));
         }
         explicit.extend(from_stars);
         visiting.shift_remove(path);
@@ -462,7 +486,7 @@ impl Resolver {
         type_only: bool,
         visiting: &mut IndexSet<String>,
     ) -> Export {
-        let fallback_kind = if type_only { Kind::Type } else { Kind::Value };
+        let fallback_kind = Kind::exported(type_only, Kind::Value);
         let Some(target) = self.resolve(path, from) else {
             return Export {
                 kind: fallback_kind,
@@ -475,7 +499,7 @@ impl Resolver {
         };
         match found {
             Some(export) => Export {
-                kind: if type_only { Kind::Type } else { export.kind },
+                kind: Kind::exported(type_only, export.kind),
                 origin: export.origin,
             },
             None => Export {
@@ -594,7 +618,20 @@ mod tests {
             ("a.ts", "export const x = 1;\nexport const a = 1;\n"),
             ("b.ts", "export const x = 2;\nexport const b = 1;\n"),
         ];
+        let mut resolver = Resolver::new(
+            files
+                .iter()
+                .map(|(path, contents)| (path.to_string(), contents.to_string()))
+                .collect(),
+        );
+        resolver.list("index.ts");
         assert_eq!(names(&files, "index.ts"), [v("a"), v("b")]);
+        assert_eq!(
+            resolver.take_warnings(),
+            [
+                "index.ts re-exports `x` from both a.ts and b.ts with `export *`, so it exports neither and barrels leave `x` out"
+            ]
+        );
     }
 
     #[test]

@@ -5,7 +5,9 @@ use pretty_assertions::assert_eq;
 use serde_json::json;
 
 use specmint::Config;
-use specmint::barrel::{BarrelFolder, Barrels, PluginFiles, build, namespace_name, top_paths};
+use specmint::barrel::{
+    BarrelFolder, Barrels, PluginFiles, PluginFolder, build, namespace_name, top_paths,
+};
 use specmint::config::{BarrelType, ImportExtension, RootBarrel};
 use specmint::plugin::OutputFile;
 
@@ -331,7 +333,8 @@ fn the_expected_files_hold_each_top_barrel_and_the_root_barrel() {
         ("api", Some(BarrelFolder::new("api"))),
         ("off", Some(BarrelFolder::new("off"))),
         ("single", None),
-    ];
+    ]
+    .map(|(plugin, folder)| PluginFolder { plugin, folder });
     let mut config = Config::for_plugins(json!({
         "plugins": { "api": true, "off": { "output": { "path": "off", "barrel": false } }, "single": true }
     }))
@@ -344,5 +347,28 @@ fn the_expected_files_hold_each_top_barrel_and_the_root_barrel() {
     assert_eq!(
         top_paths(&config, &plugins).unwrap(),
         [PathBuf::from("api/index.ts"), PathBuf::from("index.ts")]
+    );
+}
+
+#[test]
+fn a_default_export_named_in_a_list_is_reported_and_not_re_exported() {
+    let files = vec![file(
+        "api/a.ts",
+        "const a = 1;\nexport const b = 2;\nexport { a as default };\n",
+    )];
+    let barrels = barrels_of(
+        &config(
+            json!({ "output": { "path": "api", "barrel": { "type": "named" } } }),
+            None,
+        ),
+        &files,
+    );
+    assert_eq!(
+        by_path(&barrels)["api/index.ts"],
+        "export { b } from './a';\n"
+    );
+    assert_eq!(
+        barrels.warnings,
+        ["api/a.ts has a default export, which barrels do not re-export"]
     );
 }

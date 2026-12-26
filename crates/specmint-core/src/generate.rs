@@ -153,7 +153,7 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
         && outputs_exist(&config.output.path, &expected_files)
     {
         info!("parsed spec and config unchanged and outputs present; skipping emit");
-        if selection.writes_barrels(&config)? {
+        if selection.asks_for_barrels(&config)? {
             warnings.extend(selection.run(&ctx)?.warnings);
         }
         return Ok(GenerateReport {

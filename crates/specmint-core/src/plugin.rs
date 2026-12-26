@@ -3,8 +3,8 @@ use std::path::PathBuf;
 
 use crate::adapter::ParsedSpec;
 use crate::banner;
-use crate::barrel::{self, BarrelFolder, PluginFiles};
-use crate::config::{Config, GenerateMode};
+use crate::barrel::{self, BarrelFolder, PluginFiles, PluginFolder};
+use crate::config::{BannerAndFooter, Config, GenerateMode};
 use crate::error::{Error, Result};
 use crate::naming::{Declaration, Naming};
 
@@ -142,11 +142,15 @@ fn generate_as_written(plugin: &dyn Plugin, ctx: &PluginContext<'_>) -> Result<V
     Ok(plugin
         .generate(ctx)?
         .into_iter()
-        .map(|file| OutputFile {
-            contents: banner_and_footer.wrap(&file.contents),
-            ..file
-        })
+        .map(|file| wrapped(&banner_and_footer, file))
         .collect())
+}
+
+fn wrapped(banner_and_footer: &BannerAndFooter, file: OutputFile) -> OutputFile {
+    OutputFile {
+        contents: banner_and_footer.wrap(&file.contents),
+        ..file
+    }
 }
 
 pub struct Emitted {
@@ -173,7 +177,7 @@ pub(crate) fn emit(
         });
     }
     let barrels = barrel::build(ctx.config, &listed)?;
-    let wrap = |plugin: Option<&str>, file: OutputFile| -> Result<OutputFile> {
+    let finish = |plugin: Option<&str>, file: OutputFile| -> Result<OutputFile> {
         if !as_written {
             return Ok(file);
         }
@@ -181,19 +185,16 @@ pub(crate) fn emit(
             Some(plugin) => banner::for_plugin(ctx.config, &ctx.spec.meta, plugin)?,
             None => banner::for_output(ctx.config, &ctx.spec.meta),
         };
-        Ok(OutputFile {
-            contents: banner_and_footer.wrap(&file.contents),
-            ..file
-        })
+        Ok(wrapped(&banner_and_footer, file))
     };
     let mut files = Vec::new();
     for (plugin, plugin_files) in generated {
         for file in plugin_files {
-            files.push(wrap(Some(plugin.name()), file)?);
+            files.push(finish(Some(plugin.name()), file)?);
         }
     }
     for barrel_file in barrels.files {
-        files.push(wrap(barrel_file.plugin, barrel_file.file)?);
+        files.push(finish(barrel_file.plugin, barrel_file.file)?);
     }
     Ok(Emitted {
         files,
@@ -369,14 +370,19 @@ impl Selection<'_> {
         Ok(files)
     }
 
-    pub fn writes_barrels(&self, config: &Config) -> Result<bool> {
-        barrel::writes_barrels(config, &self.barrel_folders(config)?)
+    pub fn asks_for_barrels(&self, config: &Config) -> Result<bool> {
+        barrel::is_asked_for(config, &self.barrel_folders(config)?)
     }
 
-    fn barrel_folders(&self, config: &Config) -> Result<Vec<(&'static str, Option<BarrelFolder>)>> {
+    fn barrel_folders(&self, config: &Config) -> Result<Vec<PluginFolder>> {
         self.plugins
             .iter()
-            .map(|plugin| Ok((plugin.name(), plugin.barrel_folder(config)?)))
+            .map(|plugin| {
+                Ok(PluginFolder {
+                    plugin: plugin.name(),
+                    folder: plugin.barrel_folder(config)?,
+                })
+            })
             .collect()
     }
 

@@ -17,7 +17,7 @@ A built-in part of specmint that writes one kind of output file from the parsed 
 _Avoid_: emitter, generator, extension
 
 **Barrel**:
-An `index.ts` that re-exports the files of a folder, written by core: one in each folder a plugin writes, and one at the output root for every plugin.
+An `index.ts`, written by core, that re-exports generated files so an app can import them from one place. A plugin that writes a folder has one there, and may have one in each subfolder, unless its barrel is turned off; a plugin that writes a single file has none of its own. The root barrel, at the output root, re-exports across plugins and is off unless asked for.
 _Avoid_: index file, entry point
 
 **Plugin dependency**:

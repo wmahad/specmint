@@ -299,3 +299,147 @@ fn barrels_are_written_with_the_plugin_files_and_a_skipped_run_needs_them_and_re
     assert!(!third.skipped);
     assert!(out.join("index.ts").is_file());
 }
+
+#[test]
+fn a_plugins_own_type_wins_for_its_files_listed_in_the_root_barrel() {
+    let all_under_named = run(
+        TINY,
+        json!({ "ts": true, "client": { "output": { "path": ".", "barrel": { "type": "all" } } } }),
+        Some(BarrelType::Named),
+    );
+    let root = &files(&all_under_named)["index.ts"];
+    assert!(root.contains("export * from './createPet';"), "{root}");
+    assert!(root.contains("export type { "), "{root}");
+    assert!(root.contains("} from './types';"), "{root}");
+    assert!(!root.contains("export * from './types';"), "{root}");
+
+    let named_under_all = run(
+        TINY,
+        json!({ "ts": true, "client": { "output": { "path": ".", "barrel": { "type": "named" } } } }),
+        Some(BarrelType::All),
+    );
+    let root = &files(&named_under_all)["index.ts"];
+    assert!(root.contains("export * from './types';"), "{root}");
+    assert!(
+        root.contains("export { createPet } from './createPet';"),
+        "{root}"
+    );
+
+    let single_file = run(
+        TINY,
+        json!({ "ts": { "output": { "path": "types.ts", "barrel": { "type": "all" } } }, "client": true }),
+        Some(BarrelType::Named),
+    );
+    let root = &files(&single_file)["index.ts"];
+    assert!(root.contains("export * from './types';"), "{root}");
+}
+
+#[test]
+fn a_duplicate_listed_by_name_before_an_export_star_is_not_exported_twice() {
+    let emitted = run(
+        TINY,
+        json!({ "faker": true, "ts": true, "client": { "output": { "path": ".", "barrel": { "type": "all" } } } }),
+        Some(BarrelType::Named),
+    );
+    let root = &files(&emitted)["index.ts"];
+    assert!(root.contains("export * from './createPet';"), "{root}");
+    let by_name: Vec<&str> = root
+        .lines()
+        .filter(|line| line.contains(" createPet,") || line.contains("{ createPet }"))
+        .collect();
+    assert_eq!(by_name.len(), 1, "{by_name:?}");
+}
+
+#[test]
+fn a_barrel_asked_for_on_a_single_file_plugin_without_a_root_barrel_is_reported() {
+    let emitted = run(
+        TINY,
+        json!({ "ts": { "output": { "path": "models/types.ts", "barrel": { "type": "named" } } } }),
+        None,
+    );
+    assert!(!files(&emitted).contains_key("models/index.ts"));
+    assert_eq!(
+        emitted.warnings,
+        [
+            "plugins.ts.output.barrel writes nothing, because ts writes a single file, which only a root barrel re-exports; set output.barrel"
+        ]
+    );
+}
+
+#[test]
+fn nested_or_namespace_on_a_folder_plugin_without_subfolders_is_reported() {
+    let emitted = run(
+        TINY,
+        json!({ "ts": true, "client": { "output": { "path": "clients", "barrel": { "type": "named", "nested": true, "namespace": true } } } }),
+        None,
+    );
+    assert_eq!(
+        emitted.warnings,
+        [
+            "plugins.client.output.barrel sets nested or namespace, but client writes no subfolders, so its barrel is flat"
+        ]
+    );
+}
+
+fn generate_in(
+    dir: &std::path::Path,
+    config: serde_json::Value,
+) -> specmint::generate::GenerateReport {
+    let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../specmint-core/tests/fixtures/tiny.openapi.yaml");
+    let mut config = config;
+    config["input"] = json!(fixture);
+    config["cache"] = json!({ "dir": dir.join("cache") });
+    let config_path = dir.join("specmint.config.json");
+    std::fs::write(&config_path, config.to_string()).unwrap();
+    specmint::generate(specmint::GenerateOptions {
+        config: specmint::ConfigSource::Path(config_path),
+        input: None,
+        plugins: specmint_plugins::builtin(),
+        mode: None,
+        plugin_filter: None,
+        force: false,
+        write_schema: None,
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_skipped_run_repeats_the_warnings_of_barrels_that_write_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = json!({
+        "output": { "path": dir.path().join("generated") },
+        "plugins": { "ts": { "output": { "path": "types.ts", "barrel": { "type": "named" } } } }
+    });
+    let first = generate_in(dir.path(), config.clone());
+    let second = generate_in(dir.path(), config);
+    assert!(second.skipped);
+    assert_eq!(first.warnings.len(), 1, "{:?}", first.warnings);
+    assert_eq!(second.warnings, first.warnings);
+}
+
+#[test]
+fn a_clean_run_removes_the_barrels_that_were_turned_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("generated");
+    generate_in(
+        dir.path(),
+        json!({
+            "output": { "path": out, "clean": true, "barrel": { "type": "named" } },
+            "plugins": { "ts": true, "client": true }
+        }),
+    );
+    assert!(out.join("index.ts").is_file());
+    assert!(out.join("clients/index.ts").is_file());
+
+    generate_in(
+        dir.path(),
+        json!({
+            "output": { "path": out, "clean": true },
+            "plugins": { "ts": true, "client": { "output": { "path": "clients", "barrel": false } } }
+        }),
+    );
+    assert!(!out.join("index.ts").exists());
+    assert!(!out.join("clients/index.ts").exists());
+    assert!(out.join("clients/createPet.ts").is_file());
+}

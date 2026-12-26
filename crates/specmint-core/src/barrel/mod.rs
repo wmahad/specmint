@@ -32,6 +32,11 @@ impl BarrelFolder {
     }
 }
 
+pub struct PluginFolder {
+    pub plugin: &'static str,
+    pub folder: Option<BarrelFolder>,
+}
+
 pub struct PluginFiles<'a> {
     pub plugin: &'static str,
     pub folder: Option<BarrelFolder>,
@@ -68,13 +73,10 @@ pub fn setting(
     })
 }
 
-pub fn top_paths(
-    config: &Config,
-    plugins: &[(&'static str, Option<BarrelFolder>)],
-) -> Result<Vec<PathBuf>> {
+pub fn top_paths(config: &Config, plugins: &[PluginFolder]) -> Result<Vec<PathBuf>> {
     let root = config.output.barrel.0.is_some();
     let mut paths = Vec::new();
-    for (plugin, folder) in plugins {
+    for PluginFolder { plugin, folder } in plugins {
         let Some(folder) = folder else {
             continue;
         };
@@ -89,11 +91,13 @@ pub fn top_paths(
     Ok(paths)
 }
 
-pub fn writes_barrels(
-    config: &Config,
-    plugins: &[(&'static str, Option<BarrelFolder>)],
-) -> Result<bool> {
-    Ok(!top_paths(config, plugins)?.is_empty())
+pub fn is_asked_for(config: &Config, plugins: &[PluginFolder]) -> Result<bool> {
+    for PluginFolder { plugin, folder } in plugins {
+        if setting(config, plugin, folder.is_some())?.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(config.output.barrel.0.is_some())
 }
 
 pub fn build(config: &Config, plugins: &[PluginFiles<'_>]) -> Result<Barrels> {
@@ -130,7 +134,12 @@ pub fn build(config: &Config, plugins: &[PluginFiles<'_>]) -> Result<Barrels> {
                         plugin.plugin
                     ));
                 }
-                if root.is_some() {
+                if root.is_none() {
+                    builder.warnings.insert(format!(
+                        "plugins.{0}.output.barrel writes nothing, because {0} writes a single file, which only a root barrel re-exports; set output.barrel",
+                        plugin.plugin
+                    ));
+                } else {
                     let mut files: Vec<String> = plugin
                         .files
                         .iter()
@@ -138,7 +147,11 @@ pub fn build(config: &Config, plugins: &[PluginFiles<'_>]) -> Result<Barrels> {
                         .filter(|path| is_module(path))
                         .collect();
                     files.sort();
-                    root_entries.sources.extend(files);
+                    root_entries.sources.extend(
+                        files
+                            .into_iter()
+                            .map(|path| Source::new(path, options.barrel_type)),
+                    );
                 }
             }
             Some(folder) => {
@@ -149,16 +162,20 @@ pub fn build(config: &Config, plugins: &[PluginFiles<'_>]) -> Result<Barrels> {
                         root_entries.sources.extend(entries.sources);
                         root_entries.namespaces.extend(entries.namespaces);
                     }
-                    None if root.is_some() => {
-                        root_entries.sources.push(join(&folder.path, BARREL_FILE));
+                    None => {
+                        let Some(barrel_type) = root else {
+                            continue;
+                        };
+                        root_entries
+                            .sources
+                            .push(Source::new(join(&folder.path, BARREL_FILE), barrel_type));
                     }
-                    None => {}
                 }
             }
         }
     }
-    if let Some(barrel_type) = root {
-        builder.write(None, BARREL_FILE.to_string(), barrel_type, root_entries)?;
+    if root.is_some() {
+        builder.write(None, BARREL_FILE.to_string(), root_entries)?;
     }
     Ok(Barrels {
         files: builder.files,
@@ -166,10 +183,33 @@ pub fn build(config: &Config, plugins: &[PluginFiles<'_>]) -> Result<Barrels> {
     })
 }
 
+struct Source {
+    path: String,
+    barrel_type: BarrelType,
+}
+
+impl Source {
+    fn new(path: String, barrel_type: BarrelType) -> Self {
+        Self { path, barrel_type }
+    }
+}
+
 #[derive(Default)]
 struct Entries {
-    sources: Vec<String>,
-    namespaces: Vec<(String, String)>,
+    sources: Vec<Source>,
+    namespaces: Vec<Namespace>,
+}
+
+struct Namespace {
+    name: String,
+    barrel: String,
+}
+
+struct Taken {
+    origin: String,
+    source: String,
+    kind: Kind,
+    starred: bool,
 }
 
 struct Builder<'a> {
@@ -206,6 +246,12 @@ impl Builder<'_> {
                 dir = parent(&dir);
             }
         }
+        if options.is_nested() && dirs.len() == 1 {
+            self.warnings.insert(format!(
+                "plugins.{0}.output.barrel sets nested or namespace, but {0} writes no subfolders, so its barrel is flat",
+                plugin.plugin
+            ));
+        }
         let mut ordered: Vec<&String> = dirs.iter().collect();
         ordered.sort_by_key(|dir| std::cmp::Reverse(depth(dir)));
         let mut top = None;
@@ -232,30 +278,29 @@ impl Builder<'_> {
             let namespaces = if options.namespace {
                 children
                     .iter()
-                    .map(|child| (namespace_name(file_name(child)), join(child, BARREL_FILE)))
+                    .map(|child| Namespace {
+                        name: namespace_name(file_name(child)),
+                        barrel: join(child, BARREL_FILE),
+                    })
                     .collect()
             } else {
                 Vec::new()
             };
-            let mut entries = Entries {
-                sources,
+            if *dir == folder.path {
+                sources.extend(folder.public.iter().map(|file| normalize(file)));
+            }
+            let entries = Entries {
+                sources: sources
+                    .into_iter()
+                    .map(|path| Source::new(path, options.barrel_type))
+                    .collect(),
                 namespaces,
             };
-            if *dir == folder.path {
-                entries
-                    .sources
-                    .extend(folder.public.iter().map(|file| normalize(file)));
-                if absorbed {
-                    top = Some(entries);
-                    continue;
-                }
+            if *dir == folder.path && absorbed {
+                top = Some(entries);
+                continue;
             }
-            self.write(
-                Some(plugin.plugin),
-                join(dir, BARREL_FILE),
-                options.barrel_type,
-                entries,
-            )?;
+            self.write(Some(plugin.plugin), join(dir, BARREL_FILE), entries)?;
         }
         Ok(top)
     }
@@ -264,7 +309,6 @@ impl Builder<'_> {
         &mut self,
         plugin: Option<&'static str>,
         path: String,
-        barrel_type: BarrelType,
         entries: Entries,
     ) -> Result<()> {
         if let Some(other) = self.written.get(&path) {
@@ -276,7 +320,7 @@ impl Builder<'_> {
                 "{other} writes {path}, which {writer} also writes; give {other} another output.path or set its output.barrel to false"
             )));
         }
-        let contents = self.render(&path, barrel_type, entries);
+        let contents = self.render(&path, entries);
         self.written
             .insert(path.clone(), plugin.unwrap_or("the root barrel"));
         self.resolver.add(path.clone(), contents.clone());
@@ -290,18 +334,24 @@ impl Builder<'_> {
         Ok(())
     }
 
-    fn render(&mut self, barrel: &str, barrel_type: BarrelType, entries: Entries) -> String {
-        let mut taken: IndexMap<String, (String, String, Kind)> = IndexMap::new();
+    fn render(&mut self, barrel: &str, entries: Entries) -> String {
+        let mut taken: IndexMap<String, Taken> = IndexMap::new();
         let mut lines = Vec::new();
-        let mut overrides: IndexMap<String, (String, Kind)> = IndexMap::new();
-        for source in entries.sources {
+        let mut overrides: IndexSet<String> = IndexSet::new();
+        for Source {
+            path: source,
+            barrel_type,
+        } in entries.sources
+        {
             let specifier = quote(&import_between(&self.config.output, barrel, &source));
             if self.resolver.has_default(&source) {
                 self.warnings.insert(format!(
                     "{source} has a default export, which barrels do not re-export"
                 ));
             }
-            let names = match self.resolver.list(&source) {
+            let listing = self.resolver.list(&source);
+            self.warnings.extend(self.resolver.take_warnings());
+            let mut names = match listing {
                 Listing::Unlistable(from) => {
                     self.warnings.insert(format!(
                         "{source} re-exports everything from {from}, which specmint did not write, so {barrel} re-exports {source} with export * and cannot check it for duplicate names"
@@ -311,64 +361,68 @@ impl Builder<'_> {
                 }
                 Listing::Names(names) => names,
             };
+            names.shift_remove("default");
             if names.is_empty() {
                 self.warnings.insert(format!(
                     "{source} exports nothing, so {barrel} leaves it out"
                 ));
                 continue;
             }
+            let starred = barrel_type == BarrelType::All;
             let mut values = Vec::new();
             let mut types = Vec::new();
-            let mut shadowed = Vec::new();
             for (name, export) in names {
                 match taken.get(&name) {
-                    Some((origin, _, _)) if *origin == export.origin => {}
-                    Some((origin, first, kind)) => {
+                    Some(first) if first.origin == export.origin => {}
+                    Some(first) => {
                         self.warnings.insert(format!(
-                            "`{name}` is exported by both {origin} and {}, so barrels re-export the one from {origin}",
-                            export.origin
+                            "`{name}` is exported by both {0} and {1}, so barrels re-export the one from {0}",
+                            first.origin, export.origin
                         ));
-                        shadowed.push((name.clone(), first.clone(), *kind));
+                        if starred && first.starred {
+                            overrides.insert(name);
+                        }
                     }
                     None => {
-                        taken.insert(
-                            name.clone(),
-                            (export.origin.clone(), source.clone(), export.kind),
-                        );
                         match export.kind {
-                            Kind::Value => values.push(name),
-                            Kind::Type => types.push(name),
+                            Kind::Value => values.push(name.clone()),
+                            Kind::Type => types.push(name.clone()),
                         }
+                        taken.insert(
+                            name,
+                            Taken {
+                                origin: export.origin,
+                                source: source.clone(),
+                                kind: export.kind,
+                                starred,
+                            },
+                        );
                     }
                 }
             }
-            match barrel_type {
-                BarrelType::Named => {
-                    if !values.is_empty() {
-                        lines.push(format!(
-                            "export {{ {} }} from {specifier};",
-                            values.join(", ")
-                        ));
-                    }
-                    if !types.is_empty() {
-                        lines.push(format!(
-                            "export type {{ {} }} from {specifier};",
-                            types.join(", ")
-                        ));
-                    }
-                }
-                BarrelType::All => {
-                    if !values.is_empty() || !types.is_empty() {
-                        lines.push(format!("export * from {specifier};"));
-                        for (name, first, kind) in shadowed {
-                            overrides.entry(name).or_insert((first, kind));
-                        }
-                    }
-                }
+            if starred {
+                lines.push(format!("export * from {specifier};"));
+                continue;
+            }
+            if !values.is_empty() {
+                lines.push(format!(
+                    "export {{ {} }} from {specifier};",
+                    values.join(", ")
+                ));
+            }
+            if !types.is_empty() {
+                lines.push(format!(
+                    "export type {{ {} }} from {specifier};",
+                    types.join(", ")
+                ));
             }
         }
-        for (name, sub_barrel) in entries.namespaces {
-            if let Some((origin, _, _)) = taken.get(&name) {
+        for Namespace {
+            name,
+            barrel: sub_barrel,
+        } in entries.namespaces
+        {
+            if let Some(Taken { origin, .. }) = taken.get(&name) {
                 self.warnings.insert(format!(
                     "the namespace `{name}` for {sub_barrel} has the name of an export of {origin}, so {barrel} keeps the export and leaves the namespace out"
                 ));
@@ -376,17 +430,24 @@ impl Builder<'_> {
             }
             let specifier = quote(&import_between(&self.config.output, barrel, &sub_barrel));
             lines.push(format!("export * as {name} from {specifier};"));
-            taken.insert(name, (sub_barrel.clone(), sub_barrel, Kind::Value));
+            taken.insert(
+                name,
+                Taken {
+                    origin: sub_barrel.clone(),
+                    source: sub_barrel,
+                    kind: Kind::Value,
+                    starred: false,
+                },
+            );
         }
-        if barrel_type == BarrelType::All {
-            for (name, (first, kind)) in overrides {
-                let specifier = quote(&import_between(&self.config.output, barrel, &first));
-                let keyword = match kind {
-                    Kind::Value => "export",
-                    Kind::Type => "export type",
-                };
-                lines.push(format!("{keyword} {{ {name} }} from {specifier};"));
-            }
+        for name in overrides {
+            let first = &taken[&name];
+            let specifier = quote(&import_between(&self.config.output, barrel, &first.source));
+            let keyword = match first.kind {
+                Kind::Value => "export",
+                Kind::Type => "export type",
+            };
+            lines.push(format!("{keyword} {{ {name} }} from {specifier};"));
         }
         if lines.is_empty() {
             return "export {};\n".to_string();
