@@ -3,6 +3,8 @@ use std::path::PathBuf;
 use serde::Deserialize;
 use thiserror::Error;
 
+use crate::generate::GenerateReport;
+
 #[derive(Debug, Error)]
 pub enum Error {
     #[error(transparent)]
@@ -20,8 +22,8 @@ pub enum Error {
     #[error("watch: {0}")]
     Watch(String),
 
-    #[error("{0}")]
-    Step(String),
+    #[error("{}", .0.error.as_deref().unwrap_or_default())]
+    Pass(Box<GenerateReport>),
 
     #[error("plugin[{plugin}]: {message}")]
     Plugin {
@@ -55,10 +57,6 @@ impl Error {
 
     pub fn adapter(msg: impl Into<String>) -> Self {
         Self::Adapter(msg.into())
-    }
-
-    pub fn step(msg: impl Into<String>) -> Self {
-        Self::Step(msg.into())
     }
 
     pub fn plugin(plugin: &'static str, message: impl Into<String>) -> Self {

@@ -1,10 +1,12 @@
+use std::path::{Component, Path};
+
 use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::adapter::{SpecNote, SpecProblem};
 use crate::generate::GenerateReport;
-use crate::passes::{Pass, Step, StepStatus};
-use crate::write::{FileChange, FileStatus};
+use crate::passes::{OutputPass, absolute};
+use crate::write::FileStatus;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reporter {
@@ -46,39 +48,12 @@ enum RunStatus {
     Error,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(rename = "FileStatus")]
-enum JsonFileStatus {
-    Created,
-    Changed,
-    Unchanged,
-    Removed,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(rename = "StepKind")]
-enum JsonStepKind {
-    Format,
-    Lint,
-    PostGenerate,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(rename = "StepStatus")]
-enum JsonStepStatus {
-    Ran,
-    Skipped,
-}
-
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[schemars(rename = "File")]
 struct JsonFile {
     path: String,
-    status: JsonFileStatus,
+    status: FileStatus,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -87,17 +62,6 @@ struct JsonFile {
 struct JsonFinding {
     message: String,
     location: String,
-}
-
-#[derive(Debug, Clone, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(rename = "Step")]
-struct JsonStep {
-    kind: JsonStepKind,
-    name: String,
-    command: Option<String>,
-    detected: bool,
-    status: JsonStepStatus,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -113,36 +77,25 @@ struct JsonReport {
     problems: Vec<JsonFinding>,
     warnings: Vec<String>,
     notes: Vec<JsonFinding>,
-    steps: Vec<JsonStep>,
+    passes: Vec<OutputPass>,
 }
 
-fn file_json(change: &FileChange) -> JsonFile {
-    JsonFile {
-        path: change.path.display().to_string(),
-        status: match change.status {
-            FileStatus::Created => JsonFileStatus::Created,
-            FileStatus::Changed => JsonFileStatus::Changed,
-            FileStatus::Unchanged => JsonFileStatus::Unchanged,
-            FileStatus::Removed => JsonFileStatus::Removed,
-        },
+fn relative_to(root: &Path, path: &Path) -> String {
+    let path = absolute(path);
+    let from: Vec<Component> = root.components().collect();
+    let to: Vec<Component> = path.components().collect();
+    let shared = from.iter().zip(&to).take_while(|(a, b)| a == b).count();
+    if shared == 0 {
+        return path.display().to_string();
     }
-}
-
-fn step_json(step: &Step) -> JsonStep {
-    JsonStep {
-        kind: match step.pass {
-            Pass::Format => JsonStepKind::Format,
-            Pass::Lint => JsonStepKind::Lint,
-            Pass::PostGenerate => JsonStepKind::PostGenerate,
-        },
-        name: step.name.clone(),
-        command: step.command.clone(),
-        detected: step.detected,
-        status: match step.status {
-            StepStatus::Ran => JsonStepStatus::Ran,
-            StepStatus::Skipped => JsonStepStatus::Skipped,
-        },
-    }
+    std::iter::repeat_n("..".to_string(), from.len() - shared)
+        .chain(
+            to[shared..]
+                .iter()
+                .map(|part| part.as_os_str().to_string_lossy().into_owned()),
+        )
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 fn problem_json(problem: &SpecProblem) -> JsonFinding {
@@ -169,19 +122,30 @@ impl GenerateReport {
     pub fn json(&self) -> String {
         to_line(&JsonReport {
             version: ReportVersion(REPORT_VERSION),
-            status: RunStatus::Ok,
+            status: if self.error.is_some() {
+                RunStatus::Error
+            } else {
+                RunStatus::Ok
+            },
             dry_run: self.dry_run,
             skipped: self.skipped,
-            error: None,
-            files: self.files.iter().map(file_json).collect(),
+            error: self.error.clone(),
+            files: self
+                .files
+                .iter()
+                .map(|change| JsonFile {
+                    path: relative_to(&self.root, &change.path),
+                    status: change.status,
+                })
+                .collect(),
             problems: self.problems.iter().map(problem_json).collect(),
             warnings: self.warnings.clone(),
             notes: self.notes.iter().map(note_json).collect(),
-            steps: self.steps.iter().map(step_json).collect(),
+            passes: self.passes.clone(),
         })
     }
 
-    pub fn plan_lines(&self) -> Vec<String> {
+    pub fn change_lines(&self) -> Vec<String> {
         self.files
             .iter()
             .filter(|change| change.status != FileStatus::Unchanged)
@@ -189,8 +153,11 @@ impl GenerateReport {
             .collect()
     }
 
-    pub fn step_lines(&self) -> Vec<String> {
-        self.steps.iter().map(Step::line).collect()
+    pub fn pass_lines(&self) -> Vec<String> {
+        self.passes
+            .iter()
+            .map(|pass| pass.line(self.dry_run))
+            .collect()
     }
 
     pub fn dry_run_summary(&self) -> String {
@@ -221,7 +188,7 @@ pub fn error_json(message: &str, dry_run: bool) -> String {
         problems: Vec::new(),
         warnings: Vec::new(),
         notes: Vec::new(),
-        steps: Vec::new(),
+        passes: Vec::new(),
     })
 }
 

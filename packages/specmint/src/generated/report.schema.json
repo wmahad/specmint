@@ -45,10 +45,10 @@
         "$ref": "#/$defs/Finding"
       }
     },
-    "steps": {
+    "passes": {
       "type": "array",
       "items": {
-        "$ref": "#/$defs/Step"
+        "$ref": "#/$defs/OutputPass"
       }
     }
   },
@@ -62,7 +62,7 @@
     "problems",
     "warnings",
     "notes",
-    "steps"
+    "passes"
   ],
   "$defs": {
     "ReportVersion": {
@@ -116,11 +116,11 @@
       ],
       "additionalProperties": false
     },
-    "Step": {
+    "OutputPass": {
       "type": "object",
       "properties": {
         "kind": {
-          "$ref": "#/$defs/StepKind"
+          "$ref": "#/$defs/PassKind"
         },
         "name": {
           "type": "string"
@@ -135,7 +135,7 @@
           "type": "boolean"
         },
         "status": {
-          "$ref": "#/$defs/StepStatus"
+          "$ref": "#/$defs/PassStatus"
         }
       },
       "required": [
@@ -147,7 +147,7 @@
       ],
       "additionalProperties": false
     },
-    "StepKind": {
+    "PassKind": {
       "type": "string",
       "enum": [
         "format",
@@ -155,10 +155,12 @@
         "postGenerate"
       ]
     },
-    "StepStatus": {
+    "PassStatus": {
       "type": "string",
       "enum": [
         "ran",
+        "ignored",
+        "failed",
         "skipped"
       ]
     }

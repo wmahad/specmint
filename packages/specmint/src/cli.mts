@@ -89,17 +89,15 @@ function loadBinding(): typeof Binding {
   }
 }
 
-function findConfig(cwd: string, flag: string | undefined): string | undefined {
+type FoundConfig = { configPath?: string; error?: string };
+
+function findConfig(cwd: string, flag: string | undefined): FoundConfig {
   if (flag) {
     const configPath = path.resolve(cwd, flag);
-    if (!existsSync(configPath)) fail(`config file ${configPath} does not exist`);
-    return configPath;
+    if (!existsSync(configPath)) return { error: `config file ${configPath} does not exist` };
+    return { configPath };
   }
-  for (const name of CONFIG_NAMES) {
-    const candidate = path.join(cwd, name);
-    if (existsSync(candidate)) return candidate;
-  }
-  return undefined;
+  return { configPath: CONFIG_NAMES.map((name) => path.join(cwd, name)).find((candidate) => existsSync(candidate)) };
 }
 
 function explainImportError(err: NodeJS.ErrnoException, configPath: string): string {
@@ -151,7 +149,12 @@ async function configJsonOrFail(configPath: string): Promise<string | undefined>
 
 type Output = { silent: boolean; timings: boolean | undefined; json: boolean };
 
-function printReport(report: Binding.GenerateReportJs, { silent, timings, json }: Output): void {
+function printReport(report: Binding.GenerateReportJs, output: Output): void {
+  printOutcome(report, output);
+  if (report.error !== undefined) throw new ReportedFailure(report.error);
+}
+
+function printOutcome(report: Binding.GenerateReportJs, { silent, timings, json }: Output): void {
   if (json) {
     console.log(report.json);
     return;
@@ -160,18 +163,20 @@ function printReport(report: Binding.GenerateReportJs, { silent, timings, json }
   if (timings || (report.skipped && !silent)) console.error(report.summary);
   if (silent) return;
   if (report.dryRun) {
-    for (const line of report.plan) console.log(line);
-    for (const line of report.steps) console.error(line);
+    for (const line of report.changes) console.log(line);
+    for (const line of report.passes) console.error(line);
     console.error(report.dryRunSummary);
   } else if (!report.skipped) {
     for (const file of report.written) console.log(file);
-    for (const line of report.steps) console.error(line);
+    for (const line of report.passes) console.error(line);
   }
 }
 
-function printError(message: string, options: Binding.GenerateOptionsJs, output: Output, prefix: string): void {
-  if (output.json) console.log(loadBinding().errorReport(message, options.dryRun ?? false));
-  console.error(`${prefix}: ${message}`);
+class ReportedFailure extends Error {}
+
+function printError(err: Error, dryRun: boolean | undefined, output: Output, prefix: string): void {
+  if (output.json && !(err instanceof ReportedFailure)) console.log(loadBinding().errorReport(err.message, dryRun ?? false));
+  console.error(`${prefix}: ${err.message}`);
 }
 
 async function watchAndGenerate(options: Binding.GenerateOptionsJs, output: Output): Promise<never> {
@@ -214,7 +219,7 @@ async function watchAndGenerate(options: Binding.GenerateOptionsJs, output: Outp
       if (loadError) throw loadError;
       printReport(binding.generate({ ...options, configJson: json, force }), output);
     } catch (err) {
-      printError((err as Error).message, options, output, "error");
+      printError(err as Error, options.dryRun, output, "error");
       watcher.runFailed();
     }
     force = undefined;
@@ -247,6 +252,15 @@ function validate(options: Binding.ValidateOptionsJs): void {
   process.exitCode = 1;
 }
 
+function isJsonReporter(name: string | undefined): boolean {
+  if (name === undefined) return false;
+  try {
+    return loadBinding().isJsonReporter(name);
+  } catch (err) {
+    fail((err as Error).message, 2);
+  }
+}
+
 async function main(): Promise<void> {
   const { values, positionals } = parseFlags();
   if (values.help) {
@@ -261,8 +275,10 @@ async function main(): Promise<void> {
   const inputs = isValidate ? positionals.slice(1) : positionals;
   if (inputs.length > 1) fail(`expected at most one input, got ${inputs.length}`, 2);
 
-  const configPath = findConfig(process.cwd(), values.config);
+  const found = findConfig(process.cwd(), values.config);
+  const { configPath } = found;
   if (isValidate) {
+    if (found.error) fail(found.error);
     for (const flag of ["mode", "plugins", "force", "timings", "watch", "dry-run", "reporter"] as const) {
       if (values[flag] !== undefined) fail(`--${flag} is not a validate option`, 2);
     }
@@ -276,10 +292,12 @@ async function main(): Promise<void> {
     });
     return;
   }
-  const reporter = values.reporter ?? "text";
-  if (reporter !== "text" && reporter !== "json") fail(`unknown reporter \`${reporter}\` (expected text or json)`, 2);
-  const output: Output = { silent: values["log-level"] === "silent", timings: values.timings, json: reporter === "json" };
-  if (!configPath) fail(`no ${CONFIG_NAMES.join(", ")} found in ${process.cwd()}`);
+  const output: Output = { silent: values["log-level"] === "silent", timings: values.timings, json: isJsonReporter(values.reporter) };
+  if (!configPath) {
+    const message = found.error ?? `no ${CONFIG_NAMES.join(", ")} found in ${process.cwd()}`;
+    if (output.json) console.log(loadBinding().errorReport(message, values["dry-run"] ?? false));
+    fail(message);
+  }
   const options: Binding.GenerateOptionsJs = {
     configPath,
     input: inputs[0],
@@ -288,6 +306,7 @@ async function main(): Promise<void> {
     force: values.force,
     logLevel: values["log-level"],
     dryRun: values["dry-run"],
+    reportFailures: true,
   };
   if (values.watch) await watchAndGenerate(options, output);
 
@@ -295,7 +314,7 @@ async function main(): Promise<void> {
     options.configJson = await configJson(configPath);
     printReport(loadBinding().generate(options), output);
   } catch (err) {
-    printError((err as Error).message, options, output, "specmint");
+    printError(err as Error, options.dryRun, output, "specmint");
     process.exitCode = 1;
   }
 }

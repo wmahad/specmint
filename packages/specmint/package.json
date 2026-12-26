@@ -19,6 +19,7 @@
   },
   "files": [
     "dist",
+    "src/generated/report.schema.json",
     "index.js",
     "index.d.ts",
     "README.md",
@@ -32,7 +33,8 @@
     "./config": {
       "types": "./dist/config.d.mts",
       "default": "./dist/config.mjs"
-    }
+    },
+    "./report.schema.json": "./src/generated/report.schema.json"
   },
   "scripts": {
     "build": "pnpm run build:native && node scripts/scope-platform-packages.mts index.js && tsdown",

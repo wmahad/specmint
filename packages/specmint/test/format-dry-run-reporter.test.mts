@@ -153,7 +153,10 @@ test("a failing output.postGenerate command fails the run with its output", () =
   const dir = project({ postGenerate: [command] });
   const { code, stderr } = run(dir);
   assert.equal(code, 1);
-  assert.equal(stderr, `specmint: output.postGenerate: \`${command}\` exited with code 2:\nchecking\ntypecheck failed\n`);
+  assert.equal(
+    stderr,
+    `specmint: output.postGenerate failed (\`${command}\`)\nspecmint: output.postGenerate: \`${command}\` exited with code 2:\nchecking\ntypecheck failed\n`,
+  );
 
   const json = run(dir, "--reporter", "json");
   assert.equal(json.code, 1);
@@ -198,7 +201,7 @@ test("--dry-run on an existing folder lists changed and removed files and writes
   assert.ok(validateReport(report), JSON.stringify(validateReport.errors));
   assert.equal(report.dryRun, true);
   assert.deepEqual(
-    report.files.map((file) => [path.relative(dir, file.path), file.status]),
+    report.files.map((file) => [file.path, file.status]),
     [
       ["gen/types.ts", "changed"],
       ["gen/factories.ts", "unchanged"],
@@ -230,7 +233,7 @@ test("--reporter json prints one report that matches the checked-in schema, with
     problems: unknown[];
     warnings: string[];
     notes: unknown[];
-    steps: { kind: string; name: string; status: string }[];
+    passes: { kind: string; name: string; status: string }[];
   };
   assert.ok(validateReport(report), JSON.stringify(validateReport.errors));
   assert.equal(report.version, 1);
@@ -239,7 +242,7 @@ test("--reporter json prints one report that matches the checked-in schema, with
   assert.ok(report.notes.length > 0, "findings.openapi.yaml has notes");
   assert.ok(report.warnings.some((warning) => warning.startsWith('output.format is "auto"')));
   assert.deepEqual(
-    report.steps.map((step) => [step.kind, step.name, step.status]),
+    report.passes.map((pass) => [pass.kind, pass.name, pass.status]),
     [["lint", "oxlint", "ran"]],
   );
 });
@@ -254,4 +257,107 @@ test("an unknown --reporter names the allowed ones, and validate refuses the gen
     assert.equal(refused.code, 2);
   }
   assert.ok(!existsSync(path.join(dir, "gen")));
+});
+
+test("a gitignored output folder is still formatted", () => {
+  for (const { name, files } of formatters) {
+    const dir = project({ format: name }, { ...files, ".gitignore": "gen/\n" });
+    spawnSync("git", ["init", "-q"], { cwd: dir });
+    const { code, stderr } = run(dir);
+    assert.equal(code, 0, stderr);
+    assert.doesNotMatch(stderr, /^warning:/m);
+    assert.equal(statementEnds(types(dir)), 0, `${name} formatted the gitignored output`);
+  }
+});
+
+test("a formatter that ignores the output folder is warned about instead of reported as formatting it", () => {
+  const ignores: [string, Record<string, string>][] = [
+    ["prettier", { ".prettierignore": "gen\n" }],
+    ["oxfmt", { ".oxfmtrc.json": JSON.stringify({ ignorePatterns: ["gen/**"] }) }],
+    ["biome", { "biome.json": JSON.stringify({ files: { includes: ["**", "!gen"] } }) }],
+  ];
+  for (const [name, files] of ignores) {
+    const dir = project({ format: name }, files);
+    const { code, stderr } = run(dir);
+    assert.equal(code, 0, stderr);
+    assert.match(stderr, new RegExp(`^warning: output\\.format: ${name} skipped 2 of 2 generated files`, "m"));
+    assert.match(stderr, new RegExp(`^specmint: ${name} ran but skipped every generated file$`, "m"));
+    assert.doesNotMatch(stderr, /formatted with/);
+  }
+});
+
+test("a failed output pass keeps the files, findings and passes gathered before it, in text and json", () => {
+  const dir = project({ format: "auto", postGenerate: ["node -e \"process.exit(3)\""] });
+  copyFileSync(path.join(fixtures, "findings.openapi.yaml"), path.join(dir, "spec.yaml"));
+
+  const text = run(dir);
+  assert.equal(text.code, 1);
+  assert.match(text.stdout, /types\.ts/);
+  assert.match(text.stderr, /^warning: output\.format is "auto"/m);
+  assert.match(text.stderr, /^note: /m);
+  assert.match(text.stderr, /^specmint: output\.postGenerate failed/m);
+  assert.match(text.stderr, /exited with code 3/);
+
+  const json = run(dir, "--reporter", "json");
+  assert.equal(json.code, 1);
+  assert.equal(json.stdout.trim().split("\n").length, 1);
+  const report = JSON.parse(json.stdout) as {
+    status: string;
+    error: string;
+    files: unknown[];
+    problems: unknown[];
+    warnings: string[];
+    notes: unknown[];
+    passes: { status: string }[];
+  };
+  assert.ok(validateReport(report), JSON.stringify(validateReport.errors));
+  assert.equal(report.status, "error");
+  assert.match(report.error, /exited with code 3/);
+  for (const list of [report.files, report.problems, report.warnings, report.notes]) assert.ok(list.length > 0);
+  assert.deepEqual(
+    report.passes.map((pass) => pass.status),
+    ["failed"],
+  );
+});
+
+test("--reporter json prints an error report when there is no config", () => {
+  const empty = realpathSync(mkdtempSync(path.join(tmpdir(), "specmint-format-")));
+  for (const args of [[], ["-c", "missing.json"]]) {
+    const { code, stdout } = run(empty, "--reporter", "json", ...args);
+    assert.equal(code, 1);
+    const report = JSON.parse(stdout) as { status: string; error: string };
+    assert.ok(validateReport(report), JSON.stringify(validateReport.errors));
+    assert.equal(report.status, "error");
+    assert.match(report.error, args.length ? /does not exist/ : /^no specmint\.config/);
+  }
+});
+
+test("report paths are relative to the config's folder, whichever way the config is named", () => {
+  const dir = project();
+  const elsewhere = realpathSync(mkdtempSync(path.join(tmpdir(), "specmint-format-")));
+  for (const [cwd, flag] of [
+    [dir, "./specmint.config.json"],
+    [elsewhere, path.join(dir, "specmint.config.json")],
+  ]) {
+    const report = JSON.parse(run(cwd, "-c", flag, "--force", "--reporter", "json").stdout) as { files: { path: string }[] };
+    assert.deepEqual(
+      report.files.map((file) => file.path),
+      ["gen/types.ts", "gen/factories.ts"],
+    );
+  }
+});
+
+test("the report schema is exported and published", () => {
+  assert.equal(
+    require.resolve("specmint/report.schema.json"),
+    path.join(packageDir, "src", "generated", "report.schema.json"),
+  );
+  const packed = spawnSync("npm", ["pack", "--dry-run", "--json", "--ignore-scripts"], {
+    cwd: packageDir,
+    encoding: "utf8",
+    shell: process.platform === "win32",
+  });
+  assert.equal(packed.status, 0, packed.stderr);
+  const [{ files }] = JSON.parse(packed.stdout) as [{ files: { path: string }[] }];
+  assert.ok(files.some((file) => file.path === "src/generated/report.schema.json"));
 });

@@ -65,7 +65,7 @@ Something in a spec worth knowing that isn't wrong, such as a `$ref` inside exam
 _Avoid_: info, hint, lint
 
 **Output pass**:
-A step run over the output folder after the files are written: the formatter (`output.format`), the linter (`output.lint`) and each `output.postGenerate` command. A dry run runs none.
+A step run over the output folder or from the project root after the files are written: the formatter (`output.format`), the linter (`output.lint`) and each `output.postGenerate` command. A dry run runs none.
 _Avoid_: hook, post-processing step
 
 **Dry run**:

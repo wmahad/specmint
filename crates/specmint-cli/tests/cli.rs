@@ -314,3 +314,40 @@ fn write_schema_and_dry_run_are_refused_together() {
         result.stderr
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn output_passes_run_with_the_default_and_a_relative_config_path() {
+    let dir = project("tiny.openapi.yaml", "true");
+    let path = dir.path().join("specmint.config.json");
+    let mut config: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    config["output"]["postGenerate"] = serde_json::json!(["test -f gen/types.ts"]);
+    std::fs::write(&path, config.to_string()).unwrap();
+    let folder = dir.path().file_name().unwrap().to_string_lossy();
+    let through_parent = format!("../{folder}/specmint.config.json");
+
+    for flags in [
+        &[][..],
+        &["-c", "specmint.config.json"],
+        &["-c", "./specmint.config.json"],
+        &["-c", &through_parent],
+    ] {
+        let args: Vec<&str> = ["generate", "--force", "--reporter", "json"]
+            .into_iter()
+            .chain(flags.iter().copied())
+            .collect();
+        let result = run(dir.path(), &args);
+        assert_eq!(result.code, Some(0), "{flags:?}: {}", result.stderr);
+        let report: serde_json::Value = serde_json::from_str(&result.stdout).unwrap();
+        assert_eq!(report["files"][0]["path"], "gen/types.ts", "{flags:?}");
+    }
+
+    let absolute = path.display().to_string();
+    let result = run(
+        dir.path(),
+        &["generate", "--force", "--reporter", "json", "-c", &absolute],
+    );
+    let report: serde_json::Value = serde_json::from_str(&result.stdout).unwrap();
+    assert_eq!(report["files"][0]["path"], "gen/types.ts");
+}

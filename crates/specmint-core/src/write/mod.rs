@@ -1,6 +1,9 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use schemars::JsonSchema;
+use serde::Serialize;
+
 use crate::config::OutputConfig;
 use crate::error::{Error, Result};
 use crate::plugin::OutputFile;
@@ -50,7 +53,8 @@ fn clean_dir(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub enum FileStatus {
     Created,
     Changed,
@@ -83,7 +87,7 @@ pub fn manifest_key(relative: &Path) -> String {
         .join("/")
 }
 
-pub fn plan_outputs(
+pub fn compare_outputs(
     output_dir: &Path,
     clean: bool,
     files: &[OutputFile],

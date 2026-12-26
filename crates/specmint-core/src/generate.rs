@@ -12,11 +12,11 @@ use crate::adapter::{
 use crate::config::{Config, DiscriminatorMode, GenerateMode, Validation};
 use crate::error::{Error, Result};
 use crate::input::Input;
-use crate::passes::{Step, planned_steps, run_passes};
+use crate::passes::{OutputPass, OutputPasses, absolute};
 use crate::plugin::{Plugin, PluginContext, PluginRegistry, Selection};
 use crate::source::{FileHashes, GenerateFingerprint, LoadedSchema, SourceLoader, hex_encode};
 use crate::write::{
-    FileChange, FileStatus, manifest_key, outputs_exist, plan_outputs, write_outputs,
+    FileChange, FileStatus, compare_outputs, manifest_key, outputs_exist, write_outputs,
 };
 
 pub enum ConfigSource {
@@ -85,7 +85,9 @@ pub struct GenerateReport {
     pub warnings: Vec<String>,
     pub dry_run: bool,
     pub files: Vec<FileChange>,
-    pub steps: Vec<Step>,
+    pub passes: Vec<OutputPass>,
+    pub root: PathBuf,
+    pub error: Option<String>,
 }
 
 pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
@@ -160,12 +162,21 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
 
     let fingerprint = GenerateFingerprint::in_cache_dir(&config.cache.dir);
     let recorded = fingerprint.read()?;
-    let run_hash = run_hash(&spec_hash, &config, &selection);
+    let root = absolute(&config.root.clone().unwrap_or_default());
+    let passes = OutputPasses::resolve(&config.output, &root, &mut warnings);
+    if opts.dry_run {
+        warnings.extend(
+            passes
+                .missing()
+                .map(|missing| format!("{missing}, so a run would fail")),
+        );
+    }
+    let run_hash = run_hash(&spec_hash, &config, &selection, &passes);
     let expected_files = selection.output_files(&config)?;
     let report = |files: Vec<FileChange>,
                   written: Vec<PathBuf>,
                   skipped: bool,
-                  steps: Vec<Step>,
+                  ran: Vec<OutputPass>,
                   timings: StageTimings,
                   warnings: Vec<String>| GenerateReport {
         written,
@@ -183,7 +194,9 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
         warnings,
         dry_run: opts.dry_run,
         files,
-        steps,
+        passes: ran,
+        root: root.clone(),
+        error: None,
     };
     if !opts.force
         && recorded.hash.as_deref() == Some(run_hash.as_str())
@@ -203,7 +216,12 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
             })
             .collect();
         let written = if opts.dry_run { Vec::new() } else { paths };
-        return Ok(report(files, written, true, Vec::new(), timings, warnings));
+        let unrun = if opts.dry_run {
+            passes.unrun()
+        } else {
+            Vec::new()
+        };
+        return Ok(report(files, written, true, unrun, timings, warnings));
     }
 
     let t2 = Instant::now();
@@ -211,11 +229,22 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
     timings.emit = t2.elapsed();
 
     let clean = config.output.clean && opts.mode != Some(GenerateMode::Types);
-    let plan = plan_outputs(&config.output.path, clean, &files, &recorded.files)?;
+    let changes = compare_outputs(&config.output.path, clean, &files, &recorded.files)?;
 
     if opts.dry_run {
-        let steps = planned_steps(&config.output);
-        return Ok(report(plan, Vec::new(), false, steps, timings, warnings));
+        if !passes.is_empty()
+            && recorded.files.is_empty()
+            && changes
+                .iter()
+                .any(|change| change.status == FileStatus::Changed)
+        {
+            warnings.push(format!(
+                "there is no record of an earlier run in {}, so the dry run compares the files on disk with what the plugins produce, before any output pass; files that only an output pass changed are listed as changed",
+                config.cache.dir.display()
+            ));
+        }
+        let unrun = passes.unrun();
+        return Ok(report(changes, Vec::new(), false, unrun, timings, warnings));
     }
 
     fingerprint.remove()?;
@@ -223,12 +252,24 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
     let written = write_outputs(&config.output.path, clean, &files)?;
     timings.write = t3.elapsed();
 
-    let root = config.root.clone().unwrap_or_default();
-    let steps = run_passes(&config.output, &root, &mut warnings)?;
+    let generated: Vec<PathBuf> = files
+        .iter()
+        .map(|file| config.output.path.join(&file.relative_path))
+        .collect();
+    let outcome = passes.run(&generated, &mut warnings);
+    if let Some(failure) = outcome.failure {
+        let mut failed = report(changes, written, false, outcome.passes, timings, warnings);
+        failed.error = Some(failure);
+        return Err(Error::Pass(Box::new(failed)));
+    }
 
     let mut hashes = BTreeMap::new();
-    for file in &files {
-        let on_disk = std::fs::read(config.output.path.join(&file.relative_path))?;
+    for (file, path) in files.iter().zip(&generated) {
+        let on_disk = match std::fs::read(path) {
+            Ok(on_disk) => on_disk,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e.into()),
+        };
         hashes.insert(
             manifest_key(&file.relative_path),
             FileHashes {
@@ -237,9 +278,17 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
             },
         );
     }
-    fingerprint.write(&run_hash, &hashes)?;
+    let done_hash = if outcome.ignored_files { "" } else { &run_hash };
+    fingerprint.write(done_hash, &hashes)?;
 
-    Ok(report(plan, written, false, steps, timings, warnings))
+    Ok(report(
+        changes,
+        written,
+        false,
+        outcome.passes,
+        timings,
+        warnings,
+    ))
 }
 
 fn outputs_match(
@@ -259,13 +308,20 @@ fn outputs_match(
     })
 }
 
-fn run_hash(spec_hash: &str, config: &Config, selection: &Selection) -> String {
+fn run_hash(
+    spec_hash: &str,
+    config: &Config,
+    selection: &Selection,
+    passes: &OutputPasses,
+) -> String {
     let mut hasher = Sha256::new();
     hasher.update(env!("CARGO_PKG_VERSION"));
     hasher.update([0]);
     hasher.update(spec_hash);
     hasher.update([0]);
     hasher.update(format!("{config:?}"));
+    hasher.update([0]);
+    hasher.update(passes.resolved_tools());
     for name in selection.names() {
         hasher.update([0]);
         hasher.update(name);

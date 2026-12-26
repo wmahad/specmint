@@ -7,7 +7,7 @@ use clap::{Parser, Subcommand};
 use tracing_subscriber::EnvFilter;
 
 use specmint::config::GenerateMode;
-use specmint::generate::{ConfigSource, GenerateOptions, LogLevel, generate};
+use specmint::generate::{ConfigSource, GenerateOptions, GenerateReport, LogLevel, generate};
 use specmint::report::{Reporter, error_json};
 use specmint::validate::{ValidateOptions, validate};
 use specmint::watch::{DEBOUNCE, WatchEvent, WatchTargets, Watcher, changed_line, watch_targets};
@@ -237,16 +237,29 @@ fn generate_once(args: &GenerateArgs, force: bool) -> anyhow::Result<()> {
         dry_run: args.dry_run,
     });
 
-    if args.reporter == Reporter::Json {
-        match &result {
-            Ok(report) => println!("{}", report.json()),
-            Err(err) => println!("{}", error_json(&err.to_string(), args.dry_run)),
+    let report = match result {
+        Ok(report) => report,
+        Err(specmint::Error::Pass(report)) => *report,
+        Err(err) => {
+            if args.reporter == Reporter::Json {
+                println!("{}", error_json(&err.to_string(), args.dry_run));
+            }
+            return Err(err.into());
         }
-        result?;
-        return Ok(());
-    }
-    let report = result?;
+    };
 
+    if args.reporter == Reporter::Json {
+        println!("{}", report.json());
+    } else {
+        print_report(args, &report, loud);
+    }
+    match report.error {
+        Some(_) => Err(specmint::Error::Pass(Box::new(report)).into()),
+        None => Ok(()),
+    }
+}
+
+fn print_report(args: &GenerateArgs, report: &GenerateReport, loud: bool) {
     if loud {
         for finding in report.findings() {
             eprintln!("{finding}");
@@ -258,13 +271,13 @@ fn generate_once(args: &GenerateArgs, force: bool) -> anyhow::Result<()> {
     }
 
     if !loud {
-        return Ok(());
+        return;
     }
     if report.dry_run {
-        for line in report.plan_lines() {
+        for line in report.change_lines() {
             println!("{line}");
         }
-        for line in report.step_lines() {
+        for line in report.pass_lines() {
             eprintln!("{line}");
         }
         eprintln!("{}", report.dry_run_summary());
@@ -272,11 +285,10 @@ fn generate_once(args: &GenerateArgs, force: bool) -> anyhow::Result<()> {
         for path in &report.written {
             println!("{}", path.display());
         }
-        for line in report.step_lines() {
+        for line in report.pass_lines() {
             eprintln!("{line}");
         }
     }
-    Ok(())
 }
 
 enum Message {

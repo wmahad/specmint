@@ -9,7 +9,7 @@ use serde::de::DeserializeOwned;
 use crate::adapter::SpecFilter;
 use crate::error::{Error, Result};
 use crate::input::Input;
-use crate::passes::Tool;
+use crate::passes::{Formatter, Linter, PassTool};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GenerateMode {
@@ -112,87 +112,56 @@ pub struct OutputConfig {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ToolSetting {
+pub enum ToolSetting<T> {
     #[default]
     Off,
     Auto,
-    Use(Tool),
+    Use(T),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct FormatSetting(pub ToolSetting);
+pub type FormatSetting = ToolSetting<Formatter>;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct LintSetting(pub ToolSetting);
+pub type LintSetting = ToolSetting<Linter>;
 
-fn tool_setting<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-    tools: &[Tool],
-) -> std::result::Result<ToolSetting, D::Error> {
-    let expected = || {
-        let names: Vec<String> = tools
-            .iter()
-            .map(|tool| format!("\"{}\"", tool.name()))
-            .collect();
-        format!("\"auto\", {} or false", names.join(", "))
-    };
-    match serde_json::Value::deserialize(deserializer)? {
-        serde_json::Value::Bool(false) => Ok(ToolSetting::Off),
-        serde_json::Value::String(name) if name == "auto" => Ok(ToolSetting::Auto),
-        serde_json::Value::String(name) => tools
-            .iter()
-            .find(|tool| tool.name() == name)
-            .map(|tool| ToolSetting::Use(*tool))
-            .ok_or_else(|| {
-                serde::de::Error::custom(format!("expected {}, got {name:?}", expected()))
-            }),
-        other => Err(serde::de::Error::custom(format!(
-            "expected {}, got {other}",
-            expected()
-        ))),
-    }
-}
-
-fn tool_setting_schema(tools: &[Tool]) -> schemars::Schema {
-    let mut values: Vec<serde_json::Value> = vec!["auto".into()];
-    values.extend(tools.iter().map(|tool| tool.name().into()));
-    values.push(false.into());
-    schemars::json_schema!({ "enum": values, "default": false })
-}
-
-impl<'de> Deserialize<'de> for FormatSetting {
+impl<'de, T: PassTool> Deserialize<'de> for ToolSetting<T> {
     fn deserialize<D: serde::Deserializer<'de>>(
         deserializer: D,
     ) -> std::result::Result<Self, D::Error> {
-        tool_setting(deserializer, Tool::FORMATTERS).map(Self)
+        let expected = || {
+            let names: Vec<String> = T::ALL
+                .iter()
+                .map(|tool| format!("\"{}\"", tool.name()))
+                .collect();
+            format!("\"auto\", {} or false", names.join(", "))
+        };
+        match serde_json::Value::deserialize(deserializer)? {
+            serde_json::Value::Bool(false) => Ok(Self::Off),
+            serde_json::Value::String(name) if name == "auto" => Ok(Self::Auto),
+            serde_json::Value::String(name) => T::ALL
+                .iter()
+                .find(|tool| tool.name() == name)
+                .map(|tool| Self::Use(*tool))
+                .ok_or_else(|| {
+                    serde::de::Error::custom(format!("expected {}, got {name:?}", expected()))
+                }),
+            other => Err(serde::de::Error::custom(format!(
+                "expected {}, got {other}",
+                expected()
+            ))),
+        }
     }
 }
 
-impl JsonSchema for FormatSetting {
+impl<T: PassTool> JsonSchema for ToolSetting<T> {
     fn schema_name() -> std::borrow::Cow<'static, str> {
-        "FormatSetting".into()
+        T::SETTING.into()
     }
 
     fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-        tool_setting_schema(Tool::FORMATTERS)
-    }
-}
-
-impl<'de> Deserialize<'de> for LintSetting {
-    fn deserialize<D: serde::Deserializer<'de>>(
-        deserializer: D,
-    ) -> std::result::Result<Self, D::Error> {
-        tool_setting(deserializer, Tool::LINTERS).map(Self)
-    }
-}
-
-impl JsonSchema for LintSetting {
-    fn schema_name() -> std::borrow::Cow<'static, str> {
-        "LintSetting".into()
-    }
-
-    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-        tool_setting_schema(Tool::LINTERS)
+        let mut values: Vec<serde_json::Value> = vec!["auto".into()];
+        values.extend(T::ALL.iter().map(|tool| tool.name().into()));
+        values.push(false.into());
+        schemars::json_schema!({ "enum": values, "default": false })
     }
 }
 

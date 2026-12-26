@@ -1,11 +1,14 @@
+use std::collections::BTreeSet;
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::fmt::Debug;
+use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Output, Stdio};
 
+use schemars::JsonSchema;
+use serde::Serialize;
 use tracing::debug;
 
 use crate::config::{OutputConfig, PostGenerateCommand, ToolSetting};
-use crate::error::{Error, Result};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tool {
@@ -18,11 +21,6 @@ pub enum Tool {
 }
 
 impl Tool {
-    pub const FORMATTERS: &'static [Tool] = &[Tool::Prettier, Tool::Biome, Tool::Oxfmt, Tool::Bun];
-    pub const LINTERS: &'static [Tool] = &[Tool::Eslint, Tool::Biome, Tool::Oxlint, Tool::Bun];
-    pub const FORMAT_PREFERENCE: &'static [Tool] = &[Tool::Oxfmt, Tool::Biome, Tool::Prettier];
-    pub const LINT_PREFERENCE: &'static [Tool] = &[Tool::Oxlint, Tool::Biome, Tool::Eslint];
-
     pub fn name(self) -> &'static str {
         match self {
             Tool::Prettier => "prettier",
@@ -38,26 +36,6 @@ impl Tool {
         match self {
             Tool::Biome => "@biomejs/biome",
             other => other.name(),
-        }
-    }
-
-    pub fn format_args(self, target: &str) -> Vec<String> {
-        let args: &[&str] = match self {
-            Tool::Prettier => &["--ignore-unknown", "--write"],
-            Tool::Biome => &["format", "--write"],
-            Tool::Bun => &["fmt", "--no-script", "--ignore-path=.prettierignore"],
-            Tool::Oxfmt | Tool::Eslint | Tool::Oxlint => &[],
-        };
-        with_target(args, target)
-    }
-
-    pub fn lint_args(self, target: &str) -> Vec<String> {
-        match self {
-            Tool::Eslint => vec![target.to_string(), "--fix".to_string()],
-            Tool::Biome => with_target(&["lint", "--fix"], target),
-            Tool::Oxlint => with_target(&["--fix", "--no-ignore"], target),
-            Tool::Bun => with_target(&["lint", "--fix", "--no-script", "--no-ignore"], target),
-            Tool::Prettier | Tool::Oxfmt => Vec::new(),
         }
     }
 
@@ -122,6 +100,126 @@ impl Tool {
     }
 }
 
+pub trait PassTool: Copy + Debug + Eq + 'static {
+    const KIND: PassKind;
+    const SETTING: &'static str;
+    const ALL: &'static [Self];
+    const PREFERENCE: &'static [Self];
+
+    fn tool(self) -> Tool;
+
+    fn args(self, target: &str) -> Vec<String>;
+
+    fn check_args(self) -> Option<&'static [&'static str]>;
+
+    fn name(self) -> &'static str {
+        self.tool().name()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Formatter {
+    Prettier,
+    Biome,
+    Oxfmt,
+    Bun,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Linter {
+    Eslint,
+    Biome,
+    Oxlint,
+    Bun,
+}
+
+impl PassTool for Formatter {
+    const KIND: PassKind = PassKind::Format;
+    const SETTING: &'static str = "FormatSetting";
+    const ALL: &'static [Self] = &[Self::Prettier, Self::Biome, Self::Oxfmt, Self::Bun];
+    const PREFERENCE: &'static [Self] = &[Self::Oxfmt, Self::Biome, Self::Prettier];
+
+    fn tool(self) -> Tool {
+        match self {
+            Self::Prettier => Tool::Prettier,
+            Self::Biome => Tool::Biome,
+            Self::Oxfmt => Tool::Oxfmt,
+            Self::Bun => Tool::Bun,
+        }
+    }
+
+    fn args(self, target: &str) -> Vec<String> {
+        let args: &[&str] = match self {
+            Self::Prettier => &[
+                "--ignore-unknown",
+                "--write",
+                "--ignore-path=.prettierignore",
+            ],
+            Self::Biome => &[
+                "format",
+                "--write",
+                "--vcs-enabled=false",
+                "--no-errors-on-unmatched",
+            ],
+            Self::Oxfmt => &["--no-ignore=vcs", "--no-error-on-unmatched-pattern"],
+            Self::Bun => &["fmt", "--no-script", "--ignore-path=.prettierignore"],
+        };
+        with_target(args, target)
+    }
+
+    fn check_args(self) -> Option<&'static [&'static str]> {
+        match self {
+            Self::Biome => Some(&["format", "--vcs-enabled=false", "--no-errors-on-unmatched"]),
+            Self::Oxfmt => Some(&[
+                "--no-ignore=vcs",
+                "--no-error-on-unmatched-pattern",
+                "--check",
+            ]),
+            Self::Prettier | Self::Bun => None,
+        }
+    }
+}
+
+impl PassTool for Linter {
+    const KIND: PassKind = PassKind::Lint;
+    const SETTING: &'static str = "LintSetting";
+    const ALL: &'static [Self] = &[Self::Eslint, Self::Biome, Self::Oxlint, Self::Bun];
+    const PREFERENCE: &'static [Self] = &[Self::Oxlint, Self::Biome, Self::Eslint];
+
+    fn tool(self) -> Tool {
+        match self {
+            Self::Eslint => Tool::Eslint,
+            Self::Biome => Tool::Biome,
+            Self::Oxlint => Tool::Oxlint,
+            Self::Bun => Tool::Bun,
+        }
+    }
+
+    fn args(self, target: &str) -> Vec<String> {
+        match self {
+            Self::Eslint => vec![target.to_string(), "--fix".to_string()],
+            Self::Biome => with_target(
+                &[
+                    "lint",
+                    "--fix",
+                    "--vcs-enabled=false",
+                    "--no-errors-on-unmatched",
+                ],
+                target,
+            ),
+            Self::Oxlint => with_target(&["--fix", "--no-ignore"], target),
+            Self::Bun => with_target(&["lint", "--fix", "--no-script", "--no-ignore"], target),
+        }
+    }
+
+    fn check_args(self) -> Option<&'static [&'static str]> {
+        match self {
+            Self::Biome => Some(&["lint", "--vcs-enabled=false", "--no-errors-on-unmatched"]),
+            Self::Eslint | Self::Oxlint | Self::Bun => None,
+        }
+    }
+}
+
 fn with_target(args: &[&str], target: &str) -> Vec<String> {
     args.iter()
         .map(|arg| (*arg).to_string())
@@ -129,87 +227,77 @@ fn with_target(args: &[&str], target: &str) -> Vec<String> {
         .collect()
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Pass {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum PassKind {
     Format,
     Lint,
     PostGenerate,
 }
 
-impl Pass {
+impl PassKind {
     pub fn option(self) -> &'static str {
         match self {
-            Pass::Format => "output.format",
-            Pass::Lint => "output.lint",
-            Pass::PostGenerate => "output.postGenerate",
-        }
-    }
-
-    pub fn key(self) -> &'static str {
-        match self {
-            Pass::Format => "format",
-            Pass::Lint => "lint",
-            Pass::PostGenerate => "postGenerate",
-        }
-    }
-
-    fn preference(self) -> &'static [Tool] {
-        match self {
-            Pass::Format => Tool::FORMAT_PREFERENCE,
-            Pass::Lint => Tool::LINT_PREFERENCE,
-            Pass::PostGenerate => &[],
-        }
-    }
-
-    fn args(self, tool: Tool, target: &str) -> Vec<String> {
-        match self {
-            Pass::Format => tool.format_args(target),
-            Pass::Lint => tool.lint_args(target),
-            Pass::PostGenerate => Vec::new(),
+            PassKind::Format => "output.format",
+            PassKind::Lint => "output.lint",
+            PassKind::PostGenerate => "output.postGenerate",
         }
     }
 
     fn past(self) -> &'static str {
         match self {
-            Pass::Format => "formatted",
-            Pass::Lint => "linted",
-            Pass::PostGenerate => "ran",
+            PassKind::Format => "formatted",
+            PassKind::Lint => "linted",
+            PassKind::PostGenerate => "ran",
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum StepStatus {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum PassStatus {
     Ran,
+    Ignored,
+    Failed,
     Skipped,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Step {
-    pub pass: Pass,
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct OutputPass {
+    pub kind: PassKind,
     pub name: String,
     pub command: Option<String>,
     pub detected: bool,
-    pub status: StepStatus,
+    pub status: PassStatus,
 }
 
-impl Step {
-    pub fn line(&self) -> String {
-        match (&self.status, self.pass) {
-            (StepStatus::Skipped, _) => format!(
-                "specmint: dry run, {} not run{}",
-                self.pass.option(),
-                self.command
-                    .as_deref()
-                    .map(|command| format!(" (`{command}`)"))
-                    .unwrap_or_default()
-            ),
-            (StepStatus::Ran, Pass::PostGenerate) => {
+impl OutputPass {
+    pub fn line(&self, dry_run: bool) -> String {
+        let command = self
+            .command
+            .as_deref()
+            .map(|command| format!(" (`{command}`)"))
+            .unwrap_or_default();
+        let option = self.kind.option();
+        match (self.status, self.kind) {
+            (PassStatus::Skipped, _) if dry_run => {
+                format!("specmint: dry run, {option} not run{command}")
+            }
+            (PassStatus::Skipped, _) => format!("specmint: {option} not run{command}"),
+            (PassStatus::Failed, _) => format!("specmint: {option} failed{command}"),
+            (PassStatus::Ignored, _) => {
+                format!(
+                    "specmint: {} ran but skipped every generated file",
+                    self.name
+                )
+            }
+            (PassStatus::Ran, PassKind::PostGenerate) => {
                 format!("specmint: ran {}", self.name)
             }
-            (StepStatus::Ran, pass) => format!(
+            (PassStatus::Ran, kind) => format!(
                 "specmint: {} with {}{}",
-                pass.past(),
+                kind.past(),
                 self.name,
                 if self.detected { " (auto)" } else { "" }
             ),
@@ -217,29 +305,49 @@ impl Step {
     }
 }
 
-pub struct Project {
+pub(crate) fn absolute(path: &Path) -> PathBuf {
+    let path = if path.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        path
+    };
+    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    if !absolute
+        .components()
+        .any(|part| part == Component::ParentDir)
+    {
+        return absolute;
+    }
+    for existing in absolute.ancestors() {
+        if let (Ok(real), Ok(rest)) = (existing.canonicalize(), absolute.strip_prefix(existing)) {
+            return real.join(rest);
+        }
+    }
+    absolute
+}
+
+struct Project {
     root: PathBuf,
-    output: PathBuf,
     bins: Vec<PathBuf>,
 }
 
 impl Project {
-    pub fn new(root: &Path, output: &Path) -> Self {
-        let root = std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf());
-        let output = std::path::absolute(output).unwrap_or_else(|_| output.to_path_buf());
+    fn new(root: &Path) -> Self {
+        let root = absolute(root);
         let bins = root
             .ancestors()
             .map(|dir| dir.join("node_modules").join(".bin"))
             .filter(|dir| dir.is_dir())
             .collect();
-        Self { root, output, bins }
+        Self { root, bins }
     }
 
-    fn target(&self) -> String {
-        match self.output.strip_prefix(&self.root) {
+    fn target(&self, path: &Path) -> String {
+        let path = absolute(path);
+        match path.strip_prefix(&self.root) {
             Ok(relative) if relative.as_os_str().is_empty() => ".".to_string(),
             Ok(relative) => relative.display().to_string(),
-            Err(_) => self.output.display().to_string(),
+            Err(_) => path.display().to_string(),
         }
     }
 
@@ -250,7 +358,7 @@ impl Project {
         std::env::join_paths(dirs).unwrap_or(inherited)
     }
 
-    pub fn find_program(&self, name: &str) -> Option<PathBuf> {
+    fn find_program(&self, name: &str) -> Option<PathBuf> {
         let candidates: Vec<String> = if cfg!(windows) {
             [".cmd", ".exe", ".bat", ""]
                 .iter()
@@ -263,6 +371,7 @@ impl Project {
         std::env::split_paths(&path)
             .flat_map(|dir| candidates.iter().map(move |file| dir.join(file)))
             .find(|candidate| candidate.is_file())
+            .map(|candidate| absolute(&candidate))
     }
 
     fn config_dirs(&self) -> Vec<&Path> {
@@ -276,7 +385,7 @@ impl Project {
         dirs
     }
 
-    pub fn uses(&self, tool: Tool) -> bool {
+    fn uses(&self, tool: Tool) -> bool {
         self.config_dirs().into_iter().any(|dir| {
             tool.config_files()
                 .iter()
@@ -285,17 +394,20 @@ impl Project {
         })
     }
 
-    fn run(&self, program: &Path, args: &[String], shown: &str, what: &str) -> Result<()> {
+    fn capture(&self, mut command: Command, shown: &str) -> Result<Output, String> {
         debug!(command = shown, cwd = %self.root.display(), "running");
-        let output = Command::new(program)
-            .args(args)
+        command
             .current_dir(&self.root)
             .env("PATH", self.search_path())
             .stdin(Stdio::null())
             .output()
-            .map_err(|e| Error::step(format!("{what}: could not run `{shown}`: {e}")))?;
+            .map_err(|e| format!("could not run `{shown}`: {e}"))
+    }
+
+    fn run(&self, command: Command, shown: &str) -> Result<Output, String> {
+        let output = self.capture(command, shown)?;
         if output.status.success() {
-            return Ok(());
+            return Ok(output);
         }
         let status = match output.status.code() {
             Some(code) => format!("exited with code {code}"),
@@ -316,7 +428,7 @@ impl Project {
         } else {
             format!(":\n{text}")
         };
-        Err(Error::step(format!("{what}: `{shown}` {status}{body}")))
+        Err(format!("`{shown}` {status}{body}"))
     }
 }
 
@@ -345,129 +457,444 @@ fn package_json_mentions(path: &Path, tool: Tool) -> bool {
             .is_some_and(|key| json.get(key).is_some())
 }
 
-pub fn tokenize(command: &str) -> Vec<String> {
-    let mut tokens = Vec::new();
-    let mut current = String::new();
-    let mut in_token = false;
-    let mut quote: Option<char> = None;
-    for c in command.chars() {
-        match quote {
-            Some(q) if c == q => quote = None,
-            Some(_) => current.push(c),
-            None if c == '"' || c == '\'' => {
-                quote = Some(c);
-                in_token = true;
-            }
-            None if c.is_whitespace() => {
-                if in_token {
-                    tokens.push(std::mem::take(&mut current));
-                    in_token = false;
-                }
-            }
-            None => {
-                current.push(c);
-                in_token = true;
-            }
-        }
-    }
-    if in_token {
-        tokens.push(current);
-    }
-    tokens
+#[cfg(unix)]
+fn shell(command: &str) -> Command {
+    let mut shell = Command::new("/bin/sh");
+    shell.arg("-c").arg(command);
+    shell
 }
 
-pub fn planned_steps(output: &OutputConfig) -> Vec<Step> {
-    let mut steps = Vec::new();
-    for (pass, setting) in [(Pass::Format, output.format.0), (Pass::Lint, output.lint.0)] {
-        let name = match setting {
-            ToolSetting::Off => continue,
-            ToolSetting::Auto => "auto".to_string(),
-            ToolSetting::Use(tool) => tool.name().to_string(),
+#[cfg(windows)]
+fn shell(command: &str) -> Command {
+    use std::os::windows::process::CommandExt;
+
+    let mut shell =
+        Command::new(std::env::var_os("COMSPEC").unwrap_or_else(|| OsString::from("cmd.exe")));
+    shell.raw_arg(format!("/S /C \"{command}\""));
+    shell
+}
+
+#[derive(Debug, Clone, Copy)]
+enum AnyTool {
+    Formatter(Formatter),
+    Linter(Linter),
+}
+
+impl AnyTool {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Formatter(tool) => tool.name(),
+            Self::Linter(tool) => tool.name(),
+        }
+    }
+
+    fn args(self, target: &str) -> Vec<String> {
+        match self {
+            Self::Formatter(tool) => tool.args(target),
+            Self::Linter(tool) => tool.args(target),
+        }
+    }
+
+    fn check_args(self) -> Option<&'static [&'static str]> {
+        match self {
+            Self::Formatter(tool) => tool.check_args(),
+            Self::Linter(tool) => tool.check_args(),
+        }
+    }
+}
+
+enum Choice {
+    Found {
+        tool: AnyTool,
+        program: PathBuf,
+        detected: bool,
+    },
+    Missing {
+        name: &'static str,
+        message: String,
+    },
+    Undetected,
+}
+
+struct ToolPass {
+    kind: PassKind,
+    choice: Choice,
+}
+
+impl ToolPass {
+    fn unrun(&self, status: PassStatus) -> OutputPass {
+        let (name, detected) = match &self.choice {
+            Choice::Found { tool, detected, .. } => (tool.name(), *detected),
+            Choice::Missing { name, .. } => (*name, false),
+            Choice::Undetected => ("auto", false),
         };
-        steps.push(Step {
-            pass,
-            name,
+        OutputPass {
+            kind: self.kind,
+            name: name.to_string(),
             command: None,
-            detected: false,
-            status: StepStatus::Skipped,
-        });
-    }
-    for entry in &output.post_generate {
-        steps.push(Step {
-            pass: Pass::PostGenerate,
-            name: entry.label().to_string(),
-            command: Some(entry.command().to_string()),
-            detected: false,
-            status: StepStatus::Skipped,
-        });
-    }
-    steps
-}
-
-pub fn run_passes(
-    output: &OutputConfig,
-    root: &Path,
-    warnings: &mut Vec<String>,
-) -> Result<Vec<Step>> {
-    let project = Project::new(root, &output.path);
-    let mut steps = Vec::new();
-    for (pass, setting) in [(Pass::Format, output.format.0), (Pass::Lint, output.lint.0)] {
-        if let Some(step) = run_tool(&project, pass, setting, warnings)? {
-            steps.push(step);
+            detected,
+            status,
         }
     }
-    for entry in &output.post_generate {
-        steps.push(run_post_generate(&project, entry)?);
-    }
-    Ok(steps)
 }
 
-fn run_tool(
-    project: &Project,
-    pass: Pass,
-    setting: ToolSetting,
-    warnings: &mut Vec<String>,
-) -> Result<Option<Step>> {
-    let (tool, program, detected) = match setting {
-        ToolSetting::Off => return Ok(None),
-        ToolSetting::Use(tool) => match project.find_program(tool.name()) {
-            Some(program) => (tool, program, false),
-            None => {
-                return Err(Error::step(format!(
-                    "{}: {} is not installed: there is no node_modules/.bin/{} in {} or a folder above it, and none on the PATH",
-                    pass.option(),
-                    tool.name(),
-                    tool.name(),
-                    project.root.display()
-                )));
+fn command_pass(entry: &PostGenerateCommand, status: PassStatus) -> OutputPass {
+    OutputPass {
+        kind: PassKind::PostGenerate,
+        name: entry.label().to_string(),
+        command: Some(entry.command().to_string()),
+        detected: false,
+        status,
+    }
+}
+
+pub struct OutputPasses {
+    project: Project,
+    output: PathBuf,
+    tools: Vec<ToolPass>,
+    commands: Vec<PostGenerateCommand>,
+}
+
+#[derive(Debug, Default)]
+pub struct PassOutcome {
+    pub passes: Vec<OutputPass>,
+    pub ignored_files: bool,
+    pub failure: Option<String>,
+}
+
+impl OutputPasses {
+    pub fn resolve(output: &OutputConfig, root: &Path, warnings: &mut Vec<String>) -> Self {
+        let project = Project::new(root);
+        let tools = [
+            resolve_tool(&project, output.format, AnyTool::Formatter, warnings),
+            resolve_tool(&project, output.lint, AnyTool::Linter, warnings),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        Self {
+            project,
+            output: output.path.clone(),
+            tools,
+            commands: output.post_generate.clone(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.tools.is_empty() && self.commands.is_empty()
+    }
+
+    pub fn resolved_tools(&self) -> String {
+        self.tools
+            .iter()
+            .map(|pass| {
+                let found = match &pass.choice {
+                    Choice::Found { tool, .. } => tool.name(),
+                    Choice::Missing { .. } => "missing",
+                    Choice::Undetected => "undetected",
+                };
+                format!("{}={found}", pass.kind.option())
+            })
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    pub fn missing(&self) -> impl Iterator<Item = &str> {
+        self.tools.iter().filter_map(|pass| match &pass.choice {
+            Choice::Missing { message, .. } => Some(message.as_str()),
+            _ => None,
+        })
+    }
+
+    pub fn unrun(&self) -> Vec<OutputPass> {
+        let tools = self
+            .tools
+            .iter()
+            .map(|pass| pass.unrun(PassStatus::Skipped));
+        let commands = self
+            .commands
+            .iter()
+            .map(|entry| command_pass(entry, PassStatus::Skipped));
+        tools.chain(commands).collect()
+    }
+
+    pub fn run(&self, generated: &[PathBuf], warnings: &mut Vec<String>) -> PassOutcome {
+        let mut outcome = PassOutcome::default();
+        for pass in &self.tools {
+            if outcome.failure.is_some() {
+                if !matches!(pass.choice, Choice::Undetected) {
+                    outcome.passes.push(pass.unrun(PassStatus::Skipped));
+                }
+                continue;
             }
+            self.run_tool(pass, generated, warnings, &mut outcome);
+        }
+        for entry in &self.commands {
+            if outcome.failure.is_some() {
+                outcome
+                    .passes
+                    .push(command_pass(entry, PassStatus::Skipped));
+                continue;
+            }
+            let status = match self.run_command(entry) {
+                Ok(()) => PassStatus::Ran,
+                Err(message) => {
+                    outcome.failure =
+                        Some(format!("{}: {message}", PassKind::PostGenerate.option()));
+                    PassStatus::Failed
+                }
+            };
+            outcome.passes.push(command_pass(entry, status));
+        }
+        outcome
+    }
+
+    fn run_command(&self, entry: &PostGenerateCommand) -> Result<(), String> {
+        let command = entry.command();
+        if command.trim().is_empty() {
+            return Err("a command is empty".to_string());
+        }
+        self.project.run(shell(command), command).map(drop)
+    }
+
+    fn run_tool(
+        &self,
+        pass: &ToolPass,
+        generated: &[PathBuf],
+        warnings: &mut Vec<String>,
+        outcome: &mut PassOutcome,
+    ) {
+        let option = pass.kind.option();
+        let (tool, program, detected) = match &pass.choice {
+            Choice::Found {
+                tool,
+                program,
+                detected,
+            } => (*tool, program, *detected),
+            Choice::Missing { message, .. } => {
+                outcome.failure = Some(message.clone());
+                outcome.passes.push(pass.unrun(PassStatus::Failed));
+                return;
+            }
+            Choice::Undetected => return,
+        };
+        let args = tool.args(&self.project.target(&self.output));
+        let shown = std::iter::once(tool.name())
+            .chain(args.iter().map(String::as_str))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let mut command = Command::new(program);
+        command.args(&args);
+        let mut done = OutputPass {
+            command: Some(shown.clone()),
+            ..pass.unrun(PassStatus::Ran)
+        };
+        done.detected = detected;
+        match self.project.run(command, &shown) {
+            Ok(output) => match self.coverage(tool, program, &output, generated) {
+                Coverage::Full => {}
+                Coverage::Unknown => warnings.push(format!(
+                    "{option}: could not tell from the output of {} whether it processed every generated file",
+                    tool.name()
+                )),
+                Coverage::Skipped { count, files } => {
+                    outcome.ignored_files = true;
+                    if count == generated.len() {
+                        done.status = PassStatus::Ignored;
+                    }
+                    let files = if files.is_empty() {
+                        String::new()
+                    } else {
+                        format!(": {}", files.join(", "))
+                    };
+                    warnings.push(format!(
+                        "{option}: {} skipped {count} of {} generated files, which are left as written (check its ignore settings){files}",
+                        tool.name(),
+                        generated.len()
+                    ));
+                }
+            },
+            Err(message) => {
+                outcome.failure = Some(format!("{option}: {message}"));
+                done.status = PassStatus::Failed;
+            }
+        }
+        outcome.passes.push(done);
+    }
+
+    fn coverage(
+        &self,
+        tool: AnyTool,
+        program: &Path,
+        output: &Output,
+        generated: &[PathBuf],
+    ) -> Coverage {
+        if matches!(tool, AnyTool::Formatter(Formatter::Prettier)) {
+            return prettier_coverage(&self.project, output, generated);
+        }
+        let Some(check) = tool.check_args() else {
+            return Coverage::Full;
+        };
+        let targets: Vec<String> = generated
+            .iter()
+            .map(|file| self.project.target(file))
+            .collect();
+        let mut processed = 0;
+        for chunk in chunks(&targets, COMMAND_LINE_BUDGET) {
+            let mut command = Command::new(program);
+            command.args(check).args(chunk);
+            let shown = format!("{} {}", tool.name(), check.join(" "));
+            let Some(count) = self
+                .project
+                .capture(command, &shown)
+                .ok()
+                .and_then(|output| processed_count(&text_of(&output)))
+            else {
+                return Coverage::Unknown;
+            };
+            processed += count.min(chunk.len());
+        }
+        match targets.len().saturating_sub(processed) {
+            0 => Coverage::Full,
+            count => Coverage::Skipped {
+                count,
+                files: Vec::new(),
+            },
+        }
+    }
+}
+
+const COMMAND_LINE_BUDGET: usize = 6000;
+
+#[derive(Debug, PartialEq, Eq)]
+enum Coverage {
+    Full,
+    Unknown,
+    Skipped { count: usize, files: Vec<String> },
+}
+
+fn prettier_coverage(project: &Project, output: &Output, generated: &[PathBuf]) -> Coverage {
+    let listed: BTreeSet<PathBuf> = strip_ansi(&String::from_utf8_lossy(&output.stdout))
+        .lines()
+        .filter_map(|line| {
+            let line = line
+                .trim_end()
+                .trim_end_matches(" (unchanged)")
+                .trim_end_matches(" (cached)");
+            let (file, time) = line.rsplit_once(' ')?;
+            time.ends_with("ms")
+                .then(|| absolute(&project.root.join(file)))
+        })
+        .collect();
+    let files: Vec<String> = generated
+        .iter()
+        .filter(|file| !listed.contains(&absolute(file)))
+        .map(|file| project.target(file))
+        .collect();
+    if files.is_empty() {
+        Coverage::Full
+    } else {
+        Coverage::Skipped {
+            count: files.len(),
+            files,
+        }
+    }
+}
+
+fn chunks(targets: &[String], budget: usize) -> Vec<&[String]> {
+    let mut chunks = Vec::new();
+    let mut start = 0;
+    let mut length = 0;
+    for (index, target) in targets.iter().enumerate() {
+        if index > start && length + target.len() >= budget {
+            chunks.push(&targets[start..index]);
+            start = index;
+            length = 0;
+        }
+        length += target.len() + 1;
+    }
+    if start < targets.len() {
+        chunks.push(&targets[start..]);
+    }
+    chunks
+}
+
+fn text_of(output: &Output) -> String {
+    strip_ansi(&format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    ))
+}
+
+fn strip_ansi(text: &str) -> String {
+    let mut plain = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c != '\u{1b}' {
+            plain.push(c);
+            continue;
+        }
+        for c in chars.by_ref() {
+            if c.is_ascii_alphabetic() {
+                break;
+            }
+        }
+    }
+    plain
+}
+
+fn processed_count(text: &str) -> Option<usize> {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    words.windows(3).find_map(|window| match window {
+        ["Checked" | "on", count, unit] if unit.starts_with("file") => count.parse().ok(),
+        _ => None,
+    })
+}
+
+fn resolve_tool<T: PassTool>(
+    project: &Project,
+    setting: ToolSetting<T>,
+    wrap: fn(T) -> AnyTool,
+    warnings: &mut Vec<String>,
+) -> Option<ToolPass> {
+    let option = T::KIND.option();
+    let choice = match setting {
+        ToolSetting::Off => return None,
+        ToolSetting::Use(tool) => match project.find_program(tool.name()) {
+            Some(program) => Choice::Found {
+                tool: wrap(tool),
+                program,
+                detected: false,
+            },
+            None => Choice::Missing {
+                name: tool.name(),
+                message: format!(
+                    "{option}: {name} is not installed: there is no node_modules/.bin/{name} in {} or a folder above it, and none on the PATH",
+                    project.root.display(),
+                    name = tool.name(),
+                ),
+            },
         },
-        ToolSetting::Auto => match detect(project, pass, warnings) {
-            Some((tool, program)) => (tool, program, true),
-            None => return Ok(None),
+        ToolSetting::Auto => match detect::<T>(project, warnings) {
+            Some((tool, program)) => Choice::Found {
+                tool: wrap(tool),
+                program,
+                detected: true,
+            },
+            None => Choice::Undetected,
         },
     };
-    let target = project.target();
-    let args = pass.args(tool, &target);
-    let shown = std::iter::once(tool.name().to_string())
-        .chain(args.iter().cloned())
-        .collect::<Vec<_>>()
-        .join(" ");
-    project.run(&program, &args, &shown, pass.option())?;
-    Ok(Some(Step {
-        pass,
-        name: tool.name().to_string(),
-        command: Some(shown),
-        detected,
-        status: StepStatus::Ran,
-    }))
+    Some(ToolPass {
+        kind: T::KIND,
+        choice,
+    })
 }
 
-fn detect(project: &Project, pass: Pass, warnings: &mut Vec<String>) -> Option<(Tool, PathBuf)> {
-    let preference = pass.preference();
+fn detect<T: PassTool>(project: &Project, warnings: &mut Vec<String>) -> Option<(T, PathBuf)> {
     let mut missing = Vec::new();
-    for tool in preference {
-        if !project.uses(*tool) {
+    for tool in T::PREFERENCE {
+        if !project.uses(tool.tool()) {
             continue;
         }
         match project.find_program(tool.name()) {
@@ -475,22 +902,18 @@ fn detect(project: &Project, pass: Pass, warnings: &mut Vec<String>) -> Option<(
             None => missing.push(tool.name()),
         }
     }
-    let names: Vec<&str> = preference.iter().map(|tool| tool.name()).collect();
-    let verb = match pass {
-        Pass::Format => "formatted",
-        _ => "linted",
-    };
+    let names: Vec<&str> = T::PREFERENCE.iter().map(|tool| tool.name()).collect();
+    let option = T::KIND.option();
+    let past = T::KIND.past();
     let warning = if missing.is_empty() {
         format!(
-            "{} is \"auto\" but the project uses none of {} (no config file or package.json dependency from {} up), so the files are not {verb}",
-            pass.option(),
+            "{option} is \"auto\" but the project uses none of {} (no config file or package.json dependency from {} up), so the files are not {past}",
             names.join(", "),
             project.root.display()
         )
     } else {
         format!(
-            "{} is \"auto\" and the project uses {}, but no node_modules/.bin or PATH has it, so the files are not {verb}; install the project's dependencies",
-            pass.option(),
+            "{option} is \"auto\" and the project uses {}, but no node_modules/.bin or PATH has it, so the files are not {past}; install the project's dependencies",
             missing.join(", ")
         )
     };
@@ -498,69 +921,75 @@ fn detect(project: &Project, pass: Pass, warnings: &mut Vec<String>) -> Option<(
     None
 }
 
-fn run_post_generate(project: &Project, entry: &PostGenerateCommand) -> Result<Step> {
-    let command = entry.command();
-    let what = Pass::PostGenerate.option();
-    let mut tokens = tokenize(command).into_iter();
-    let Some(executable) = tokens.next() else {
-        return Err(Error::step(format!("{what}: a command is empty")));
-    };
-    let args: Vec<String> = tokens.collect();
-    let program = project.find_program(&executable).ok_or_else(|| {
-        Error::step(format!(
-            "{what}: `{command}` failed: {executable} is not in node_modules/.bin or on the PATH"
-        ))
-    })?;
-    project.run(&program, &args, command, what)?;
-    Ok(Step {
-        pass: Pass::PostGenerate,
-        name: entry.label().to_string(),
-        command: Some(command.to_string()),
-        detected: false,
-        status: StepStatus::Ran,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn tokenize_groups_quoted_text_without_a_shell() {
+    fn tool_arguments_follow_kubb_and_never_read_gitignore() {
         assert_eq!(
-            tokenize(r#"git commit -m "initial commit""#),
-            ["git", "commit", "-m", "initial commit"]
+            Formatter::Prettier.args("gen"),
+            [
+                "--ignore-unknown",
+                "--write",
+                "--ignore-path=.prettierignore",
+                "gen"
+            ]
         );
         assert_eq!(
-            tokenize(r#"prettier --config="my config.json" ."#),
-            ["prettier", "--config=my config.json", "."]
+            Formatter::Biome.args("gen"),
+            [
+                "format",
+                "--write",
+                "--vcs-enabled=false",
+                "--no-errors-on-unmatched",
+                "gen"
+            ]
         );
-        assert_eq!(tokenize("a && b | c"), ["a", "&&", "b", "|", "c"]);
-        assert_eq!(tokenize(r#"echo '' x"#), ["echo", "", "x"]);
-        assert!(tokenize("   ").is_empty());
+        assert_eq!(
+            Formatter::Oxfmt.args("gen"),
+            ["--no-ignore=vcs", "--no-error-on-unmatched-pattern", "gen"]
+        );
+        assert_eq!(
+            Formatter::Bun.args("gen"),
+            ["fmt", "--no-script", "--ignore-path=.prettierignore", "gen"]
+        );
+        assert_eq!(Linter::Eslint.args("gen"), ["gen", "--fix"]);
+        assert_eq!(
+            Linter::Biome.args("gen"),
+            [
+                "lint",
+                "--fix",
+                "--vcs-enabled=false",
+                "--no-errors-on-unmatched",
+                "gen"
+            ]
+        );
+        assert_eq!(Linter::Oxlint.args("gen"), ["--fix", "--no-ignore", "gen"]);
+        assert_eq!(
+            Linter::Bun.args("gen"),
+            ["lint", "--fix", "--no-script", "--no-ignore", "gen"]
+        );
     }
 
     #[test]
-    fn tool_arguments_match_kubb() {
+    fn processed_counts_are_read_from_biome_and_oxfmt() {
         assert_eq!(
-            Tool::Prettier.format_args("gen"),
-            ["--ignore-unknown", "--write", "gen"]
-        );
-        assert_eq!(Tool::Biome.format_args("gen"), ["format", "--write", "gen"]);
-        assert_eq!(Tool::Oxfmt.format_args("gen"), ["gen"]);
-        assert_eq!(
-            Tool::Bun.format_args("gen"),
-            ["fmt", "--no-script", "--ignore-path=.prettierignore", "gen"]
-        );
-        assert_eq!(Tool::Eslint.lint_args("gen"), ["gen", "--fix"]);
-        assert_eq!(Tool::Biome.lint_args("gen"), ["lint", "--fix", "gen"]);
-        assert_eq!(
-            Tool::Oxlint.lint_args("gen"),
-            ["--fix", "--no-ignore", "gen"]
+            processed_count("Checked 1 file in 3ms. No fixes applied."),
+            Some(1)
         );
         assert_eq!(
-            Tool::Bun.lint_args("gen"),
-            ["lint", "--fix", "--no-script", "--no-ignore", "gen"]
+            processed_count("Finished in 5ms on 3 files using 8 threads."),
+            Some(3)
         );
+        assert_eq!(processed_count("done"), None);
+    }
+
+    #[test]
+    fn long_file_lists_are_split_to_fit_a_command_line() {
+        let targets: Vec<String> = ["aaaa", "bbbb", "cccc"].map(String::from).to_vec();
+        assert_eq!(chunks(&targets, 10), [&targets[..2], &targets[2..]]);
+        assert_eq!(chunks(&targets, 1).len(), 3);
+        assert!(chunks(&[], 10).is_empty());
     }
 }
