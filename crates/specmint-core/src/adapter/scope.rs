@@ -101,6 +101,22 @@ impl<'a> Scope<'a> {
         )
     }
 
+    pub(super) fn holds_schema_at(self, name: &str) -> bool {
+        match self {
+            Scope::NameMap { kind, .. } => matches!(
+                kind,
+                "schemas" | "properties" | "patternProperties" | "definitions" | "$defs"
+            ),
+            _ => {
+                self.is_node()
+                    && matches!(
+                        name,
+                        "schema" | "items" | "additionalProperties" | "oneOf" | "anyOf"
+                    )
+            }
+        }
+    }
+
     pub(super) fn reaches_schemas(self) -> bool {
         self.is_node() || matches!(self, Scope::NameMap { kind, .. } if kind != "examples")
     }

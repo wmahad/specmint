@@ -395,7 +395,7 @@ fn a_long_chain_of_constrained_refs_is_followed_to_its_end() {
     let mut folded = "D0: { type: array, items: { type: string } }".to_string();
     let mut plain = folded.clone();
     let mut inner = "{ type: array, items: { type: string }, maxItems: 1 }".to_string();
-    for depth in 1..=12 {
+    for depth in 1..=100 {
         let below = depth - 1;
         folded.push_str(&format!(
             "\nD{depth}: {{ type: array, items: {{ allOf: [ {{ $ref: '#/components/schemas/D{below}' }}, {{ maxItems: 1 }} ] }} }}"
@@ -403,7 +403,12 @@ fn a_long_chain_of_constrained_refs_is_followed_to_its_end() {
         plain.push_str(&format!("\nD{depth}: {{ type: array, items: {inner} }}"));
         inner = format!("{{ type: array, items: {inner}, maxItems: 1 }}");
     }
-    assert_eq!(parsed(&folded).schemas, parsed(&plain).schemas);
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(move || assert_eq!(parsed(&folded).schemas, parsed(&plain).schemas))
+        .unwrap()
+        .join()
+        .unwrap();
 }
 
 #[test]
@@ -470,7 +475,7 @@ fn a_constraint_for_a_type_no_member_has_is_ignored_without_a_note() {
             Pet: { allOf: [ { type: object, properties: { a: { type: string } } }, { minimum: 1 } ] }
             Nothing: { allOf: [ { type: 'null' }, { minimum: 1 } ] }
             Numbers: { allOf: [ { enum: [1, 2] }, { pattern: '^a' } ] }
-            Letters: { allOf: [ { type: string, enum: [a, b] }, { format: email } ] }"
+            Counted: { allOf: [ { enum: [1, 2] }, { format: int32 } ] }"
         ),
         []
     );
@@ -478,4 +483,105 @@ fn a_constraint_for_a_type_no_member_has_is_ignored_without_a_note() {
         "{ allOf: [ { type: string }, { minimum: 1 } ] }",
         "{ type: string }",
     );
+}
+
+#[test]
+fn a_format_or_pattern_beside_an_enum_of_strings_is_a_note() {
+    assert_eq!(
+        notes(
+            "Letters: { type: string, enum: [a, b] }
+            Loose: { allOf: [ { $ref: '#/components/schemas/Letters' }, { format: email } ] }
+            Typed: { allOf: [ { $ref: '#/components/schemas/Letters' }, { type: string, format: email } ] }
+            Matched: { allOf: [ { $ref: '#/components/schemas/Letters' }, { pattern: '^a' } ] }"
+        ),
+        [
+            unwritten("format", "Loose.allOf[1]"),
+            unwritten("format", "Typed.allOf[1]"),
+            unwritten("pattern", "Matched.allOf[1]"),
+        ]
+    );
+}
+
+#[test]
+fn constraints_without_any_type_are_only_noted_as_untyped() {
+    let untyped = |name: &str, location: &str| {
+        (
+            location.to_string(),
+            format!(
+                "`{name}` is on a schema without a `type`, so the generated code does not check it"
+            ),
+        )
+    };
+    assert_eq!(
+        notes("Formats: { allOf: [ { format: email }, { format: uuid } ] }"),
+        [
+            untyped("format", "components.schemas.Formats.allOf[0]"),
+            untyped("format", "components.schemas.Formats.allOf[1]"),
+        ]
+    );
+    assert_eq!(
+        notes(
+            "Either: { oneOf: [ { type: integer }, { type: string } ], minimum: 3, allOf: [ { description: d } ] }"
+        ),
+        [untyped("minimum", "components.schemas.Either")]
+    );
+}
+
+#[test]
+fn a_fractional_bound_on_an_integer_is_rounded_inwards() {
+    assert_same(
+        "{ allOf: [ { type: integer, minimum: 2.5 }, { type: integer } ] }",
+        "{ type: integer, minimum: 3 }",
+    );
+}
+
+#[test]
+fn null_is_allowed_only_when_every_typed_member_allows_it() {
+    for (name, plain) in [
+        ("Text", "type: string"),
+        ("Whole", "type: integer"),
+        ("Items", "type: array, items: { type: string }"),
+        ("Letters", "type: string, enum: [a, bb]"),
+    ] {
+        let schema = |schema: &str| {
+            let spec = parsed(&format!(
+                "{name}: {{ {plain} }}
+                Wrapped: {{ nullable: true, allOf: [ {{ $ref: '#/components/schemas/{name}' }} ] }}
+                Twice: {{ allOf: [ {{ $ref: '#/components/schemas/Wrapped' }} ] }}
+                Folded: {schema}
+                Never: {{ {plain} }}
+                Nullable: {{ {plain}, nullable: true }}"
+            ));
+            let resolved = |name: &str| {
+                let mut schema = &spec.schemas[name];
+                loop {
+                    schema = match schema {
+                        SchemaNode::Ref { name } => &spec.schemas[name.as_str()],
+                        other => return other.clone(),
+                    };
+                }
+            };
+            (resolved("Folded"), resolved("Never"), resolved("Nullable"))
+        };
+        for wrapper in ["Wrapped", "Twice"] {
+            let wrapper = format!("{{ $ref: '#/components/schemas/{wrapper}' }}");
+            let typed = format!("{{ {plain} }}");
+            for members in [format!("{wrapper}, {typed}"), format!("{typed}, {wrapper}")] {
+                let (folded, never, _) = schema(&format!("{{ allOf: [ {members} ] }}"));
+                assert_eq!(folded, never, "{members}");
+                let (folded, _, null) =
+                    schema(&format!("{{ nullable: true, allOf: [ {members} ] }}"));
+                assert_eq!(folded, null, "{members}");
+            }
+            for members in [
+                format!("{wrapper}, {{ description: d }}"),
+                format!("{{ minimum: 0, minLength: 0, minItems: 0 }}, {wrapper}"),
+            ] {
+                let (folded, _, null) = schema(&format!("{{ allOf: [ {members} ] }}"));
+                let nullable =
+                    |schema: &SchemaNode| format!("{schema:?}").contains("nullable: true");
+                assert_eq!(nullable(&folded), nullable(&null), "{members}");
+            }
+        }
+    }
 }

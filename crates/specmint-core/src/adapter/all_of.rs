@@ -1,4 +1,6 @@
+use std::collections::{BTreeSet, HashMap};
 use std::ptr;
+use std::rc::Rc;
 
 use serde_json::{Map, Value, json};
 
@@ -47,15 +49,8 @@ const LIMIT_KEYS: [&str; 11] = [
     "pattern",
 ];
 
-const SCHEMA_KEYS: [&str; 5] = ["schema", "items", "additionalProperties", "oneOf", "anyOf"];
-
-const SCHEMA_MAPS: [&str; 5] = [
-    "schemas",
-    "properties",
-    "patternProperties",
-    "definitions",
-    "$defs",
-];
+const MOST_COPIED: usize = 10_000;
+const DEEPEST_COPY: usize = 128;
 
 pub(super) struct Folded {
     pub doc: Value,
@@ -63,148 +58,12 @@ pub(super) struct Folded {
 }
 
 pub(super) fn fold_all_of_constraints(doc: &Value) -> Option<Folded> {
-    let (mut folded, mut notes) = keep_endless_refs(doc);
-    let mut changed = !notes.is_empty();
-    let mut first = true;
-    loop {
-        let source = folded.clone();
-        let mut fold = Fold::of(&source);
-        fold.visit(
-            &mut folded,
-            String::new(),
-            Scope::Document,
-            Position::Elsewhere,
-        );
-        if first {
-            notes.append(&mut fold.notes);
-            first = false;
-        }
-        if !fold.changed {
-            break;
-        }
-        changed = true;
-    }
-    (changed || !notes.is_empty()).then_some(Folded { doc: folded, notes })
-}
-
-struct NarrowedList<'a> {
-    schema: &'a Map<String, Value>,
-    pointer: String,
-    targets: Vec<&'a Value>,
-    kept: Value,
-    notes: Vec<SpecNote>,
-}
-
-fn keep_endless_refs(doc: &Value) -> (Value, Vec<SpecNote>) {
-    let mut lists = Vec::new();
-    narrowed_lists(
-        &Fold::of(doc),
-        doc,
-        String::new(),
-        String::new(),
-        Scope::Document,
-        &mut lists,
-    );
-    let reached: Vec<Vec<usize>> = lists
-        .iter()
-        .map(|list| {
-            (0..lists.len())
-                .filter(|at| {
-                    list.targets
-                        .iter()
-                        .any(|target| holds(target, lists[*at].schema))
-                })
-                .collect()
-        })
-        .collect();
-    let mut kept = doc.clone();
-    let mut notes = Vec::new();
-    for (at, list) in lists.into_iter().enumerate() {
-        if !leads_back(at, &reached) {
-            continue;
-        }
-        if let Some(Value::Object(schema)) = kept.pointer_mut(&list.pointer) {
-            remove_beside(schema);
-            schema.insert("allOf".into(), Value::Array(vec![list.kept]));
-        }
-        notes.extend(list.notes);
-    }
-    (kept, notes)
-}
-
-fn narrowed_lists<'a>(
-    fold: &Fold<'a>,
-    value: &'a Value,
-    at: String,
-    pointer: String,
-    scope: Scope<'_>,
-    lists: &mut Vec<NarrowedList<'a>>,
-) {
-    if !scope.reaches_schemas() {
-        return;
-    }
-    match value {
-        Value::Object(map) => {
-            if scope.is_node() {
-                lists.extend(fold.narrowed_list(map, &at, &pointer));
-            }
-            for (name, child) in map {
-                let token = name.replace('~', "~0").replace('/', "~1");
-                narrowed_lists(
-                    fold,
-                    child,
-                    key(&at, name),
-                    format!("{pointer}/{token}"),
-                    scope.field(name, child),
-                    lists,
-                );
-            }
-        }
-        Value::Array(items) => {
-            for (i, child) in items.iter().enumerate() {
-                narrowed_lists(
-                    fold,
-                    child,
-                    index(&at, i),
-                    format!("{pointer}/{i}"),
-                    scope.entry(),
-                    lists,
-                );
-            }
-        }
-        _ => {}
-    }
-}
-
-fn holds(value: &Value, schema: &Map<String, Value>) -> bool {
-    match value {
-        Value::Object(map) => {
-            ptr::eq(map, schema) || map.values().any(|child| holds(child, schema))
-        }
-        Value::Array(items) => items.iter().any(|child| holds(child, schema)),
-        _ => false,
-    }
-}
-
-fn leads_back(start: usize, reached: &[Vec<usize>]) -> bool {
-    let mut seen = vec![false; reached.len()];
-    let mut next = reached[start].clone();
-    while let Some(at) = next.pop() {
-        if at == start {
-            return true;
-        }
-        if !seen[at] {
-            seen[at] = true;
-            next.extend(&reached[at]);
-        }
-    }
-    false
-}
-
-fn remove_beside(schema: &mut Map<String, Value>) {
-    for name in LIMIT_KEYS.iter().chain(&["type", "items"]) {
-        schema.shift_remove(*name);
-    }
+    let mut fold = Fold::of(doc);
+    let folded = fold.rewrite(doc, "", Scope::Document, Position::Elsewhere);
+    (fold.changed || !fold.notes.is_empty()).then_some(Folded {
+        doc: folded,
+        notes: fold.notes,
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -260,7 +119,7 @@ struct Limits {
     multiple_of: Option<f64>,
     length: (Option<u64>, Option<u64>),
     items: (Option<u64>, Option<u64>),
-    pattern: Option<String>,
+    patterns: BTreeSet<String>,
 }
 
 impl Limits {
@@ -283,7 +142,7 @@ impl Limits {
                 .filter(|step| *step > 0.0),
             length: (count("minLength"), count("maxLength")),
             items: (count("minItems"), count("maxItems")),
-            pattern: text("pattern"),
+            patterns: text("pattern").into_iter().collect(),
         }
     }
 
@@ -297,25 +156,35 @@ impl Limits {
             ("maxLength", self.length.1.is_some()),
             ("minItems", self.items.0.is_some()),
             ("maxItems", self.items.1.is_some()),
-            ("pattern", self.pattern.is_some()),
+            ("pattern", !self.patterns.is_empty()),
         ]
         .into_iter()
         .filter_map(|(name, set)| set.then_some(name))
         .collect()
     }
 
-    fn clear(&mut self, name: &str) {
-        match name {
-            "format" => self.format = None,
-            "minimum" => self.minimum = None,
-            "maximum" => self.maximum = None,
-            "multipleOf" => self.multiple_of = None,
-            "minLength" => self.length.0 = None,
-            "maxLength" => self.length.1 = None,
-            "minItems" => self.items.0 = None,
-            "maxItems" => self.items.1 = None,
-            _ => self.pattern = None,
-        }
+    fn keep(&mut self, names: &[&str]) {
+        let all = std::mem::take(self);
+        let kept = |name: &str| names.contains(&name);
+        *self = Self {
+            format: all.format.filter(|_| kept("format")),
+            minimum: all.minimum.filter(|_| kept("minimum")),
+            maximum: all.maximum.filter(|_| kept("maximum")),
+            multiple_of: all.multiple_of.filter(|_| kept("multipleOf")),
+            length: (
+                all.length.0.filter(|_| kept("minLength")),
+                all.length.1.filter(|_| kept("maxLength")),
+            ),
+            items: (
+                all.items.0.filter(|_| kept("minItems")),
+                all.items.1.filter(|_| kept("maxItems")),
+            ),
+            patterns: all
+                .patterns
+                .into_iter()
+                .filter(|_| kept("pattern"))
+                .collect(),
+        };
     }
 
     fn for_kind(self, kind: Kind) -> Self {
@@ -324,7 +193,7 @@ impl Limits {
             Kind::String => Self {
                 format: self.format,
                 length: self.length,
-                pattern: self.pattern,
+                patterns: self.patterns,
                 ..none
             },
             Kind::Number => Self {
@@ -351,38 +220,31 @@ impl Limits {
         }
     }
 
-    fn tighten(&mut self, other: Self) -> Vec<&'static str> {
+    fn tighten(&mut self, other: Self) -> Self {
         self.minimum = tighter(self.minimum, other.minimum, |a, b| a > b);
         self.maximum = tighter(self.maximum, other.maximum, |a, b| a < b);
         self.length = tighter_counts(self.length, other.length);
         self.items = tighter_counts(self.items, other.items);
-        [
-            (
-                "format",
-                merge(&mut self.format, other.format, |a, b| {
-                    (a == b).then(|| a.clone())
-                }),
-            ),
-            (
-                "multipleOf",
-                merge(&mut self.multiple_of, other.multiple_of, |a, b| {
-                    common_multiple(*a, *b)
-                }),
-            ),
-            (
-                "pattern",
-                merge(&mut self.pattern, other.pattern, |a, b| {
-                    if a == b {
-                        Some(a.clone())
-                    } else {
-                        both_patterns(a, b)
-                    }
-                }),
-            ),
-        ]
-        .into_iter()
-        .filter_map(|(name, merged)| (!merged).then_some(name))
-        .collect()
+        let mut refused = Self::default();
+        match (&self.format, other.format) {
+            (Some(own), Some(format)) if *own != format => refused.format = Some(format),
+            (None, format) => self.format = format,
+            _ => {}
+        }
+        match (self.multiple_of, other.multiple_of) {
+            (Some(own), Some(step)) => match common_multiple(own, step) {
+                Some(both) => self.multiple_of = Some(both),
+                None => refused.multiple_of = Some(step),
+            },
+            (own, step) => self.multiple_of = own.or(step),
+        }
+        let both: BTreeSet<String> = self.patterns.union(&other.patterns).cloned().collect();
+        if both.len() < 2 || !both.iter().any(|pattern| is_numbered(pattern)) {
+            self.patterns = both;
+        } else {
+            refused.patterns = other.patterns.difference(&self.patterns).cloned().collect();
+        }
+        refused
     }
 
     fn accepts(&self, value: &Value) -> bool {
@@ -408,6 +270,18 @@ impl Limits {
             }
             _ => true,
         }
+    }
+
+    fn pattern(&self) -> Option<String> {
+        if self.patterns.len() < 2 {
+            return self.patterns.first().cloned();
+        }
+        let each: String = self
+            .patterns
+            .iter()
+            .map(|pattern| format!("(?=[\\s\\S]*(?:{pattern}))"))
+            .collect();
+        Some(format!("^{each}"))
     }
 
     fn write(&self, schema: &mut Map<String, Value>, kind: Kind) {
@@ -443,7 +317,7 @@ impl Limits {
                 schema.insert(name.into(), json!(count));
             }
         }
-        if let Some(pattern) = &self.pattern {
+        if let Some(pattern) = self.pattern() {
             schema.insert("pattern".into(), json!(pattern));
         }
     }
@@ -452,21 +326,6 @@ impl Limits {
 fn is_multiple(number: f64, step: f64) -> bool {
     let steps = number / step;
     (steps - steps.round()).abs() <= f64::EPSILON * 4.0 * steps.abs()
-}
-
-fn merge<T>(into: &mut Option<T>, other: Option<T>, both: fn(&T, &T) -> Option<T>) -> bool {
-    let Some(other) = other else {
-        return true;
-    };
-    let merged = match into.as_ref() {
-        Some(own) => both(own, &other),
-        None => Some(other),
-    };
-    let fits = merged.is_some();
-    if fits {
-        *into = merged;
-    }
-    fits
 }
 
 fn whole(bound: Bound, round: fn(f64) -> f64) -> Bound {
@@ -524,48 +383,65 @@ fn common_multiple(a: f64, b: f64) -> Option<f64> {
     Some((a as u64 / divisor * b as u64) as f64)
 }
 
-fn both_patterns(a: &str, b: &str) -> Option<String> {
-    let numbered = |pattern: &str| {
-        pattern
-            .as_bytes()
-            .windows(2)
-            .any(|pair| pair[0] == b'\\' && (pair[1].is_ascii_digit() || pair[1] == b'k'))
-            || pattern.contains("(?<")
-    };
-    (!numbered(a) && !numbered(b)).then(|| format!("^(?=[\\s\\S]*(?:{a}))(?=[\\s\\S]*(?:{b}))"))
+fn is_numbered(pattern: &str) -> bool {
+    pattern
+        .as_bytes()
+        .windows(2)
+        .any(|pair| pair[0] == b'\\' && (pair[1].is_ascii_digit() || pair[1] == b'k'))
+        || pattern.contains("(?<")
 }
 
-#[derive(Debug, Clone, PartialEq)]
-struct Typed {
+#[derive(Debug, Clone)]
+struct Typed<'a> {
     kind: Kind,
     nullable: bool,
-    items: Option<Value>,
+    items: Option<&'a Value>,
     limits: Limits,
+    exact: bool,
 }
 
-impl Typed {
-    fn of(schema: &Map<String, Value>) -> Option<Self> {
+impl<'a> Typed<'a> {
+    fn of(schema: &'a Map<String, Value>) -> Option<Self> {
         let kind = Kind::of(schema)?;
+        let written = Limits::of(schema);
+        let limits = written.clone().for_kind(kind);
         Some(Self {
             kind,
-            nullable: schema.get("nullable") == Some(&Value::Bool(true)),
-            items: schema.get("items").cloned(),
-            limits: Limits::of(schema).for_kind(kind),
+            nullable: is_nullable(schema),
+            items: schema.get("items"),
+            exact: written.minimum == limits.minimum && written.maximum == limits.maximum
+                || kind != Kind::Integer,
+            limits,
         })
     }
 
-    fn both(self, other: Self) -> Option<Self> {
+    fn both(&self, other: &Self) -> Option<Self> {
         let kind = self.kind.both(other.kind)?;
-        let mut limits = self.limits;
-        if !limits.tighten(other.limits).is_empty() {
+        let mut limits = self.limits.clone();
+        if limits.tighten(other.limits.clone()) != Limits::default() {
             return None;
         }
         Some(Self {
             kind,
             nullable: self.nullable && other.nullable,
-            items: either(self.items, other.items)?,
+            items: match (self.items, other.items) {
+                (Some(own), Some(items)) if !same(own, items) => return None,
+                (own, items) => own.or(items),
+            },
             limits: limits.for_kind(kind),
+            exact: true,
         })
+    }
+
+    fn is_written_as(&self, other: &Self) -> bool {
+        other.exact
+            && self.kind == other.kind
+            && self.nullable == other.nullable
+            && self.limits == other.limits
+            && match (self.items, other.items) {
+                (Some(own), Some(items)) => same(own, items),
+                (own, items) => own.is_none() && items.is_none(),
+            }
     }
 
     fn accepts(&self, value: &Value) -> bool {
@@ -585,63 +461,121 @@ impl Typed {
         if self.nullable {
             schema.insert("nullable".into(), Value::Bool(true));
         }
-        if let Some(items) = &self.items {
-            schema.insert("items".into(), items.clone());
-        }
         self.limits.write(&mut schema, self.kind);
         schema
     }
 }
 
-fn either<T: PartialEq>(a: Option<T>, b: Option<T>) -> Option<Option<T>> {
-    match (a, b) {
-        (Some(a), Some(b)) if a != b => None,
-        (a, b) => Some(a.or(b)),
+fn same(a: &Value, b: &Value) -> bool {
+    ptr::eq(a, b) || a == b
+}
+
+fn is_nullable(schema: &Map<String, Value>) -> bool {
+    schema.get("nullable") == Some(&Value::Bool(true))
+}
+
+#[derive(Debug, Clone)]
+struct Values<'a> {
+    schema: &'a Map<String, Value>,
+    values: Vec<&'a Value>,
+    nullable: bool,
+}
+
+impl<'a> Values<'a> {
+    fn of(schema: &'a Map<String, Value>, listed: &'a [Value]) -> Self {
+        Self {
+            schema,
+            values: listed.iter().filter(|value| !value.is_null()).collect(),
+            nullable: is_nullable(schema) || listed.contains(&Value::Null),
+        }
+    }
+
+    fn lists(&self, value: &Value) -> bool {
+        self.values.iter().any(|own| {
+            *own == value || matches!((own.as_f64(), value.as_f64()), (Some(a), Some(b)) if a == b)
+        })
+    }
+
+    fn write(&self) -> Value {
+        let mut schema = self.schema.clone();
+        let mut listed: Vec<Value> = self.values.iter().map(|value| (*value).clone()).collect();
+        schema.shift_remove("nullable");
+        if self.nullable {
+            schema.insert("nullable".into(), Value::Bool(true));
+            listed.push(Value::Null);
+        }
+        schema.insert("enum".into(), Value::Array(listed));
+        Value::Object(schema)
     }
 }
 
 #[derive(Debug, Clone)]
-enum Member {
+enum Member<'a> {
     Untyped(Limits),
-    Typed(Typed),
-    Values(Map<String, Value>),
+    Typed(Typed<'a>),
+    Values(Values<'a>),
     Unlimited,
     Other,
+}
+
+type Names = Vec<(usize, Vec<&'static str>)>;
+
+enum Kept<'a> {
+    Written(usize),
+    Typed(Typed<'a>, Option<ListRef<'a>>),
+    Values(Values<'a>),
+}
+
+#[derive(Clone)]
+struct ListRef<'a> {
+    member: usize,
+    items: &'a Value,
+    unwritten: Names,
+}
+
+struct Plan<'a> {
+    class: Member<'a>,
+    kept: Vec<Kept<'a>>,
+    unwritten: Names,
+    untyped: Names,
+    absorbs_beside: bool,
+}
+
+impl<'a> Plan<'a> {
+    fn list_refs(&self) -> impl Iterator<Item = &ListRef<'a>> {
+        self.kept.iter().filter_map(|kept| match kept {
+            Kept::Typed(_, list) => list.as_ref(),
+            _ => None,
+        })
+    }
+
+    fn keeps_all(&self, written: usize) -> bool {
+        self.kept.len() == written
+            && self
+                .kept
+                .iter()
+                .all(|kept| matches!(kept, Kept::Written(_)))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Position {
+    Schema,
+    Member { constrained: bool },
+    Elsewhere,
 }
 
 struct Fold<'a> {
     source: &'a Value,
     notes: Vec<SpecNote>,
     changed: bool,
-}
-
-struct Outcome {
-    members: Vec<Value>,
-    unwritten: Vec<(usize, Vec<&'static str>)>,
-    untyped: Vec<(usize, Vec<&'static str>)>,
-    absorbs_beside: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Position {
-    Schema,
-    Member,
-    Elsewhere,
-}
-
-impl Position {
-    fn of_field(scope: Scope<'_>, name: &str) -> Self {
-        let schema = match scope {
-            Scope::NameMap { kind, .. } => SCHEMA_MAPS.contains(&kind),
-            _ if scope.is_node() && name == "allOf" => return Self::Member,
-            _ => scope.is_node() && SCHEMA_KEYS.contains(&name),
-        };
-        if schema {
-            Self::Schema
-        } else {
-            Self::Elsewhere
-        }
-    }
+    plans: HashMap<*const Map<String, Value>, Option<Rc<Plan<'a>>>>,
+    lists: HashMap<*const Value, Rc<Vec<&'a Map<String, Value>>>>,
+    sizes: HashMap<*const Map<String, Value>, usize>,
+    kept_refs: HashMap<*const Map<String, Value>, bool>,
+    copies: HashMap<*const Value, Value>,
+    #[cfg(test)]
+    steps: usize,
 }
 
 impl<'a> Fold<'a> {
@@ -650,203 +584,322 @@ impl<'a> Fold<'a> {
             source,
             notes: Vec::new(),
             changed: false,
+            plans: HashMap::new(),
+            lists: HashMap::new(),
+            sizes: HashMap::new(),
+            kept_refs: HashMap::new(),
+            copies: HashMap::new(),
+            #[cfg(test)]
+            steps: 0,
         }
     }
 
-    fn visit(&mut self, value: &mut Value, at: String, scope: Scope<'_>, position: Position) {
+    fn step(&mut self) {
+        #[cfg(test)]
+        {
+            self.steps += 1;
+            assert!(
+                self.steps < 1_000_000,
+                "folding does not stay in proportion"
+            );
+        }
+    }
+
+    fn rewrite(
+        &mut self,
+        value: &'a Value,
+        at: &str,
+        scope: Scope<'_>,
+        position: Position,
+    ) -> Value {
+        if !scope.reaches_schemas() {
+            return value.clone();
+        }
+        self.step();
+        match value {
+            Value::Object(map) => {
+                let plan = scope.is_node().then(|| self.plan(map)).flatten();
+                let written = map.iter().map(|(name, child)| {
+                    let child_position = match &plan {
+                        Some(plan) if name == "allOf" => Position::Member {
+                            constrained: !matches!(plan.class, Member::Untyped(_))
+                                || position == Position::Member { constrained: true },
+                        },
+                        _ if scope.holds_schema_at(name) => Position::Schema,
+                        _ => Position::Elsewhere,
+                    };
+                    let child_scope = scope.field(name, child);
+                    let child = self.rewrite(child, &key(at, name), child_scope, child_position);
+                    (name.clone(), child)
+                });
+                let mut written: Map<String, Value> = written.collect();
+                match plan {
+                    Some(plan) => self.fold(map, &plan, &mut written, at, position),
+                    None if position == Position::Schema => self.note_untyped(map, at),
+                    None => {}
+                }
+                Value::Object(written)
+            }
+            Value::Array(items) => items
+                .iter()
+                .enumerate()
+                .map(|(i, child)| self.rewrite(child, &index(at, i), scope.entry(), position))
+                .collect(),
+            _ => value.clone(),
+        }
+    }
+
+    fn note_untyped(&mut self, map: &Map<String, Value>, at: &str) {
+        let shaped = ["$ref", "type", "enum", "allOf"]
+            .iter()
+            .chain(&SHAPE_KEYS)
+            .any(|name| map.contains_key(*name));
+        if !shaped {
+            let names = Limits::of(map).names();
+            self.notes
+                .extend(names.into_iter().map(|name| untyped(name, at.to_string())));
+        }
+    }
+
+    fn fold(
+        &mut self,
+        map: &'a Map<String, Value>,
+        plan: &Plan<'a>,
+        written: &mut Map<String, Value>,
+        at: &str,
+        position: Position,
+    ) {
+        let Some(Value::Array(members)) = written.get("allOf") else {
+            return;
+        };
+        let members = members.clone();
+        let keeps_refs = self.keeps_refs(map, plan);
+        let mut unwritten_names = plan.unwritten.clone();
+        if keeps_refs {
+            unwritten_names.extend(plan.list_refs().flat_map(|list| list.unwritten.clone()));
+        }
+        let location = |member: usize| {
+            if member < members.len() {
+                index(&key(at, "allOf"), member)
+            } else {
+                at.to_string()
+            }
+        };
+        let mut note = |names: &Names, write: fn(&str, String) -> SpecNote| {
+            for (member, names) in names {
+                self.notes
+                    .extend(names.iter().map(|name| write(name, location(*member))));
+            }
+        };
+        if !matches!(plan.class, Member::Untyped(_))
+            || position == (Position::Member { constrained: true })
+        {
+            note(&unwritten_names, unwritten);
+        }
+        if !matches!(position, Position::Member { .. }) {
+            note(&plan.untyped, untyped);
+        }
+        if plan.absorbs_beside {
+            for name in LIMIT_KEYS.iter().chain(&["type", "items"]) {
+                written.shift_remove(*name);
+            }
+        } else if plan.keeps_all(members.len()) {
+            return;
+        }
+        self.changed = true;
+        let description = map
+            .get("allOf")
+            .and_then(Value::as_array)
+            .and_then(|members| members.iter().find_map(|schema| schema.get("description")));
+        let kept = plan.kept.iter().map(|kept| match kept {
+            Kept::Written(member) => members[*member].clone(),
+            Kept::Typed(_, Some(list)) if keeps_refs => members[list.member].clone(),
+            Kept::Typed(typed, _) => {
+                let mut schema = typed.write();
+                if let Some(items) = typed.items {
+                    schema.insert("items".into(), self.copy(items));
+                }
+                if let Some(description) = description {
+                    schema.insert("description".into(), description.clone());
+                }
+                Value::Object(schema)
+            }
+            Kept::Values(values) => values.write(),
+        });
+        let kept = kept.collect();
+        written.insert("allOf".into(), kept);
+    }
+
+    fn copy(&mut self, items: &'a Value) -> Value {
+        if let Some(copy) = self.copies.get(&ptr::from_ref(items)) {
+            return copy.clone();
+        }
+        let notes = self.notes.len();
+        let copy = unwrapped(self.rewrite(items, "", Scope::Node, Position::Elsewhere));
+        self.notes.truncate(notes);
+        self.copies.insert(items, copy.clone());
+        copy
+    }
+
+    fn keeps_refs(&mut self, map: &'a Map<String, Value>, plan: &Plan<'a>) -> bool {
+        if plan.list_refs().next().is_none() {
+            return false;
+        }
+        if let Some(kept) = self.kept_refs.get(&ptr::from_ref(map)) {
+            return *kept;
+        }
+        let kept = self.leads_back(map)
+            || self.copied_size(map) > MOST_COPIED
+            || plan
+                .list_refs()
+                .any(|list| depth(&self.copy(list.items)) > DEEPEST_COPY);
+        self.kept_refs.insert(map, kept);
+        kept
+    }
+
+    fn leads_back(&mut self, start: &'a Map<String, Value>) -> bool {
+        let mut seen: Vec<*const Map<String, Value>> = Vec::new();
+        let mut next = self.copied_lists(start);
+        while let Some(map) = next.pop() {
+            self.step();
+            if ptr::eq(map, start) {
+                return true;
+            }
+            if !seen.contains(&ptr::from_ref(map)) {
+                seen.push(map);
+                next.extend(self.copied_lists(map));
+            }
+        }
+        false
+    }
+
+    fn copied_size(&mut self, map: &'a Map<String, Value>) -> usize {
+        if let Some(size) = self.sizes.get(&ptr::from_ref(map)) {
+            return *size;
+        }
+        let Some(plan) = self.plan(map) else {
+            return 0;
+        };
+        let mut size: usize = plan.list_refs().map(|list| nodes(list.items)).sum();
+        for inner in self.copied_lists(map) {
+            if let Some(plan) = self.plan(inner)
+                && !self.keeps_refs(inner, &plan)
+            {
+                size += self.copied_size(inner);
+            }
+        }
+        self.sizes.insert(map, size);
+        size
+    }
+
+    fn copied_lists(&mut self, map: &'a Map<String, Value>) -> Vec<&'a Map<String, Value>> {
+        let Some(plan) = self.plan(map) else {
+            return Vec::new();
+        };
+        let mut lists = Vec::new();
+        for list in plan.list_refs() {
+            let inner = match self.lists.get(&ptr::from_ref(list.items)) {
+                Some(inner) => inner.clone(),
+                None => {
+                    let mut inner = Vec::new();
+                    self.find_lists(list.items, Scope::Node, &mut inner);
+                    let inner = Rc::new(inner);
+                    self.lists.insert(list.items, inner.clone());
+                    inner
+                }
+            };
+            lists.extend(inner.iter());
+        }
+        lists
+    }
+
+    fn find_lists(
+        &mut self,
+        value: &'a Value,
+        scope: Scope<'_>,
+        lists: &mut Vec<&'a Map<String, Value>>,
+    ) {
         if !scope.reaches_schemas() {
             return;
         }
+        self.step();
         match value {
             Value::Object(map) => {
-                for (name, child) in map.iter_mut() {
-                    let child_scope = scope.field(name, child);
-                    let child_position = Position::of_field(scope, name);
-                    self.visit(child, key(&at, name), child_scope, child_position);
+                if scope.is_node()
+                    && let Some(plan) = self.plan(map)
+                    && plan.list_refs().next().is_some()
+                {
+                    lists.push(map);
                 }
-                if scope.is_node() {
-                    self.fold(map, &at, position);
+                for (name, child) in map {
+                    self.find_lists(child, scope.field(name, child), lists);
                 }
             }
             Value::Array(items) => {
-                for (i, child) in items.iter_mut().enumerate() {
-                    self.visit(child, index(&at, i), scope.entry(), position);
+                for child in items {
+                    self.find_lists(child, scope.entry(), lists);
                 }
             }
             _ => {}
         }
     }
 
-    fn fold(&mut self, map: &mut Map<String, Value>, at: &str, position: Position) {
-        let Some(outcome) = self.folded(map, &mut Vec::new()) else {
-            if position == Position::Schema && !map.contains_key("$ref") {
-                let names = match self.untyped(map) {
-                    Some(limits) => limits.names(),
-                    None => Vec::new(),
-                };
-                self.notes
-                    .extend(names.into_iter().map(|name| untyped(name, at.to_string())));
-            }
-            return;
-        };
-        for (member, names) in outcome.unwritten {
-            let at = member_location(map, at, member);
-            self.notes
-                .extend(names.into_iter().map(|name| unwritten(name, at.clone())));
-        }
-        if position != Position::Member {
-            for (member, names) in outcome.untyped {
-                let at = member_location(map, at, member);
-                self.notes
-                    .extend(names.into_iter().map(|name| untyped(name, at.clone())));
-            }
-        }
-        if outcome.absorbs_beside {
-            self.changed = true;
-            remove_beside(map);
-        }
-        if map.get("allOf").and_then(Value::as_array) != Some(&outcome.members) {
-            self.changed = true;
-            map.insert("allOf".into(), Value::Array(outcome.members));
-        }
-    }
-
-    fn untyped(&self, map: &Map<String, Value>) -> Option<Limits> {
-        let shaped = ["type", "enum", "allOf"]
-            .iter()
-            .chain(&SHAPE_KEYS)
-            .any(|name| map.contains_key(*name));
-        (!shaped).then(|| Limits::of(map))
-    }
-
-    fn narrowed_list(
-        &self,
-        map: &'a Map<String, Value>,
-        at: &str,
-        pointer: &str,
-    ) -> Option<NarrowedList<'a>> {
+    fn plan(&mut self, map: &'a Map<String, Value>) -> Option<Rc<Plan<'a>>> {
         let written = map.get("allOf").and_then(Value::as_array)?;
-        let outcome = self.folded(map, &mut Vec::new())?;
-        let members = self.members(map, written, &mut Vec::new());
-        let (kept, own, targets) =
-            written
-                .iter()
-                .zip(&members)
-                .enumerate()
-                .find_map(|(i, (schema, member))| {
-                    let Member::Typed(typed) = member else {
-                        return None;
-                    };
-                    let mut targets = Vec::new();
-                    self.follow(schema, &mut targets);
-                    let inlined = typed.kind == Kind::Array
-                        && !targets.is_empty()
-                        && !outcome.members.contains(schema);
-                    inlined.then_some((i, &typed.limits, targets))
-                })?;
-        let notes = members
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| *i != kept)
-            .flat_map(|(i, member)| {
-                let limits = match member {
-                    Member::Untyped(limits) => limits.clone().for_kind(Kind::Array),
-                    Member::Typed(typed) => typed.limits.clone(),
-                    _ => Limits::default(),
-                };
-                let mut both = own.clone();
-                both.tighten(limits.clone());
-                let names = if both == *own {
-                    Vec::new()
-                } else {
-                    limits.names()
-                };
-                let at = member_location(map, at, i);
-                names
-                    .into_iter()
-                    .map(move |name| unwritten(name, at.clone()))
-            })
-            .collect();
-        Some(NarrowedList {
-            schema: map,
-            pointer: pointer.to_string(),
-            targets,
-            kept: written[kept].clone(),
-            notes,
-        })
+        if written.is_empty() || map.contains_key("enum") {
+            return None;
+        }
+        if let Some(plan) = self.plans.get(&ptr::from_ref(map)) {
+            return plan.clone();
+        }
+        self.step();
+        self.plans.insert(map, None);
+        let mut members: Vec<Member> = written.iter().map(|schema| self.member(schema)).collect();
+        members.extend(beside(map));
+        let mut plan = plan_members(written, &members);
+        if is_nullable(map) {
+            match &mut plan.class {
+                Member::Typed(typed) => typed.nullable = true,
+                Member::Values(values) => values.nullable = true,
+                _ => {}
+            }
+        }
+        let plan = Rc::new(plan);
+        self.plans.insert(map, Some(plan.clone()));
+        Some(plan)
     }
 
-    fn follow(&self, schema: &'a Value, targets: &mut Vec<&'a Value>) {
-        if let Some(reference) = schema.get("$ref").and_then(Value::as_str) {
+    fn member(&mut self, schema: &'a Value) -> Member<'a> {
+        let mut seen: Vec<&str> = Vec::new();
+        let mut schema = schema;
+        while let Some(reference) = schema.get("$ref").and_then(Value::as_str) {
             let target = reference
                 .strip_prefix('#')
+                .filter(|_| !seen.contains(&reference))
                 .and_then(|pointer| resolve_pointer(self.source, pointer));
-            if let Some(target) = target
-                && !targets.iter().any(|seen| ptr::eq(*seen, target))
-            {
-                targets.push(target);
-                self.follow(target, targets);
-            }
-        } else if let Some(members) = schema.get("allOf").and_then(Value::as_array) {
-            for member in members {
-                self.follow(member, targets);
-            }
+            let Some(target) = target else {
+                return Member::Other;
+            };
+            seen.push(reference);
+            schema = target;
         }
-    }
-
-    fn members(
-        &self,
-        map: &Map<String, Value>,
-        written: &[Value],
-        seen: &mut Vec<String>,
-    ) -> Vec<Member> {
-        written
-            .iter()
-            .map(|schema| self.member(schema, seen))
-            .chain(self.beside(map))
-            .collect()
-    }
-
-    fn member(&self, schema: &Value, seen: &mut Vec<String>) -> Member {
         let Some(map) = schema.as_object() else {
             return Member::Other;
         };
-        if let Some(reference) = map.get("$ref").and_then(Value::as_str) {
-            let Some(target) = reference
-                .strip_prefix('#')
-                .filter(|_| !seen.iter().any(|name| name == reference))
-                .and_then(|pointer| resolve_pointer(self.source, pointer))
-            else {
-                return Member::Other;
-            };
-            seen.push(reference.to_string());
-            let member = self.member(target, seen);
-            seen.pop();
-            return member;
-        }
         if map.contains_key("properties") {
             return Member::Unlimited;
         }
-        if map.get("enum").is_some_and(Value::is_array) {
-            return Member::Values(map.clone());
+        if let Some(listed) = map.get("enum").and_then(Value::as_array) {
+            return Member::Values(Values::of(map, listed));
         }
-        if let Some(all_of) = map.get("allOf").and_then(Value::as_array) {
-            if let Some((limits, _)) = all_untyped(&self.members(map, all_of, seen)) {
-                return Member::Untyped(limits);
-            }
-            let folded = self.folded(map, seen).map(|outcome| outcome.members);
-            return match folded.as_ref().unwrap_or(all_of).as_slice() {
-                [only] => self.member(only, seen),
-                many => {
-                    let objects = many
-                        .iter()
-                        .all(|item| matches!(self.member(item, seen), Member::Unlimited));
-                    if objects {
-                        Member::Unlimited
-                    } else {
-                        Member::Other
-                    }
-                }
+        if map
+            .get("allOf")
+            .and_then(Value::as_array)
+            .is_some_and(|members| !members.is_empty())
+        {
+            return match self.plan(map) {
+                Some(plan) => plan.class.clone(),
+                None => Member::Other,
             };
         }
         match map.get("type") {
@@ -867,26 +920,43 @@ impl<'a> Fold<'a> {
             None => Member::Untyped(Limits::of(map)),
         }
     }
+}
 
-    fn beside(&self, map: &Map<String, Value>) -> Option<Member> {
-        if map.contains_key("properties") || map.contains_key("oneOf") || map.contains_key("anyOf")
-        {
-            return None;
-        }
-        if map.contains_key("type") {
-            return Typed::of(map).map(Member::Typed);
-        }
-        let limits = Limits::of(map);
-        (!limits.names().is_empty()).then_some(Member::Untyped(limits))
+fn unwrapped(schema: Value) -> Value {
+    match schema.as_object().map(|map| (map.len(), map.get("allOf"))) {
+        Some((1, Some(Value::Array(members)))) => match members.as_slice() {
+            [only] if only.get("type").is_some() => only.clone(),
+            _ => schema,
+        },
+        _ => schema,
     }
+}
 
-    fn folded(&self, map: &Map<String, Value>, seen: &mut Vec<String>) -> Option<Outcome> {
-        let written = map.get("allOf").and_then(Value::as_array)?;
-        if written.is_empty() || map.contains_key("enum") {
-            return None;
-        }
-        fold_members(written, &self.members(map, written, seen))
+fn nodes(value: &Value) -> usize {
+    1 + match value {
+        Value::Object(map) => map.values().map(nodes).sum(),
+        Value::Array(items) => items.iter().map(nodes).sum(),
+        _ => 0,
     }
+}
+
+fn depth(value: &Value) -> usize {
+    1 + match value {
+        Value::Object(map) => map.values().map(depth).max().unwrap_or_default(),
+        Value::Array(items) => items.iter().map(depth).max().unwrap_or_default(),
+        _ => 0,
+    }
+}
+
+fn beside(map: &Map<String, Value>) -> Option<Member<'_>> {
+    if map.contains_key("properties") {
+        return None;
+    }
+    if map.contains_key("type") {
+        return Typed::of(map).map(Member::Typed);
+    }
+    let limits = Limits::of(map);
+    (limits != Limits::default()).then_some(Member::Untyped(limits))
 }
 
 fn unwritten(name: &str, location: String) -> SpecNote {
@@ -907,47 +977,20 @@ fn untyped(name: &str, location: String) -> SpecNote {
     )
 }
 
-fn member_location(map: &Map<String, Value>, at: &str, member: usize) -> String {
-    let written = map
-        .get("allOf")
-        .and_then(Value::as_array)
-        .map_or(0, Vec::len);
-    if member < written {
-        index(&key(at, "allOf"), member)
-    } else {
-        at.to_string()
-    }
-}
-
-type Names = Vec<(usize, Vec<&'static str>)>;
-
-fn all_untyped(members: &[Member]) -> Option<(Limits, Names)> {
-    let mut merged = Limits::default();
-    let mut unwritten = Vec::new();
-    for (at, member) in members.iter().enumerate() {
-        let Member::Untyped(limits) = member else {
-            return None;
-        };
-        unwritten.push((at, merged.tighten(limits.clone())));
-    }
-    Some((merged, unwritten))
-}
-
-struct Group {
-    typed: Typed,
+struct Group<'a> {
+    typed: Typed<'a>,
     members: Vec<usize>,
 }
 
-fn grouped(members: &[Member]) -> Vec<Group> {
+fn grouped<'a>(members: &[Member<'a>]) -> Vec<Group<'a>> {
     let mut groups: Vec<Group> = Vec::new();
     for (at, member) in members.iter().enumerate() {
         let Member::Typed(typed) = member else {
             continue;
         };
-        let merged = groups.iter_mut().find_map(|group| {
-            let both = group.typed.clone().both(typed.clone())?;
-            Some((group, both))
-        });
+        let merged = groups
+            .iter_mut()
+            .find_map(|group| group.typed.both(typed).map(|both| (group, both)));
         match merged {
             Some((group, both)) => {
                 group.typed = both;
@@ -963,162 +1006,426 @@ fn grouped(members: &[Member]) -> Vec<Group> {
 }
 
 fn constrain(groups: &mut [Group], limits: &Limits) -> Vec<&'static str> {
-    let mut left = limits.clone();
-    let mut failed = Vec::new();
+    let mut left = limits.names();
+    let mut refused = Vec::new();
     for group in groups {
-        let applying = left.clone().for_kind(group.typed.kind);
+        let mut applying = limits.clone().for_kind(group.typed.kind);
+        applying.keep(&left);
         let names = applying.names();
-        let refused = group.typed.limits.tighten(applying);
-        for name in names {
-            if refused.contains(&name) {
-                if !failed.contains(&name) {
-                    failed.push(name);
-                }
-            } else {
-                left.clear(name);
-                failed.retain(|refused| *refused != name);
-            }
-        }
+        let failed = group.typed.limits.tighten(applying).names();
+        left.retain(|name| !names.contains(name) || failed.contains(name));
+        refused.extend(failed);
     }
-    failed
+    left.retain(|name| refused.contains(name));
+    left
 }
 
-fn fold_members(written: &[Value], members: &[Member]) -> Option<Outcome> {
+fn plan_members<'a>(written: &[Value], members: &[Member<'a>]) -> Plan<'a> {
+    let untyped = || {
+        members
+            .iter()
+            .enumerate()
+            .filter_map(|(at, member)| match member {
+                Member::Untyped(limits) => Some((at, limits)),
+                _ => None,
+            })
+    };
+    if untyped().count() == members.len() {
+        let mut merged = Limits::default();
+        let unwritten = untyped()
+            .map(|(at, limits)| (at, merged.tighten(limits.clone()).names()))
+            .collect();
+        return Plan {
+            class: Member::Untyped(merged),
+            kept: vec![Kept::Written(0)],
+            unwritten,
+            untyped: untyped().map(|(at, limits)| (at, limits.names())).collect(),
+            absorbs_beside: false,
+        };
+    }
     if members
         .iter()
         .any(|member| matches!(member, Member::Values(_)))
     {
-        return fold_into_values(written, members);
-    }
-    if let Some((limits, unwritten)) = all_untyped(members) {
-        let kept = if limits == Limits::default() {
-            1
-        } else {
-            written.len()
-        };
-        let untyped = members
-            .iter()
-            .enumerate()
-            .filter_map(|(at, member)| match member {
-                Member::Untyped(limits) => Some((at, limits.names())),
-                _ => None,
-            })
-            .collect();
-        return Some(Outcome {
-            members: written[..kept].to_vec(),
-            unwritten,
-            untyped,
-            absorbs_beside: false,
-        });
+        return plan_values(written, members);
     }
     let mut groups = grouped(members);
     let has_other = members.iter().any(|member| matches!(member, Member::Other));
-    let mut unwritten = Vec::new();
-    for (at, member) in members.iter().enumerate() {
-        if let Member::Untyped(limits) = member {
-            if !groups.is_empty() {
-                unwritten.push((at, constrain(&mut groups, limits)));
+    let unwritten = untyped()
+        .map(|(at, limits)| {
+            let names = if !groups.is_empty() {
+                constrain(&mut groups, limits)
             } else if has_other {
-                unwritten.push((at, limits.names()));
-            }
-        }
-    }
-    let description = written.iter().find_map(|schema| schema.get("description"));
-    let inline = |typed: &Typed| {
-        let mut schema = typed.write();
-        if let Some(description) = description {
-            schema.insert("description".into(), description.clone());
-        }
-        Value::Object(schema)
-    };
-    let mut kept = Vec::new();
-    for (at, schema) in written.iter().enumerate() {
-        match &members[at] {
-            Member::Untyped(_) => {}
-            Member::Typed(_) => {
-                let Some(group) = groups.iter().find(|group| group.members.contains(&at)) else {
-                    continue;
-                };
-                let meets = |member: &&usize| {
-                    **member < written.len()
-                        && matches!(&members[**member], Member::Typed(typed) if *typed == group.typed)
-                };
-                match group.members.iter().find(meets) {
-                    Some(member) if *member == at => kept.push(schema.clone()),
-                    None if group.members[0] == at => kept.push(inline(&group.typed)),
-                    _ => {}
-                }
-            }
-            _ => kept.push(schema.clone()),
-        }
-    }
-    let beside_only = groups
+                limits.names()
+            } else {
+                Vec::new()
+            };
+            (at, names)
+        })
+        .collect();
+    let has_unlimited = members
         .iter()
-        .filter(|group| group.members[0] >= written.len());
-    kept.extend(beside_only.map(|group| inline(&group.typed)));
-    Some(Outcome {
-        members: kept,
+        .any(|member| matches!(member, Member::Unlimited));
+    let class = match groups.as_slice() {
+        [group] if !has_other && !has_unlimited => Member::Typed(Typed {
+            exact: true,
+            ..group.typed.clone()
+        }),
+        [] if !has_other => Member::Unlimited,
+        _ => Member::Other,
+    };
+    Plan {
+        class,
+        absorbs_beside: !groups.is_empty() && members.len() > written.len(),
+        kept: lay_out(written, members, groups),
         unwritten,
         untyped: Vec::new(),
-        absorbs_beside: !groups.is_empty() && members.len() > written.len(),
+    }
+}
+
+fn lay_out<'a>(written: &[Value], members: &[Member<'a>], groups: Vec<Group<'a>>) -> Vec<Kept<'a>> {
+    let mut kept: Vec<(usize, Kept)> = members[..written.len()]
+        .iter()
+        .enumerate()
+        .filter(|(_, member)| !matches!(member, Member::Typed(_) | Member::Untyped(_)))
+        .map(|(at, _)| (at, Kept::Written(at)))
+        .collect();
+    for group in groups {
+        let own = group
+            .members
+            .iter()
+            .copied()
+            .filter(|at| *at < written.len());
+        let as_written = own.clone().find(
+            |at| matches!(&members[*at], Member::Typed(typed) if group.typed.is_written_as(typed)),
+        );
+        kept.push(match as_written {
+            Some(at) => (at, Kept::Written(at)),
+            None => {
+                let list = own
+                    .filter(|at| {
+                        written[*at]
+                            .get("$ref")
+                            .or(written[*at].get("allOf"))
+                            .is_some()
+                    })
+                    .find_map(|at| match &members[at] {
+                        Member::Typed(typed) => list_ref(at, typed, members),
+                        _ => None,
+                    });
+                (group.members[0], Kept::Typed(group.typed, list))
+            }
+        });
+    }
+    kept.sort_by_key(|(at, _)| *at);
+    kept.into_iter().map(|(_, kept)| kept).collect()
+}
+
+fn list_ref<'a>(member: usize, typed: &Typed<'a>, members: &[Member<'a>]) -> Option<ListRef<'a>> {
+    let items = typed.items?;
+    let unwritten = members
+        .iter()
+        .enumerate()
+        .filter(|(at, _)| *at != member)
+        .filter_map(|(at, other)| {
+            let limits = match other {
+                Member::Untyped(limits) => limits.clone().for_kind(Kind::Array),
+                Member::Typed(other) => other.limits.clone(),
+                _ => return None,
+            };
+            let mut both = typed.limits.clone();
+            both.tighten(limits.clone());
+            (both != typed.limits).then(|| (at, limits.names()))
+        })
+        .collect();
+    Some(ListRef {
+        member,
+        items,
+        unwritten,
     })
 }
 
-fn fold_into_values(written: &[Value], members: &[Member]) -> Option<Outcome> {
+fn plan_values<'a>(written: &[Value], members: &[Member<'a>]) -> Plan<'a> {
+    let listed: Vec<(usize, &Values)> = members
+        .iter()
+        .enumerate()
+        .filter_map(|(at, member)| match member {
+            Member::Values(values) => Some((at, values)),
+            _ => None,
+        })
+        .collect();
+    let (first, own) = listed[0];
     let accepted = |value: &Value| {
         members.iter().all(|member| match member {
             Member::Untyped(limits) => limits.accepts(value),
             Member::Typed(typed) => typed.accepts(value),
+            Member::Values(values) => values.lists(value),
             _ => true,
         })
     };
-    let lists_text = members.iter().any(|member| match member {
-        Member::Values(target) => target
-            .get("enum")
-            .and_then(Value::as_array)
-            .is_some_and(|values| values.iter().any(Value::is_string)),
-        _ => false,
-    });
+    let allowed = Values {
+        schema: own.schema,
+        values: own
+            .values
+            .iter()
+            .copied()
+            .filter(|value| accepted(value))
+            .collect(),
+        nullable: members.iter().all(|member| match member {
+            Member::Typed(typed) => typed.nullable,
+            Member::Values(values) => values.nullable,
+            _ => true,
+        }),
+    };
+    let absorbs_beside = members.len() > written.len();
+    if allowed.values.is_empty() {
+        return plan_impossible(written, members, own, absorbs_beside);
+    }
+    let lists_text = allowed.values.iter().any(|value| value.is_string());
     let unwritten = members
         .iter()
         .enumerate()
-        .filter(|(_, member)| match member {
-            Member::Untyped(limits) | Member::Typed(Typed { limits, .. }) => {
-                lists_text && limits.pattern.is_some()
-            }
-            _ => false,
+        .filter_map(|(at, member)| {
+            let (Member::Untyped(limits) | Member::Typed(Typed { limits, .. })) = member else {
+                return None;
+            };
+            let mut names = limits.names();
+            names.retain(|name| lists_text && ["format", "pattern"].contains(name));
+            Some((at, names))
         })
-        .map(|(at, _)| (at, vec!["pattern"]))
         .collect();
+    let as_written = listed.iter().find(|(_, values)| {
+        values.values.len() == allowed.values.len() && values.nullable == allowed.nullable
+    });
     let mut kept = Vec::new();
-    for (at, schema) in written.iter().enumerate() {
-        match &members[at] {
+    let mut only = true;
+    for (at, member) in members[..written.len()].iter().enumerate() {
+        match member {
             Member::Untyped(_) | Member::Typed(_) => {}
-            Member::Values(target) => {
-                let values = target.get("enum")?.as_array()?;
-                let allowed: Vec<Value> = values
-                    .iter()
-                    .filter(|value| accepted(value))
-                    .cloned()
-                    .collect();
-                if allowed.iter().all(Value::is_null) {
-                    return None;
-                }
-                if allowed.len() == values.len() {
-                    kept.push(schema.clone());
-                } else {
-                    let mut narrowed = target.clone();
-                    narrowed.insert("enum".into(), Value::Array(allowed));
-                    kept.push(Value::Object(narrowed));
-                }
+            Member::Values(_) => match as_written {
+                Some((same, _)) if *same == at => kept.push(Kept::Written(at)),
+                None if at == first => kept.push(Kept::Values(allowed.clone())),
+                _ => {}
+            },
+            _ => {
+                only = false;
+                kept.push(Kept::Written(at));
             }
-            _ => kept.push(schema.clone()),
         }
     }
-    Some(Outcome {
-        members: kept,
+    Plan {
+        class: if only {
+            Member::Values(allowed)
+        } else {
+            Member::Other
+        },
+        kept,
         unwritten,
         untyped: Vec::new(),
-        absorbs_beside: false,
-    })
+        absorbs_beside,
+    }
+}
+
+fn plan_impossible<'a>(
+    written: &[Value],
+    members: &[Member<'a>],
+    own: &Values<'a>,
+    absorbs_beside: bool,
+) -> Plan<'a> {
+    let mut groups = grouped(members);
+    let mut unwritten = Vec::new();
+    for (at, member) in members.iter().enumerate() {
+        let Member::Untyped(limits) = member else {
+            continue;
+        };
+        if groups.is_empty() && *limits != Limits::default() {
+            let numbers = own.values.iter().any(|value| value.is_number());
+            groups.push(Group {
+                typed: Typed {
+                    kind: if numbers { Kind::Number } else { Kind::String },
+                    nullable: own.nullable,
+                    items: None,
+                    limits: Limits::default(),
+                    exact: true,
+                },
+                members: vec![at],
+            });
+        }
+        unwritten.push((at, constrain(&mut groups, limits)));
+    }
+    Plan {
+        class: Member::Other,
+        kept: lay_out(written, members, groups),
+        unwritten,
+        untyped: Vec::new(),
+        absorbs_beside,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn chain(first: Value, next: impl Fn(Value, usize) -> Value, depth: usize) -> Value {
+        let mut schemas = Map::new();
+        schemas.insert("T0".into(), first);
+        for at in 1..=depth {
+            let below = json!({ "$ref": format!("#/components/schemas/T{}", at - 1) });
+            schemas.insert(format!("T{at}"), next(below, at));
+        }
+        json!({ "components": { "schemas": schemas } })
+    }
+
+    fn folded(doc: &Value) -> (Value, Vec<SpecNote>, usize) {
+        let mut fold = Fold::of(doc);
+        let written = fold.rewrite(doc, "", Scope::Document, Position::Elsewhere);
+        (written, fold.notes, fold.steps)
+    }
+
+    fn assert_steady(shape: &str, build: impl Fn(usize) -> Value, deepest: Value) {
+        let (_, _, half) = folded(&build(50));
+        let (written, notes, steps) = folded(&build(100));
+        assert_eq!(notes, [], "{shape}");
+        assert_eq!(written["components"]["schemas"]["T100"], deepest, "{shape}");
+        assert!(
+            steps <= half * 5,
+            "{shape} took {half} steps at depth 50 and {steps} at depth 100"
+        );
+    }
+
+    #[test]
+    fn work_stays_in_proportion_to_the_depth_of_a_chain() {
+        let text = || json!({ "type": "string" });
+        let list = || json!({ "type": "array", "items": { "type": "string" } });
+        let below = |at: usize| json!({ "$ref": format!("#/components/schemas/T{at}") });
+        assert_steady(
+            "object inheritance",
+            |depth| {
+                chain(
+                    json!({ "type": "object", "properties": { "p0": text() } }),
+                    |below, at| json!({ "allOf": [below, { "type": "object", "properties": { format!("p{at}"): text() } }] }),
+                    depth,
+                )
+            },
+            json!({ "allOf": [below(99), { "type": "object", "properties": { "p100": text() } }] }),
+        );
+        assert_steady(
+            "described refs",
+            |depth| {
+                chain(
+                    text(),
+                    |below, _| json!({ "allOf": [below, { "description": "d" }] }),
+                    depth,
+                )
+            },
+            json!({ "allOf": [below(99)] }),
+        );
+        assert_steady(
+            "minLength",
+            |depth| {
+                chain(
+                    text(),
+                    |below, at| json!({ "allOf": [below, { "minLength": at }] }),
+                    depth,
+                )
+            },
+            json!({ "allOf": [{ "type": "string", "minLength": 100 }] }),
+        );
+        assert_steady(
+            "maxLength",
+            |depth| {
+                chain(
+                    text(),
+                    |below, at| json!({ "allOf": [below, { "maxLength": 1000 - at }] }),
+                    depth,
+                )
+            },
+            json!({ "allOf": [{ "type": "string", "maxLength": 900 }] }),
+        );
+        assert_steady(
+            "the same ref twice",
+            |depth| {
+                chain(
+                    text(),
+                    |below, at| json!({ "allOf": [below, below, { "minLength": at }] }),
+                    depth,
+                )
+            },
+            json!({ "allOf": [{ "type": "string", "minLength": 100 }] }),
+        );
+        assert_steady(
+            "constrained lists",
+            |depth| {
+                chain(
+                    list(),
+                    |below, at| json!({ "allOf": [below, { "maxItems": 1000 - at }] }),
+                    depth,
+                )
+            },
+            json!({ "allOf": [{ "type": "array", "maxItems": 900, "items": { "type": "string" } }] }),
+        );
+        assert_steady(
+            "lists of constrained lists",
+            |depth| {
+                chain(
+                    list(),
+                    |below, at| json!({ "type": "array", "items": { "allOf": [below, { "maxItems": at }] } }),
+                    depth,
+                )
+            },
+            json!({ "type": "array", "items": { "allOf": [(1..100).fold(
+                json!({ "type": "array", "maxItems": 1, "items": { "type": "string" } }),
+                |inner, at| json!({ "type": "array", "maxItems": at + 1, "items": inner }),
+            )] } }),
+        );
+    }
+
+    #[test]
+    fn work_stays_in_proportion_to_the_depth_of_nested_all_ofs() {
+        let nested = |depth: usize| {
+            let schema = (1..=depth).fold(
+                json!({ "type": "string" }),
+                |inner, at| json!({ "allOf": [inner, { "minLength": at }] }),
+            );
+            json!({ "components": { "schemas": { "Deep": schema } } })
+        };
+        let (_, _, half) = folded(&nested(50));
+        let (written, notes, steps) = folded(&nested(100));
+        assert_eq!(notes, []);
+        assert_eq!(
+            written["components"]["schemas"]["Deep"],
+            json!({ "allOf": [{ "type": "string", "minLength": 100 }] })
+        );
+        assert!(steps <= half * 5, "{half} steps, then {steps}");
+    }
+
+    #[test]
+    fn a_list_too_large_or_too_deep_to_copy_stays_a_ref_with_a_note() {
+        let list = || json!({ "type": "array", "items": { "type": "string" } });
+        let deep = chain(
+            list(),
+            |below, _| json!({ "type": "array", "items": { "allOf": [below, { "maxItems": 2 }] } }),
+            200,
+        );
+        let large = chain(
+            list(),
+            |below, _| {
+                json!({ "type": "array", "items": { "type": "object", "properties": {
+                    "a": { "allOf": [below, { "maxItems": 2 }] },
+                    "b": { "allOf": [below, { "maxItems": 3 }] },
+                } } })
+            },
+            100,
+        );
+        for (doc, noted) in [(deep, 1), (large, 18)] {
+            let (written, notes, _) = folded(&doc);
+            assert_eq!(notes.len(), noted, "{notes:#?}");
+            for note in notes {
+                assert!(note.message.starts_with("`maxItems` narrows"), "{note:?}");
+                let pointer = note.location.replace(".allOf[1]", "").replace('.', "/");
+                let kept = &written.pointer(&format!("/{pointer}")).unwrap()["allOf"];
+                assert!(kept[0].get("$ref").is_some(), "{kept}");
+            }
+        }
+    }
 }

@@ -26,6 +26,9 @@ const cases: [name: string, schema: string, accepted: unknown[], rejected: unkno
   ["NamedEmail", '{ allOf: [ { $ref: "#/components/schemas/Text" }, { format: email } ] }', ["a@b.co"], ["ab"]],
   ["TwoFormats", "{ allOf: [ { type: integer, format: int32 }, { type: integer, format: int64 }, { minimum: 10 } ] }", [12], [1]],
   ["Tree", '{ type: array, items: { allOf: [ { $ref: "#/components/schemas/Tree" }, { maxItems: 2 } ] } }', [[], [[], []]], [[5], 5]],
+  ["NoneAllowed", "{ allOf: [ { type: integer, maximum: 4, exclusiveMaximum: true }, { minimum: 1, exclusiveMinimum: true }, { enum: [7, 0, 1.5] } ] }", [], [0, 1.5, 2, 7]],
+  ["NoneLong", "{ allOf: [ { enum: [a, b] }, { minLength: 9 } ] }", [], ["a", "aaaaaaaaa"]],
+  ["Fraction", "{ allOf: [ { type: integer, minimum: 2.5 }, { type: integer } ] }", [3], [2, 3.5]],
   ["Anything", "{ description: hi }", [5, "x", null, {}, [1]], []],
 ];
 
