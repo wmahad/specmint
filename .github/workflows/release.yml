@@ -179,6 +179,10 @@ jobs:
         with:
           name: package
           path: packages/specmint
+      - name: Leave out the macOS targets, which a pull request does not build
+        if: github.event_name == 'pull_request'
+        working-directory: packages/specmint
+        run: node -e "const fs = require('fs'); const p = JSON.parse(fs.readFileSync('package.json', 'utf8')); p.napi.targets = p.napi.targets.filter((t) => !t.endsWith('-apple-darwin')); fs.writeFileSync('package.json', JSON.stringify(p, null, 2) + '\\n')"
       - name: Lay out one package per platform and pack every package
         working-directory: packages/specmint
         run: |
