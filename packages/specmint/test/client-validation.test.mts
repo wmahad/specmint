@@ -143,6 +143,8 @@ const outputs = {
   data: { plugins: { ts: true, zod: true, client: { validator: { response: "zod" }, returnType: "data" } } },
   coerce: { plugins: { ts: true, zod: { coercion: true }, client: { validator: "zod" } } },
   coerceMini: { plugins: { ts: true, zod: { coercion: true, importPath: "zod/mini" }, client: { validator: "zod" } } },
+  coerceMiniCompiled: { plugins: { ts: true, zod: { coercion: true, mini: true, compile: { strict: true } }, client: { validator: "zod" } } },
+  miniCompiled: { plugins: { ts: true, zod: { mini: true, compile: { strict: true }, typeGuards: true }, client: { validator: "zod" } } },
   request: { plugins: { ts: true, zod: true, client: { validator: { request: "zod", params: "zod" } } } },
 } as const;
 
@@ -298,7 +300,7 @@ async function load(name: keyof typeof outputs) {
 
 type Invalid = { name: string; message: string; part: string; issues: { path: PropertyKey[] }[]; status?: number };
 
-for (const name of ["full", "mini"] as const) {
+for (const name of ["full", "mini", "miniCompiled"] as const) {
   test(`${name}: a bad request is rejected before fetch is called`, async () => {
     const api = await load(name);
     await assert.rejects(api.updatePet({ path: { petId: 0 }, body: { name: "Rex" } }), (error: Invalid) => {
@@ -413,7 +415,7 @@ test("request-only validation leaves responses unchecked, and a call can switch 
   assert.equal(sent.length, 2);
 });
 
-for (const name of ["full", "mini"] as const) {
+for (const name of ["full", "mini", "miniCompiled"] as const) {
   test(`${name}: omitting a required body is rejected before fetch is called`, async () => {
     const api = await load(name);
     await assert.rejects(api.updatePet({ path: { petId: 1 } }), (error: Invalid) => {
@@ -453,7 +455,7 @@ for (const name of ["full", "mini"] as const) {
   });
 }
 
-for (const name of ["coerce", "coerceMini"] as const) {
+for (const name of ["coerce", "coerceMini", "coerceMiniCompiled"] as const) {
   test(`${name}: coercion never applies to the request that is checked`, async () => {
     const api = await load(name);
     const body = async (value: unknown) => assert.rejects(api.search({ query: { term: "x" }, body: value }), (error: Invalid) => error.part === "body");

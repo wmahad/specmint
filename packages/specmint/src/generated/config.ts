@@ -100,6 +100,8 @@ export type Coercion = boolean | CoercionPick;
 export type GuidType = "uuid" | "guid";
 export type RegexType = "literal" | "constructor";
 export type OneOfType = "union" | "xor";
+export type Compile = boolean | CompileOptions;
+export type TypeGuards = boolean | TypeGuardsPick;
 export type ClientReturnType = "full" | "data" | "plain";
 export type ClientValidator =
   | ("zod" | false)
@@ -252,17 +254,27 @@ export interface MswOptions {
 export interface ZodOptions {
   output?: PluginOutput;
   importPath?: string;
+  mini?: boolean;
   inferred?: boolean;
   naming?: AffixNamingPatch;
   coercion?: Coercion;
   guidType?: GuidType;
   regexType?: RegexType;
   oneOfType?: OneOfType;
+  compile?: Compile;
+  typeGuards?: TypeGuards;
 }
 export interface CoercionPick {
   dates?: boolean;
   strings?: boolean;
   numbers?: boolean;
+}
+export interface CompileOptions {
+  strict?: boolean;
+}
+export interface TypeGuardsPick {
+  is?: boolean;
+  assert?: boolean;
 }
 export interface ClientOptions {
   output?: PluginOutput;

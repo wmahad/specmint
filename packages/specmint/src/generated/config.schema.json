@@ -761,7 +761,11 @@
         },
         "importPath": {
           "type": "string",
-          "default": "zod"
+          "default": null
+        },
+        "mini": {
+          "type": "boolean",
+          "default": false
         },
         "inferred": {
           "type": "boolean",
@@ -781,6 +785,12 @@
         },
         "oneOfType": {
           "$ref": "#/$defs/OneOfType"
+        },
+        "compile": {
+          "$ref": "#/$defs/Compile"
+        },
+        "typeGuards": {
+          "$ref": "#/$defs/TypeGuards"
         }
       }
     },
@@ -832,6 +842,50 @@
         "union",
         "xor"
       ]
+    },
+    "Compile": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "$ref": "#/$defs/CompileOptions"
+        }
+      ]
+    },
+    "CompileOptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "strict": {
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "TypeGuards": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "$ref": "#/$defs/TypeGuardsPick"
+        }
+      ]
+    },
+    "TypeGuardsPick": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "is": {
+          "type": "boolean",
+          "default": true
+        },
+        "assert": {
+          "type": "boolean",
+          "default": true
+        }
+      }
     },
     "ClientOptions": {
       "type": "object",

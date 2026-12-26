@@ -35,7 +35,7 @@ export default defineConfig({
     },
     faker: { seed: 2, locale: "de" },
     msw: { parser: "faker", baseURL: "*" },
-    zod: false,
+    zod: { mini: false, compile: { strict: true }, typeGuards: { is: true, assert: true } },
     client: { baseURL: "https://petstore3.swagger.io/api/v3", throwOnErrorDefault: true, returnType: "full", validator: false },
     reactQuery: { hooks: true, query: { methods: ["GET"] }, mutation: { methods: ["POST", "PUT", "PATCH", "DELETE"] } },
   },
