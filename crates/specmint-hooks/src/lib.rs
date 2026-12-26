@@ -604,22 +604,20 @@ impl HookOperation<'_, '_> {
     }
 
     pub fn query_fn(&self, variant: QueryVariant) -> String {
-        let paging = self.paging.as_ref().filter(|_| variant.infinite());
-        let (parameters, arguments) = match paging {
-            Some(paging) => (
-                "{ signal, pageParam }",
-                format!(
-                    "{{ ...options, query: {{ ...options.query, {} }}, signal, throwOnError: true }}",
-                    paging.page_value()
-                ),
-            ),
-            None => (
-                "{ signal }",
-                "{ ...options, signal, throwOnError: true }".to_string(),
-            ),
+        let Some(paging) = self.paging.as_ref().filter(|_| variant.infinite()) else {
+            return format!(
+                "{}({{ signal }}) => {}",
+                self.async_keyword(),
+                self.client_call("{ ...options, signal, throwOnError: true }")
+            );
         };
+        let arguments = format!(
+            "{{ ...options, query: {{ ...options.query, {} }} as NonNullable<{}['query']>, signal, throwOnError: true }}",
+            paging.page_value(),
+            self.options_type()
+        );
         format!(
-            "{}({parameters}) => {}",
+            "{}({{ signal, pageParam }}) => {}",
             self.async_keyword(),
             self.client_call(&arguments)
         )

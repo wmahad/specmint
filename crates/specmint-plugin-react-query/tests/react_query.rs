@@ -1003,3 +1003,234 @@ fn inline_operation_types_are_declared_in_each_hook_file() {
     );
     assert!(!file.contains("import type { ListPets"), "{file}");
 }
+
+fn paged_spec(operations: &[(&str, &str, &str)]) -> String {
+    let mut yaml = String::from(
+        "openapi: 3.0.3\ninfo: { title: paged, version: \"1\" }\ncomponents:\n  schemas:\n    Int: { type: integer }\n    Level: { type: integer, enum: [1, 2] }\npaths:\n",
+    );
+    for (id, parameter, body) in operations {
+        yaml.push_str(&format!(
+            "  /{id}:\n    get:\n      operationId: {id}\n      parameters: [{{ name: cursor, in: query, {parameter} }}]\n      responses:\n        \"200\": {{ description: ok, content: {{ application/json: {{ schema: {body} }} }} }}\n"
+        ));
+    }
+    yaml
+}
+
+fn paged(
+    yaml: &str,
+    ts: &serde_json::Value,
+    adapter: &serde_json::Value,
+    infinite: &serde_json::Value,
+) -> (BTreeMap<String, String>, Vec<String>) {
+    let parsed = spec(yaml);
+    let cfg = config(json!({
+        "adapter": adapter,
+        "plugins": { "ts": ts, "client": true, "reactQuery": { "infinite": infinite } },
+    }));
+    let naming = Naming::new(cfg.naming.clone()).unwrap();
+    let ctx = PluginContext {
+        config: &cfg,
+        naming: &naming,
+        spec: &parsed,
+    };
+    let warnings = ReactQueryPlugin
+        .warnings(&ctx, &["ts", "client", "reactQuery"])
+        .unwrap();
+    (
+        files(&[&ClientPlugin, &ReactQueryPlugin], &parsed, &cfg),
+        warnings,
+    )
+}
+
+const TEXT_PAGE: &str = "{ type: object, properties: { next: { type: string }, maybe: { type: string, nullable: true } } }";
+
+#[test]
+fn a_required_page_param_is_never_sent_as_undefined() {
+    let yaml = paged_spec(&[
+        (
+            "strict",
+            "required: true, schema: { type: string }",
+            TEXT_PAGE,
+        ),
+        (
+            "loose",
+            "required: true, schema: { type: string, nullable: true }",
+            TEXT_PAGE,
+        ),
+    ]);
+    for next in ["next", "maybe"] {
+        let infinite =
+            json!({ "queryParam": "cursor", "initialPageParam": null, "nextParam": next });
+        let (files, warnings) = paged(&yaml, &json!(true), &json!({}), &infinite);
+        assert_eq!(infinite_ids(&files), ["loose"]);
+        assert_eq!(
+            warnings,
+            [
+                "reactQuery writes no infinite query for strict: its `cursor` query parameter is required, so no page can be asked for without it; set plugins.reactQuery.infinite.initialPageParam to a value"
+            ]
+        );
+        assert!(
+            files["hooks/loose.ts"].contains("cursor: pageParam },"),
+            "{}",
+            files["hooks/loose.ts"]
+        );
+        let infinite = json!({ "queryParam": "cursor", "initialPageParam": "", "nextParam": next });
+        let (files, warnings) = paged(&yaml, &json!(true), &json!({}), &infinite);
+        assert_eq!(infinite_ids(&files), ["loose", "strict"]);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(files["hooks/strict.ts"].contains("cursor: pageParam },"));
+    }
+}
+
+#[test]
+fn an_all_of_that_only_adds_constraints_is_paged_as_its_type() {
+    let yaml = paged_spec(&[
+        (
+            "described",
+            "schema: { allOf: [{ $ref: '#/components/schemas/Int' }, { description: page }] }",
+            "{ type: array, items: { type: string } }",
+        ),
+        (
+            "bounded",
+            "schema: { allOf: [{ $ref: '#/components/schemas/Int' }, { minimum: 0 }] }",
+            "{ type: array, items: { type: string } }",
+        ),
+    ]);
+    for unknown in ["unknown", "any"] {
+        let adapter = json!({ "unknownType": unknown, "emptySchemaType": unknown });
+        let (files, warnings) = paged(
+            &yaml,
+            &json!(true),
+            &adapter,
+            &json!({ "queryParam": "cursor" }),
+        );
+        assert!(warnings.is_empty(), "{unknown}: {warnings:?}");
+        assert_eq!(infinite_ids(&files), ["bounded", "described"], "{unknown}");
+    }
+}
+
+#[test]
+fn a_number_fits_a_numeric_typescript_enum_and_the_other_way_round() {
+    let next = |schema: &str| format!("{{ type: object, properties: {{ next: {schema} }} }}");
+    let named = next("{ $ref: '#/components/schemas/Level' }");
+    let literals = next("{ type: integer, enum: [1, 2] }");
+    let other = next("{ type: integer, enum: [1, 3] }");
+    let inline = "schema: { type: integer, enum: [1, 2] }";
+    let yaml = paged_spec(&[
+        (
+            "literalsIntoEnum",
+            "schema: { $ref: '#/components/schemas/Level' }",
+            &literals,
+        ),
+        ("enumIntoLiterals", inline, &named),
+        ("unlisted", inline, &other),
+    ]);
+    let infinite = json!({ "queryParam": "cursor", "initialPageParam": null, "nextParam": "next" });
+    for style in ["enum", "constEnum", "asConst", "literal"] {
+        for operations in ["types", "inline"] {
+            let ts = json!({ "enum": { "type": style }, "operations": operations });
+            let (files, warnings) = paged(&yaml, &ts, &json!({}), &infinite);
+            assert_eq!(
+                infinite_ids(&files),
+                ["enumIntoLiterals", "literalsIntoEnum"],
+                "{ts}: {warnings:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_page_param_path_reads_an_element_of_an_array() {
+    let item = "{ type: object, required: [id], properties: { id: { type: string } } }";
+    let wrapped = format!(
+        "{{ type: object, required: [data], properties: {{ data: {{ type: array, items: {item} }} }} }}"
+    );
+    let strings = "{ type: array, items: { type: string } }";
+    let text = "schema: { type: string }";
+    for (path, id, body) in [
+        ("data.0.id", "nested", wrapped.as_str()),
+        ("0", "root", strings),
+    ] {
+        let yaml = paged_spec(&[(id, text, body)]);
+        let infinite =
+            json!({ "queryParam": "cursor", "initialPageParam": null, "nextParam": path });
+        let (files, warnings) = paged(&yaml, &json!(true), &json!({}), &infinite);
+        assert!(warnings.is_empty(), "{path}: {warnings:?}");
+        assert_eq!(infinite_ids(&files), [id]);
+        for wrong in ["01", "-1", "first"] {
+            let path = path.replace('0', wrong);
+            let infinite =
+                json!({ "queryParam": "cursor", "initialPageParam": null, "nextParam": path });
+            let (files, _) = paged(&yaml, &json!(true), &json!({}), &infinite);
+            assert!(infinite_ids(&files).is_empty(), "{path}");
+        }
+    }
+}
+
+#[test]
+fn a_bigint_page_param_counts_in_bigints() {
+    let strings = "{ type: array, items: { type: string } }";
+    let next = "{ type: object, properties: { small: { type: integer, format: int32 }, big: { type: integer, format: int64 } } }";
+    let adapter = json!({ "integerType": "bigint" });
+    let counted = paged_spec(&[(
+        "counted",
+        "schema: { type: integer, format: int64 }",
+        strings,
+    )]);
+    let (files, warnings) = paged(
+        &counted,
+        &json!(true),
+        &adapter,
+        &json!({ "queryParam": "cursor" }),
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let file = &files["hooks/counted.ts"];
+    for line in [
+        "initialPageParam: BigInt(0),",
+        "lastPageParam + BigInt(1)",
+        "firstPageParam <= BigInt(0) ? undefined : firstPageParam - BigInt(1)",
+    ] {
+        assert!(file.contains(line), "{line} is not in\n{file}");
+    }
+    let read = paged_spec(&[("read", "schema: { type: integer, format: int64 }", next)]);
+    let infinite = json!({ "queryParam": "cursor", "nextParam": "big" });
+    let (files, warnings) = paged(&read, &json!(true), &adapter, &infinite);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(files["hooks/read.ts"].contains("initialPageParam: BigInt(0),"));
+    let infinite = json!({ "queryParam": "cursor", "nextParam": "small" });
+    let (_, warnings) = paged(&read, &json!(true), &adapter, &infinite);
+    assert_eq!(
+        warnings,
+        [
+            "reactQuery writes no infinite query for read: plugins.reactQuery.infinite.nextParam `small` is a number in its response, but the page query parameter is a bigint"
+        ]
+    );
+}
+
+#[test]
+fn a_date_page_param_is_read_from_a_date_and_not_counted() {
+    let next = "{ type: object, properties: { until: { type: string, format: date-time }, label: { type: string } } }";
+    let yaml = paged_spec(&[("dated", "schema: { type: string, format: date-time }", next)]);
+    let adapter = json!({ "dateType": "date" });
+    let infinite =
+        json!({ "queryParam": "cursor", "initialPageParam": null, "nextParam": "until" });
+    let (files, warnings) = paged(&yaml, &json!(true), &adapter, &infinite);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(infinite_ids(&files), ["dated"]);
+    let infinite =
+        json!({ "queryParam": "cursor", "initialPageParam": null, "nextParam": "label" });
+    let (_, warnings) = paged(&yaml, &json!(true), &adapter, &infinite);
+    assert_eq!(
+        warnings,
+        [
+            "reactQuery writes no infinite query for dated: plugins.reactQuery.infinite.nextParam `label` is a string in its response, but the page query parameter is a Date"
+        ]
+    );
+    let (files, _) = paged(
+        &yaml,
+        &json!(true),
+        &adapter,
+        &json!({ "queryParam": "cursor" }),
+    );
+    assert!(infinite_ids(&files).is_empty());
+}

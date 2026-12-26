@@ -359,21 +359,27 @@ impl Render<'_, '_, '_> {
             None => ("queryOptions", data.clone(), String::new()),
         };
         out.push_str(&operation.query_key_helper(variant));
+        let query_key = operation.query_key_call(variant, "options");
+        let (key_parameter, factory_key, query_key) = if self.hooks {
+            (
+                format!(", TQueryKey extends QueryKey = {key}"),
+                "TQueryKey",
+                format!("{query_key} as QueryKey as TQueryKey"),
+            )
+        } else {
+            (String::new(), key.as_str(), query_key)
+        };
         let _ = write!(
             out,
-            "\nexport function {}<TData = {default_data}>({}) {{\n",
+            "\nexport function {}<TData = {default_data}{key_parameter}>({}) {{\n",
             names.options,
             operation.options_parameter("options", &options)
         );
         let _ = writeln!(
             out,
-            "  return {factory}<{data}, {error}, TData, {key}{page}>({{"
+            "  return {factory}<{data}, {error}, TData, {factory_key}{page}>({{"
         );
-        let _ = writeln!(
-            out,
-            "    queryKey: {},",
-            operation.query_key_call(variant, "options")
-        );
+        let _ = writeln!(out, "    queryKey: {query_key},");
         let _ = writeln!(out, "    queryFn: {},", operation.query_fn(variant));
         if let Some(paging) = operation.paging.as_ref().filter(|_| variant.infinite()) {
             for option in paging.options() {
@@ -398,7 +404,7 @@ impl Render<'_, '_, '_> {
         );
         let _ = writeln!(
             out,
-            "  const factory = {}<TData>({{ ...config, ...options }});",
+            "  const factory = {}<TData, TQueryKey>({{ ...config, ...options }});",
             names.options
         );
         out.push_str(

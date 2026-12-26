@@ -54,7 +54,7 @@ function generateAndCheck(label: string, ts: object, flags: string[]): void {
       JSON.stringify({
         input: "spec.yaml",
         output: { path: "gen", defaultBanner: false },
-        plugins: { ts, faker: true, msw: { parser: "faker" }, zod: true, client: true },
+        plugins: { ts, faker: true, msw: { parser: "faker" }, zod: true, client: true, reactQuery: { hooks: true, suspense: true, infinite: true } },
       }),
     );
     const generated = spawnSync(process.execPath, [cli, "--force"], { cwd: project, encoding: "utf8" });

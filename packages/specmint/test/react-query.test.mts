@@ -187,6 +187,10 @@ export function Component(): void {
 `;
 
 function typeCheck(check: string, ...roots: string[]): void {
+  typeCheckWith([], check, ...roots);
+}
+
+function typeCheckWith(flags: string[], check: string, ...roots: string[]): void {
   const result = spawnSync(
     tsc,
     [
@@ -194,6 +198,7 @@ function typeCheck(check: string, ...roots: string[]): void {
       "--strict",
       "--noUnusedLocals",
       "--noUnusedParameters",
+      ...flags,
       "--module", "nodenext",
       "--moduleResolution", "nodenext",
       "--target", "es2023",
@@ -408,6 +413,44 @@ test("every hook variant type-checks with operation types declared in its file",
   assert.match(variants, /useFindPetsByStatusSuspenseInfinite/);
   assert.match(variants, /^type FindPetsByStatusOptions = /m);
   typeCheck("empty.mts", ...roots);
+});
+
+test("every hook variant type-checks with exactOptionalPropertyTypes", () => {
+  writeFileSync(path.join(dir, "empty.mts"), "export {};\n");
+  const optional = { in: "query", name: "cursor", schema: { type: "string" } };
+  const next = { type: "object", properties: { next: { type: "string" } } };
+  const ok = (schema: unknown) => ({ "200": { description: "ok", content: { "application/json": { schema } } } });
+  writeFileSync(
+    path.join(dir, "exact.json"),
+    JSON.stringify({
+      openapi: "3.0.3",
+      info: { title: "exact", version: "1" },
+      paths: {
+        "/pets/{id}": {
+          get: { operationId: "getPet", parameters: [{ in: "path", name: "id", required: true, schema: { type: "integer" } }], responses: ok(next) },
+          delete: { operationId: "deletePet", parameters: [{ in: "path", name: "id", required: true, schema: { type: "integer" } }], responses: { "204": { description: "gone" } } },
+        },
+        "/pets": { get: { operationId: "listPets", parameters: [optional, { in: "query", name: "limit", schema: { type: "integer" } }], responses: ok(next) } },
+        "/toys": { get: { operationId: "listToys", parameters: [optional, { in: "query", name: "kind", required: true, schema: { type: "string" } }], responses: ok(next) } },
+        "/owners": { get: { operationId: "listOwners", parameters: [{ ...optional, required: true, schema: { type: "string", nullable: true } }], responses: ok(next) } },
+      },
+    }),
+  );
+  const roots: string[] = [];
+  for (const optionalType of ["questionToken", "undefined", "questionTokenAndUndefined"]) {
+    for (const [returnType, initialPageParam] of [["data", null], ["full", null], ["data", ""]]) {
+      const root = `exact-${optionalType}-${returnType}-${initialPageParam === null ? "null" : "text"}`;
+      generateWith(root, "exact.json", {
+        ts: { optionalType },
+        client: { returnType: "full" },
+        reactQuery: { hooks: true, suspense: true, returnType, infinite: { queryParam: "cursor", initialPageParam, nextParam: "next" } },
+      });
+      roots.push(root);
+    }
+  }
+  typeCheckWith(["--exactOptionalPropertyTypes"], "empty.mts", ...roots);
+  const paged = readFileSync(path.join(dir, "exact-questionToken-data-null", "hooks", "listToys.ts"), "utf8");
+  assert.match(paged, /useListToysSuspenseInfinite/);
 });
 
 test("the example config generates hooks without a reactQuery warning, and they type-check", () => {
