@@ -1,3 +1,4 @@
+mod all_of;
 mod discriminator;
 mod filter;
 mod lift;

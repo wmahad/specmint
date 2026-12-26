@@ -432,7 +432,7 @@ enum Scope<'a> {
     ExtensionExample(&'a str),
 }
 
-const NAME_MAPS: [&str; 17] = [
+pub(crate) const NAME_MAPS: [&str; 17] = [
     "properties",
     "patternProperties",
     "schemas",
@@ -603,6 +603,10 @@ pub(crate) fn discriminator_findings(doc: &Value, spec: &ParsedSpec) -> SpecFind
     findings
 }
 
+pub(crate) fn is_literal_key(name: &str) -> bool {
+    matches!(name, "example" | "examples" | "default" | "enum" | "const") || name.starts_with("x-")
+}
+
 fn visit_schema_nodes<'a, F>(value: &'a Value, loc: String, names: bool, visit: &mut F)
 where
     F: FnMut(&'a Map<String, Value>, &str),
@@ -613,11 +617,7 @@ where
                 visit(map, &loc);
             }
             for (name, child) in map {
-                let literal = matches!(
-                    name.as_str(),
-                    "example" | "examples" | "default" | "enum" | "const"
-                ) || name.starts_with("x-");
-                if !names && literal {
+                if !names && is_literal_key(name) {
                     continue;
                 }
                 let child_names = !names && child.is_object() && NAME_MAPS.contains(&name.as_str());
@@ -937,7 +937,7 @@ fn kind_name(kind: Option<PrimitiveKind>) -> &'static str {
     }
 }
 
-fn resolve_pointer<'a>(doc: &'a Value, pointer: &str) -> Option<&'a Value> {
+pub(crate) fn resolve_pointer<'a>(doc: &'a Value, pointer: &str) -> Option<&'a Value> {
     if pointer.is_empty() {
         return Some(doc);
     }

@@ -445,3 +445,59 @@ fn a_clean_run_removes_the_barrels_that_were_turned_off() {
     assert!(!out.join("clients/index.ts").exists());
     assert!(out.join("clients/createPet.ts").is_file());
 }
+
+const RUNTIME_NAMES: &str = r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths:
+  /a:
+    get:
+      operationId: getA
+      responses:
+        "200":
+          description: ok
+          content: { application/json: { schema: { $ref: "#/components/schemas/ValidationError" } } }
+components:
+  schemas:
+    ValidationError:
+      type: object
+      properties: { message: { type: string } }
+    ResponseError:
+      type: object
+      properties: { message: { type: string } }
+"##;
+
+fn exporter<'a>(root: &'a str, name: &str) -> Vec<&'a str> {
+    root.lines()
+        .filter(|line| line.starts_with("export {"))
+        .filter(|line| {
+            line.split(['{', '}', ',', ' '])
+                .any(|exported| exported == name)
+        })
+        .filter_map(|line| line.split(" from ").nth(1))
+        .collect()
+}
+
+#[test]
+fn the_root_barrel_keeps_the_client_runtimes_guards_over_zods_type_guards() {
+    let plugins = json!({ "ts": true, "zod": { "typeGuards": true }, "client": true });
+    for barrel in [BarrelType::Named, BarrelType::All] {
+        let emitted = run(RUNTIME_NAMES, plugins.clone(), Some(barrel));
+        let files = files(&emitted);
+        let root = &files["index.ts"];
+        for name in ["isValidationError", "isResponseError"] {
+            assert_eq!(exporter(root, name), ["'./clients/index';"], "{root}");
+            assert!(
+                emitted.warnings.contains(&format!(
+                    "`{name}` is exported by both zod.ts and .specmint/types.ts, so barrels re-export the runtime's from .specmint/types.ts; import the other one from zod.ts"
+                )),
+                "{:?}",
+                emitted.warnings
+            );
+        }
+        assert!(files["zod.ts"].contains("export const isValidationError = "));
+        if barrel == BarrelType::Named {
+            assert_eq!(exporter(root, "assertValidationError"), ["'./zod';"]);
+        }
+    }
+}

@@ -802,7 +802,11 @@ fn render_zod(plugin: &PluginContext<'_>, zod: &ZodOptions) -> Result<(String, V
         let narrows_to_annotation = is_annotated
             && !closure(vec![name.clone()], &spec.schemas)
                 .iter()
-                .any(|reached| coerces(&spec.schemas[reached.as_str()], zod.coercion.pick()));
+                .map(|reached| &spec.schemas[reached.as_str()])
+                .any(|schema| {
+                    coerces(schema, zod.coercion.pick())
+                        || schema.any_node(&|node| ctx.mapping.of(node).is_some())
+                });
         let target = if narrows_to_annotation {
             local_name(name).to_string()
         } else {
@@ -999,7 +1003,9 @@ fn root_refusal<'s>(schema: &'s SchemaNode, ctx: &ZodCtx<'s>) -> Option<Refusal>
             let (_, target) = ctx.cycles.resolved_schema(name)?;
             root_refusal(target, ctx)
         }
-        SchemaNode::Primitive { .. } => coerces(schema, ctx.coercion()).then_some(Refusal::Coerced),
+        SchemaNode::Primitive { .. } => (ctx.mapping.of(schema).is_none()
+            && coerces(schema, ctx.coercion()))
+        .then_some(Refusal::Coerced),
         SchemaNode::Object { properties, .. } => properties
             .contains_key(PROTOTYPE_KEY)
             .then_some(Refusal::PrototypeKey),
@@ -1401,6 +1407,7 @@ fn union_to_zod(schema: &SchemaNode, ctx: ZodCtx<'_>) -> Result<String> {
     let (tags, kind) = union_kind(schema, &ctx);
     if items.len() > 1
         && let Some(discriminator) = discriminator
+        && every_member_is_tagged(items, &tags, discriminator, &ctx)
         && let Some(tag) = shared_tag(items, &tags, discriminator, &ctx)
     {
         ctx.report(Finding::SharedTag {
@@ -1943,19 +1950,11 @@ fn union_kind<'s>(schema: &'s SchemaNode, ctx: &ZodCtx<'s>) -> (Vec<MemberTag>, 
     };
     let tags = member_tags(items, discriminator.as_ref(), ctx);
     if let Some(discriminator) = discriminator
+        && every_member_is_tagged(items, &tags, discriminator, ctx)
         && shared_tag(items, &tags, discriminator, ctx).is_none()
     {
         let property = discriminator.property_name.as_str();
-        let discriminable = |(item, tag): (&'s SchemaNode, &MemberTag)| match tag {
-            MemberTag::Free => {
-                object_arm(item, ctx).is_some_and(|arm| arm.discriminates(property, ctx))
-            }
-            MemberTag::Narrow(_) => extendable(item, ctx),
-            MemberTag::Conflict(_) => false,
-        };
-        if items.iter().zip(&tags).all(discriminable) {
-            return (tags, UnionKind::Discriminated(property));
-        }
+        return (tags, UnionKind::Discriminated(property));
     }
     if !exclusive {
         return (tags, UnionKind::Union);
@@ -1968,6 +1967,20 @@ fn union_kind<'s>(schema: &'s SchemaNode, ctx: &ZodCtx<'s>) -> (Vec<MemberTag>, 
         OneOfType::Union => UnionKind::OpenStrictUnion,
     };
     (tags, kind)
+}
+
+fn every_member_is_tagged<'s>(
+    items: &'s [SchemaNode],
+    tags: &[MemberTag],
+    discriminator: &Discriminator,
+    ctx: &ZodCtx<'s>,
+) -> bool {
+    items.iter().zip(tags).all(|(item, tag)| match tag {
+        MemberTag::Free => object_arm(item, ctx)
+            .is_some_and(|arm| arm.discriminates(&discriminator.property_name, ctx)),
+        MemberTag::Narrow(_) => extendable(item, ctx),
+        MemberTag::Conflict(_) => false,
+    })
 }
 
 fn shared_tag<'s>(

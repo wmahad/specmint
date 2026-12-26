@@ -6,19 +6,20 @@ use openapiv3::{
 };
 use serde_json::Value;
 
+use crate::adapter::all_of::{Folded, fold_all_of_constraints};
 use crate::adapter::discriminator::{Inheritance, narrow_inherited_children};
 use crate::adapter::model::*;
 use crate::adapter::reuse::ComponentShapes;
 use crate::adapter::swagger::{convert_swagger, is_swagger};
 use crate::adapter::validate::{
-    Origins, SpecFindings, discriminator_findings, index, inheritance_findings, key,
+    Origins, SpecFindings, SpecNote, discriminator_findings, index, inheritance_findings, key,
     problems_message, validate_located,
 };
 use crate::config::Validation;
 use crate::error::{Error, Result};
 
 pub fn parse_openapi(bytes: &[u8]) -> Result<ParsedSpec> {
-    Ok(convert_spec_reporting(load_openapi(bytes)?)?.0)
+    Ok(convert_spec_reporting(load_spec(bytes)?.folded()?.spec)?.0)
 }
 
 pub fn parse_and_validate(
@@ -29,6 +30,7 @@ pub fn parse_and_validate(
         source,
         doc,
         spec,
+        rewritten,
         conversion,
     } = load_spec(bytes)?;
     let mut findings = conversion.unwrap_or_default();
@@ -39,9 +41,11 @@ pub fn parse_and_validate(
         let validated = validate_located(&spec, &source, &findings.origins);
         findings.merge(validated);
     }
+    let FoldedSpec { spec, notes } = folded_spec(&rewritten, spec)?;
     let (parsed, inheritance) = convert_spec_reporting(spec)?;
     if validation != Validation::Off {
         let mut converted = inheritance_findings(&inheritance);
+        converted.notes.extend(notes);
         converted.merge(discriminator_findings(&doc, &parsed));
         findings.origins.locate(&mut converted);
         findings.merge(converted);
@@ -56,7 +60,32 @@ struct Loaded {
     source: Value,
     doc: Value,
     spec: OpenAPI,
+    rewritten: Value,
     conversion: Option<SpecFindings>,
+}
+
+impl Loaded {
+    fn folded(self) -> Result<FoldedSpec> {
+        folded_spec(&self.rewritten, self.spec)
+    }
+}
+
+struct FoldedSpec {
+    spec: OpenAPI,
+    notes: Vec<SpecNote>,
+}
+
+fn folded_spec(rewritten: &Value, spec: OpenAPI) -> Result<FoldedSpec> {
+    Ok(match fold_all_of_constraints(rewritten) {
+        Some(Folded { doc, notes }) => FoldedSpec {
+            spec: serde_json::from_value(doc)?,
+            notes,
+        },
+        None => FoldedSpec {
+            spec,
+            notes: Vec::new(),
+        },
+    })
 }
 
 fn load_spec(bytes: &[u8]) -> Result<Loaded> {
@@ -68,20 +97,17 @@ fn load_spec(bytes: &[u8]) -> Result<Loaded> {
         (source.clone(), None)
     };
     let origins = conversion.as_ref().map(|findings| &findings.origins);
-    let spec = deserialize_openapi(&doc, origins)?;
+    let (spec, rewritten) = deserialize_openapi(&doc, origins)?;
     Ok(Loaded {
         source,
         doc,
         spec,
+        rewritten,
         conversion,
     })
 }
 
-pub(crate) fn load_openapi(bytes: &[u8]) -> Result<OpenAPI> {
-    Ok(load_spec(bytes)?.spec)
-}
-
-fn deserialize_openapi(original: &Value, origins: Option<&Origins>) -> Result<OpenAPI> {
+fn deserialize_openapi(original: &Value, origins: Option<&Origins>) -> Result<(OpenAPI, Value)> {
     let mut doc = original.clone();
     order_keys_as_javascript_does(&mut doc);
     rewrite_const_to_enum(&mut doc);
@@ -93,7 +119,7 @@ fn deserialize_openapi(original: &Value, origins: Option<&Origins>) -> Result<Op
 
     let bytes = serde_json::to_vec(&doc)?;
     let mut de = serde_json::Deserializer::from_slice(&bytes);
-    serde_path_to_error::deserialize(&mut de).map_err(|e| {
+    let spec = serde_path_to_error::deserialize(&mut de).map_err(|e| {
         if let Some(location) = operation_callback_ref(original) {
             return Error::adapter(format!(
                 "callback $ref at operation level is not supported yet (at {location}); declare the callback inline"
@@ -113,7 +139,8 @@ fn deserialize_openapi(original: &Value, origins: Option<&Origins>) -> Result<Op
         Error::adapter(format!(
             "failed to deserialize Swagger 2.0 document at `{location}`: {reason}"
         ))
-    })
+    })?;
+    Ok((spec, doc))
 }
 
 fn path_location(path: &serde_path_to_error::Path) -> String {
@@ -1648,7 +1675,7 @@ components:
   callbacks:
     Ev: {}
 "#;
-        let err = load_openapi(yaml.as_bytes()).unwrap_err().to_string();
+        let err = parse_openapi(yaml.as_bytes()).unwrap_err().to_string();
         assert!(err.contains(
             r#"callback $ref at operation level is not supported yet (at paths["/a"].post.callbacks.ev)"#
         ), "{err}");

@@ -567,3 +567,25 @@ fn compile_leaves_an_object_with_a_proto_property_uncompiled_and_compiles_its_us
         "{warnings:?}"
     );
 }
+
+#[test]
+fn inline_members_that_share_a_tag_are_a_union_without_a_warning_because_they_were_never_discriminated()
+ {
+    let yaml = r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:
+    Optional:
+      oneOf:
+        - type: object
+          properties: { t: { type: string, enum: [a, b] } }
+        - type: object
+          properties: { t: { type: string, enum: [b, c] } }
+      discriminator: { propertyName: t }
+"##;
+    let zod = zod_with(yaml, json!({}));
+    assert!(zod.contains("optionalSchema = z.union(["), "{zod}");
+    assert_eq!(zod_warnings(yaml, json!({})), Vec::<String>::new());
+}
