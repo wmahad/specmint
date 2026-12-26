@@ -58,6 +58,15 @@ pub fn relative_import(output: &OutputConfig, file: &str) -> String {
     import_between(output, "", file)
 }
 
+pub fn file_in(dir: &str, name: &str) -> String {
+    let dir = dir.trim_end_matches('/');
+    if dir.is_empty() || dir == "." {
+        name.to_string()
+    } else {
+        format!("{dir}/{name}")
+    }
+}
+
 pub fn import_between(output: &OutputConfig, from_file: &str, to_file: &str) -> String {
     let parts = |path: &str| -> Vec<String> {
         path.split(['/', '\\'])
