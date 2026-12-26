@@ -19,11 +19,14 @@ use specmint::config::{
 };
 use specmint::cycles::Cycles;
 use specmint::error::Result;
-use specmint::naming::{AffixNames, AffixOverride, Naming, quote};
+use specmint::naming::{
+    AffixNames, AffixOverride, Declaration, Naming, Scope, Slot, apply_affix_rule_with_suffix,
+    quote,
+};
 use specmint::plugin::{OutputFile, Plugin, PluginContext};
 use specmint_plugin_ts::{
-    EnumShape, OperationTypes, SchemaTypeNames, TsOptions, blob_schema_names,
-    body_types_binary_as_blob, request_body_as_typed, shared_binary_types,
+    EnumShape, OperationTypeNames, OperationTypes, SchemaTypeNames, TsOptions, TypeName,
+    blob_schema_names, body_types_binary_as_blob, request_body_as_typed, shared_binary_types,
 };
 
 pub struct FakerPlugin;
@@ -48,8 +51,22 @@ pub struct FactoryNames(AffixNames);
 
 impl FactoryNames {
     pub fn name(&self, type_name: &str) -> String {
-        let rule = self.0.rule_for(type_name);
-        format!("{}{type_name}{}", rule.prefix, rule.suffix)
+        self.declared(type_name, "")
+    }
+
+    pub fn operation(&self, type_name: &TypeName) -> String {
+        self.declared(&type_name.base, &type_name.dedupe)
+    }
+
+    pub fn schema(&self, naming: &Naming, schema_name: &str) -> String {
+        self.declared(
+            &naming.schema_value_base(schema_name),
+            &naming.schema_dedupe_suffix(schema_name),
+        )
+    }
+
+    fn declared(&self, base: &str, dedupe: &str) -> String {
+        apply_affix_rule_with_suffix(base, dedupe, &self.0.rule_for(&format!("{base}{dedupe}")))
     }
 }
 
@@ -121,6 +138,40 @@ impl Plugin for FakerPlugin {
         true
     }
 
+    fn declared_names(&self, ctx: &PluginContext<'_>) -> Result<Vec<Declaration>> {
+        let options = FakerOptions::from_config(ctx.config)?;
+        let factory_names = options.names()?;
+        let types = TsOptions::from_config(ctx.config)?;
+        let styles = types.styles()?;
+        let schema_types = SchemaTypeNames::new(ctx.naming, &styles, &ctx.spec.schemas);
+        let operation_types = OperationTypes::new(ctx.naming, ctx.spec);
+        let scope = Scope::File(options.output.path.clone());
+        let reserved = PRELUDE_NAMES
+            .iter()
+            .map(|name| (name.to_string(), Slot::Reserved));
+        let imports = type_imports(&ctx.spec.schemas, &schema_types, &operation_types);
+        let schema_factories = ctx.spec.schemas.keys().map(|name| {
+            (
+                factory_names.schema(ctx.naming, name),
+                Slot::Schema(name.clone()),
+            )
+        });
+        let operation_factories = operation_types.iter().flat_map(|names| {
+            names
+                .status_names()
+                .map(|(_, type_name, _)| type_name)
+                .chain(names.success_alias_name())
+                .chain(sent_body_name(names))
+                .map(|type_name| (factory_names.operation(type_name), type_name.slot.clone()))
+        });
+        Ok(reserved
+            .chain(imports)
+            .chain(schema_factories)
+            .chain(operation_factories)
+            .map(|(name, slot)| Declaration::new(scope.clone(), name, slot))
+            .collect())
+    }
+
     fn output_files(&self, config: &Config) -> Result<Vec<PathBuf>> {
         Ok(vec![PathBuf::from(
             FakerOptions::from_config(config)?.output.path,
@@ -175,25 +226,11 @@ fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<Strin
         schema_types: &schema_types,
     };
 
-    let mut type_names: IndexSet<String> = IndexSet::new();
-    for (name, _) in schemas {
-        type_names.insert(schema_types.reference_type_name(name));
-    }
     let operation_types = OperationTypes::new(naming, spec);
-    for names in operation_types.iter() {
-        type_names.extend(
-            names
-                .statuses()
-                .map(|(_, type_name, _)| type_name.to_string()),
-        );
-        type_names.extend(names.success_alias().map(str::to_string));
-        type_names.extend(
-            names
-                .body()
-                .filter(|_| names.operation().request_body.is_some())
-                .map(str::to_string),
-        );
-    }
+    let type_names: IndexSet<String> = type_imports(schemas, &schema_types, &operation_types)
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
 
     let mut out = String::new();
     let _ = writeln!(
@@ -223,7 +260,7 @@ fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<Strin
         } else {
             &write_ctx
         };
-        let factory = factory_names.name(&naming.schema_value_name(schema_name));
+        let factory = factory_names.schema(naming, schema_name);
         let type_name = schema_types.reference_type_name(schema_name);
         write_schema_factory(
             &mut out,
@@ -238,19 +275,21 @@ fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<Strin
 
     for names in operation_types.iter() {
         let operation = names.operation();
-        for (_, type_name, schema) in names.statuses() {
-            let factory = factory_names.name(type_name);
+        for (_, declared, schema) in names.status_names() {
+            let factory = factory_names.operation(declared);
+            let type_name = &declared.name;
             let schema = schema.without_write_only();
             write_schema_factory(&mut out, &factory, type_name, None, &schema, &write_ctx)?;
             out.push('\n');
         }
-        if let Some(type_name) = names.success_alias()
-            && let Some(status_type) = names
-                .success_status()
-                .and_then(|code| names.status_type(code))
+        if let Some(alias) = names.success_alias_name()
+            && let Some((_, status_type, _)) = names
+                .status_names()
+                .find(|(code, _, _)| Some(*code) == names.success_status())
         {
-            let factory = factory_names.name(type_name);
-            let status_factory = factory_names.name(status_type);
+            let type_name = &alias.name;
+            let factory = factory_names.operation(alias);
+            let status_factory = factory_names.operation(status_type);
             let _ = writeln!(
                 out,
                 "export function {factory}(\n  overrides?: DeepPartial<{type_name}>,\n): {type_name} {{"
@@ -259,8 +298,9 @@ fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<Strin
             let _ = writeln!(out, "}}");
             out.push('\n');
         }
-        if let (Some(type_name), Some(request_body)) = (names.body(), &operation.request_body) {
-            let factory = factory_names.name(type_name);
+        if let (Some(declared), Some(request_body)) = (names.body_name(), &operation.request_body) {
+            let type_name = &declared.name;
+            let factory = factory_names.operation(declared);
             let body_ctx = if body_types_binary_as_blob(operation) {
                 &blob_ctx
             } else {
@@ -277,6 +317,60 @@ fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<Strin
     }
 
     Ok(out)
+}
+
+const PRELUDE_NAMES: [&str; 18] = [
+    "Array",
+    "Blob",
+    "Extract",
+    "Math",
+    "NonNullable",
+    "Number",
+    "Object",
+    "ReadonlyArray",
+    "Record",
+    "faker",
+    "DeepPartial",
+    "arrayOf",
+    "applyOverrides",
+    "PaginationPaths",
+    "readPath",
+    "writePath",
+    "withSyncedPagination",
+    "configureFaker",
+];
+
+fn sent_body_name<'n>(names: &'n OperationTypeNames<'_>) -> Option<&'n TypeName> {
+    names
+        .body_name()
+        .filter(|_| names.operation().request_body.is_some())
+}
+
+fn type_imports(
+    schemas: &SchemaMap,
+    schema_types: &SchemaTypeNames<'_>,
+    operation_types: &OperationTypes<'_>,
+) -> Vec<(String, Slot)> {
+    let mut imports: Vec<(String, Slot)> = schemas
+        .keys()
+        .map(|name| {
+            (
+                schema_types.reference_type_name(name),
+                Slot::Schema(name.clone()),
+            )
+        })
+        .collect();
+    for names in operation_types.iter() {
+        imports.extend(
+            names
+                .status_names()
+                .map(|(_, type_name, _)| type_name)
+                .chain(names.success_alias_name())
+                .chain(sent_body_name(names))
+                .map(|type_name| (type_name.name.clone(), type_name.slot.clone())),
+        );
+    }
+    imports
 }
 
 #[derive(Clone, Copy)]
@@ -322,7 +416,7 @@ fn write_schema_factory(
             let _ = writeln!(out, "}}");
         }
         SchemaNode::Ref { name } => {
-            let target_factory = ctx.factory_names.name(&naming.schema_value_name(name));
+            let target_factory = ctx.factory_names.schema(naming, name);
             let is_enum = matches!(schemas.get(name), Some(SchemaNode::Enum { .. }));
             if is_enum {
                 let _ = writeln!(
@@ -362,7 +456,7 @@ fn write_schema_factory(
             .with_type(Some(&item_path));
             let item_expr = match items.as_ref() {
                 SchemaNode::Ref { name } => {
-                    let item_factory = ctx.factory_names.name(&naming.schema_value_name(name));
+                    let item_factory = ctx.factory_names.schema(naming, name);
                     format!("{item_factory}()")
                 }
                 other => faker_expr(other, naming, schemas, faker_ctx),

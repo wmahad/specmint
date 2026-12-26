@@ -1,0 +1,13 @@
+openapi: 3.0.3
+info: { title: colliding names, version: "1" }
+paths: {}
+components:
+  schemas:
+    Date:
+      type: object
+      properties:
+        day: { type: string }
+    _Date:
+      type: object
+      properties:
+        inner: { $ref: "#/components/schemas/Date" }

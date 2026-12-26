@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -17,7 +17,9 @@ const manifest = JSON.parse(readFileSync(path.join(packageDir, "package.json"), 
 };
 type Step = { name?: string; id?: string; uses?: string; with?: Record<string, unknown>; env?: Record<string, string>; run?: string };
 type Job = { if?: string; env?: Record<string, string>; strategy?: { matrix: { settings: Record<string, string>[] } }; steps: Step[] };
-const workflow = parse(readFileSync(path.join(packageDir, "..", "..", ".github", "workflows", "release.yml"), "utf8")) as {
+const github = path.join(packageDir, "..", "..", ".github");
+const workflow = parse(readFileSync(path.join(github, "workflows", "release.yml"), "utf8")) as {
+  on: { pull_request: { paths: string[] } };
   env?: Record<string, string>;
   jobs: Record<string, Job>;
 };
@@ -58,6 +60,54 @@ test("macOS takes one build job and one install job, each covering both architec
   const install = job("test").steps;
   assert.ok(install.some((step) => step.with?.architecture === "${{ matrix.settings.extra_arch }}"));
   assert.ok(install.some((step) => step.env?.PLATFORM === "${{ matrix.settings.extra_platform }}" && step.run === 'bash -c "$SMOKE"'));
+});
+
+test("pull requests that change what is packaged or published run the release workflow", () => {
+  const { paths } = workflow.on.pull_request;
+  const covered = (file: string) => paths.some((pattern) => path.matchesGlob(file, pattern));
+  const sources = ["src", "scripts"].flatMap((dir) =>
+    readdirSync(path.join(packageDir, dir), { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => path.relative(path.join(packageDir, "..", ".."), path.join(entry.parentPath, entry.name)))
+      .map((file) => file.split(path.sep).join("/")),
+  );
+  const uncovered = [
+    ...sources,
+    "packages/specmint/package.json",
+    "packages/specmint/tsdown.config.mts",
+    ".cargo/config.toml",
+    ".github/workflows/release.yml",
+    ".github/zig-requirements.txt",
+    ".github/actions/setup-js/action.yml",
+    ".github/actions/setup-rust/action.yml",
+  ].filter((file) => !covered(file));
+  assert.deepEqual(uncovered, []);
+});
+
+test("every workflow job sets up Node, pnpm and Rust through the shared actions", () => {
+  const shared = ["setup-js", "setup-rust"].flatMap((name) => {
+    const source = readFileSync(path.join(github, "actions", name, "action.yml"), "utf8");
+    assert.doesNotMatch(source, /secrets\./);
+    return (parse(source) as { runs: { steps: Step[] } }).runs.steps;
+  });
+  const wrapped = shared.flatMap((step) => step.uses?.split("@")[0] ?? []);
+  assert.deepEqual(sorted(wrapped), ["Swatinem/rust-cache", "actions/setup-node", "dtolnay/rust-toolchain", "pnpm/action-setup"]);
+  for (const step of shared.filter((candidate) => candidate.uses)) {
+    assert.match(step.uses ?? "", /@(stable|v\d+\.\d+\.\d+)$/);
+  }
+  for (const file of ["ci.yml", "release.yml"]) {
+    const { jobs } = parse(readFileSync(path.join(github, "workflows", file), "utf8")) as { jobs: Record<string, Job> };
+    for (const [name, { steps }] of Object.entries(jobs)) {
+      const repeated = steps.filter(
+        (step) => wrapped.includes(step.uses?.split("@")[0] ?? "") || step.run === "pnpm install --frozen-lockfile",
+      );
+      assert.deepEqual(repeated, [], `${file} job ${name} repeats a shared setup step`);
+      const local = steps.findIndex((step) => step.uses?.startsWith("./"));
+      if (local !== -1) {
+        assert.ok(steps.slice(0, local).some((step) => step.uses?.startsWith("actions/checkout@")), `${file} job ${name}`);
+      }
+    }
+  }
 });
 
 test("changesets/action is given its v2 input names", () => {
@@ -223,4 +273,25 @@ test("a partial publish is finished only from the commit that started it", posix
   assert.notEqual(moved.status, 0);
   assert.equal(moved.published, "");
   assert.match(moved.stderr, /Re-run the original release run/);
+});
+
+test("publish hands npm each tarball as an absolute file path, not a git shorthand", posix, () => {
+  withTempDir((dir) => {
+    const work = path.join(dir, "work");
+    mkdirSync(path.join(work, "tarballs", "package"), { recursive: true });
+    writeFileSync(path.join(work, "tarballs", "package", "package.json"), JSON.stringify({ name: "@specmint/darwin-arm64", version: "0.1.0" }));
+    const made = spawnSync("tar", ["-czf", "specmint-darwin-arm64-0.1.0.tgz", "package"], { cwd: path.join(work, "tarballs") });
+    assert.equal(made.status, 0, String(made.stderr));
+    const calls = path.join(dir, "calls");
+    stub(dir, "npm", `if [ "$1" = view ]; then ${notFound}; fi\necho "$@" >> "${calls}"`);
+    const result = spawnSync(process.execPath, [path.join(packageDir, "scripts", "npm-release.mts"), "publish", "tarballs/specmint-darwin-arm64-0.1.0.tgz"], {
+      cwd: work,
+      encoding: "utf8",
+      env: stubbedEnv(dir, { GITHUB_SHA: "abc" }),
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const published = readFileSync(calls, "utf8").trim().split(" ");
+    assert.equal(published[0], "publish");
+    assert.equal(published[1], path.join(realpathSync(work), "tarballs", "specmint-darwin-arm64-0.1.0.tgz"));
+  });
 });

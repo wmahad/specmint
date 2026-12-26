@@ -211,3 +211,160 @@ fn a_spec_with_only_notes_is_valid() {
     assert!(report.is_valid());
     assert_eq!(report.notes, notes_spec_notes());
 }
+
+fn collision_problem() -> SpecProblem {
+    SpecProblem {
+        message: "schemas `Date` and `_Date` both name the identifier `_Date`; `_Date` is emitted as `_Date_2`".into(),
+        location: r#"components.schemas["_Date"]"#.into(),
+    }
+}
+
+#[test]
+fn validate_reports_schema_names_that_collide_as_spec_problems() {
+    let (_dir, config_path) = project("colliding-names.openapi.yaml", serde_json::json!({}));
+    let with_config = validate(ValidateOptions {
+        config: Some(ConfigSource::Path(config_path.clone())),
+        input: None,
+        cache_dir_without_config: PathBuf::from("unused"),
+        plugins: specmint_plugins::builtin(),
+    })
+    .unwrap();
+    assert!(!with_config.is_valid());
+    assert_eq!(with_config.problems, vec![collision_problem()]);
+
+    let cache = tempdir().unwrap();
+    let without_config = validate(ValidateOptions {
+        config: None,
+        input: Some(
+            fixture("colliding-names.openapi.yaml")
+                .display()
+                .to_string(),
+        ),
+        cache_dir_without_config: cache.path().to_path_buf(),
+        plugins: specmint_plugins::builtin(),
+    })
+    .unwrap();
+    assert_eq!(without_config.problems, vec![collision_problem()]);
+
+    assert_eq!(
+        run(&config_path).unwrap().problems,
+        vec![collision_problem()]
+    );
+}
+
+#[test]
+fn validate_reports_names_that_collide_only_in_a_plugins_configured_naming() {
+    let dir = tempdir().unwrap();
+    let spec = dir.path().join("spec.yaml");
+    std::fs::write(
+        &spec,
+        r##"openapi: 3.0.3
+info: { title: configured, version: "1" }
+paths: {}
+components:
+  schemas:
+    Pet: { type: object, properties: { id: { type: string } } }
+    APet: { type: object, properties: { id: { type: string } } }
+"##,
+    )
+    .unwrap();
+    let config = serde_json::json!({
+        "input": spec,
+        "cache": { "dir": dir.path().join("cache") },
+        "output": { "path": dir.path().join("gen") },
+        "plugins": {
+            "ts": true,
+            "faker": {
+                "overrides": [
+                    { "match": { "kind": "schemaName", "pattern": "^Pet$" }, "naming": { "prefix": "createA" } }
+                ]
+            }
+        }
+    });
+    let config_path = dir.path().join("specmint.config.json");
+    std::fs::write(&config_path, config.to_string()).unwrap();
+
+    let report = validate(ValidateOptions {
+        config: Some(ConfigSource::Path(config_path.clone())),
+        input: None,
+        cache_dir_without_config: PathBuf::from("unused"),
+        plugins: specmint_plugins::builtin(),
+    })
+    .unwrap();
+    assert_eq!(
+        report.problems,
+        vec![SpecProblem {
+            message: "schemas `Pet` and `APet` both name the identifier `createAPet`; `APet` is emitted as `APet_2`".into(),
+            location: r#"components.schemas["APet"]"#.into(),
+        }]
+    );
+    assert_eq!(run(&config_path).unwrap().problems, report.problems);
+}
+
+fn validated(yaml: &str, plugins: Option<serde_json::Value>) -> specmint::Result<Vec<String>> {
+    let dir = tempdir().unwrap();
+    let spec = dir.path().join("spec.yaml");
+    std::fs::write(&spec, yaml).unwrap();
+    let config_path = dir.path().join("specmint.config.json");
+    let with_config = plugins.is_some();
+    if let Some(plugins) = plugins {
+        let config = serde_json::json!({
+            "input": spec,
+            "cache": { "dir": dir.path().join("cache") },
+            "output": { "path": dir.path().join("gen") },
+            "plugins": plugins,
+        });
+        std::fs::write(&config_path, config.to_string()).unwrap();
+    }
+    let report = validate(ValidateOptions {
+        config: with_config.then_some(ConfigSource::Path(config_path)),
+        input: (!with_config).then(|| spec.display().to_string()),
+        cache_dir_without_config: dir.path().join("cache"),
+        plugins: specmint_plugins::builtin(),
+    })?;
+    Ok(report
+        .problems
+        .into_iter()
+        .map(|problem| problem.message)
+        .collect())
+}
+
+const TWIN_OPERATIONS: &str = r##"openapi: 3.0.3
+info: { title: twins, version: "1" }
+paths:
+  /a:
+    get: { operationId: get_pet, responses: { "204": { description: none } } }
+  /b:
+    get: { operationId: getPet, responses: { "204": { description: none } } }
+"##;
+
+#[test]
+fn validate_without_a_config_reports_operation_names_that_collide() {
+    let problems = validated(TWIN_OPERATIONS, None).unwrap();
+    assert!(
+        problems.iter().any(|problem| problem.contains(
+            "the msw handler of operation `get_pet` and the msw handler of operation `getPet`"
+        )),
+        "{problems:?}"
+    );
+}
+
+#[test]
+fn a_naming_that_gives_one_schema_two_equal_names_in_a_file_is_a_config_error() {
+    let yaml = r##"openapi: 3.0.3
+info: { title: clash, version: "1" }
+paths: {}
+components:
+  schemas:
+    Pet: { type: object, properties: { id: { type: string } } }
+"##;
+    let plugins = serde_json::json!({
+        "ts": true,
+        "faker": { "naming": { "prefix": "" } },
+    });
+    let error = validated(yaml, Some(plugins)).unwrap_err().to_string();
+    assert!(
+        error.contains("schema `Pet` two declarations named `Pet`"),
+        "{error}"
+    );
+}

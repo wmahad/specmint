@@ -11,11 +11,12 @@ use specmint::config::{
 };
 use specmint::error::Result;
 use specmint::naming::{
-    AffixNames, AffixOverride, apply_affix_rule, is_identifier_name, property_key, quote,
+    AffixNames, AffixOverride, Declaration, Naming, Scope, Slot, apply_affix_rule_with_suffix,
+    is_identifier_name, property_key, quote,
 };
 use specmint::plugin::{ActiveDependency, OutputFile, Plugin, PluginContext};
 use specmint_plugin_faker::FakerOptions;
-use specmint_plugin_ts::{OperationTypes, TsOptions};
+use specmint_plugin_ts::{OperationTypeNames, OperationTypes, TsOptions, TypeName};
 
 pub struct MswPlugin;
 
@@ -41,9 +42,66 @@ pub struct HandlerNames(AffixNames);
 
 impl HandlerNames {
     pub fn name(&self, operation_id: &str) -> String {
-        apply_affix_rule(operation_id, &self.0.rule_for(operation_id))
+        self.suffixed(operation_id, "")
+    }
+
+    fn declared(&self, naming: &Naming, index: usize, operation_id: &str) -> String {
+        self.suffixed(operation_id, &naming.dedupe(&handler_slot(index)))
+    }
+
+    fn suffixed(&self, operation_id: &str, dedupe: &str) -> String {
+        apply_affix_rule_with_suffix(operation_id, dedupe, &self.0.rule_for(operation_id))
     }
 }
+
+fn handler_slot(index: usize) -> Slot {
+    Slot::operation(index, "msw handler")
+}
+
+fn response_alias(naming: &Naming, handler: &str, code: &str) -> String {
+    format!("{handler}Response{}", naming.status_code_name(code))
+}
+
+fn type_imports<'t>(names: &'t OperationTypeNames<'_>) -> impl Iterator<Item = &'t TypeName> {
+    names
+        .status_names()
+        .map(|(_, type_name, _)| type_name)
+        .chain(names.success_alias_name())
+}
+
+fn success_status_type<'t>(names: &'t OperationTypeNames<'_>) -> Option<&'t TypeName> {
+    let success = names.success_status()?;
+    names
+        .status_names()
+        .find(|(code, _, _)| *code == success)
+        .map(|(_, type_name, _)| type_name)
+}
+
+fn success_type<'t>(names: &'t OperationTypeNames<'_>) -> Option<&'t TypeName> {
+    names
+        .success_alias_name()
+        .or_else(|| success_status_type(names))
+}
+
+const PRELUDE_NAMES: [&str; 17] = [
+    "Array",
+    "Number",
+    "Object",
+    "Parameters",
+    "Promise",
+    "Response",
+    "delay",
+    "http",
+    "HttpResponse",
+    "HttpHandler",
+    "Resolver",
+    "HandlerOptions",
+    "HandlerUrlOptions",
+    "HandlerInput",
+    "isResolver",
+    "isHandlerOptions",
+    "normalizeHandlerInput",
+];
 
 fn default_naming() -> AffixNamingRule {
     AffixNamingRule {
@@ -138,6 +196,45 @@ impl Plugin for MswPlugin {
         )])
     }
 
+    fn declared_names(&self, ctx: &PluginContext<'_>) -> Result<Vec<Declaration>> {
+        let options = MswOptions::from_config(ctx.config)?;
+        let handler_names = options.handler_names()?;
+        let factory_names = FakerOptions::from_config(ctx.config)?.names()?;
+        let scope = Scope::File(options.output.path.clone());
+        let mut declarations = Vec::new();
+        let mut declare = |name: String, slot: Slot| {
+            declarations.push(Declaration::new(scope.clone(), name, slot));
+        };
+        for name in PRELUDE_NAMES {
+            declare(name.to_string(), Slot::Reserved);
+        }
+        if options.handlers && !ctx.spec.operations.is_empty() {
+            declare("createHandlers".to_string(), Slot::Reserved);
+            declare("handlers".to_string(), Slot::Reserved);
+        }
+        let operation_types = OperationTypes::new(ctx.naming, ctx.spec);
+        for (index, names) in operation_types.iter().enumerate() {
+            let operation = names.operation();
+            for type_name in type_imports(names) {
+                declare(type_name.name.clone(), type_name.slot.clone());
+            }
+            if options.parser == MswParser::Faker
+                && let Some(success) = success_type(names)
+            {
+                declare(factory_names.operation(success), success.slot.clone());
+            }
+            let handler = handler_names.declared(ctx.naming, index, &operation.operation_id);
+            declare(handler.clone(), handler_slot(index));
+            for code in operation.responses.keys() {
+                declare(
+                    response_alias(ctx.naming, &handler, code),
+                    handler_slot(index),
+                );
+            }
+        }
+        Ok(declarations)
+    }
+
     fn generate(&self, ctx: &PluginContext<'_>) -> Result<Vec<OutputFile>> {
         let options = MswOptions::from_config(ctx.config)?;
         let body = render_msw(ctx, &options)?;
@@ -158,31 +255,24 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
     let factory_names = factories.names()?;
     let handler_names_for = msw_cfg.handler_names()?;
 
-    let mut type_imports: IndexSet<String> = IndexSet::new();
+    let mut imported_types: IndexSet<String> = IndexSet::new();
     let mut factory_imports: IndexSet<String> = IndexSet::new();
     let mut handler_names: Vec<String> = Vec::new();
 
     let operation_types = OperationTypes::new(naming, spec);
     for names in operation_types.iter() {
-        type_imports.extend(
-            names
-                .statuses()
-                .map(|(_, type_name, _)| type_name.to_string()),
-        );
-        if let Some(success) = names.success_data_type() {
-            if use_faker {
-                factory_imports.insert(factory_names.name(success));
-            }
-            type_imports.insert(success.to_string());
+        imported_types.extend(type_imports(names).map(|type_name| type_name.name.clone()));
+        if use_faker && let Some(success) = success_type(names) {
+            factory_imports.insert(factory_names.operation(success));
         }
     }
 
     let mut out = String::new();
     let _ = writeln!(out, "import {{ delay, http, HttpResponse }} from 'msw';");
     let _ = writeln!(out, "import type {{ HttpHandler }} from 'msw';");
-    if !type_imports.is_empty() {
+    if !imported_types.is_empty() {
         let _ = writeln!(out, "import type {{");
-        for name in &type_imports {
+        for name in &imported_types {
             let _ = writeln!(out, "  {name},");
         }
         let _ = writeln!(out, "}} from {};", quote(&types_file));
@@ -198,9 +288,9 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
     out.push_str(PRELUDE);
     out.push('\n');
 
-    for names in operation_types.iter() {
+    for (index, names) in operation_types.iter().enumerate() {
         let op = names.operation();
-        let handler = handler_names_for.name(&op.operation_id);
+        let handler = handler_names_for.declared(naming, index, &op.operation_id);
         handler_names.push(handler.clone());
         let method = op.method.to_ascii_lowercase();
         let http_method = msw_http_method(&method);
@@ -210,19 +300,19 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
         let primary = names
             .success_status()
             .map(|code| (code, &op.responses[code]));
-        let success_type = names.success_data_type();
+        let success_data_type = names.success_data_type();
         let success_factory = primary.and_then(|(_code, schema)| {
             if matches!(schema, SchemaNode::Unknown { .. }) {
                 None
             } else {
-                success_type.map(|t| factory_names.name(t))
+                self::success_type(names).map(|t| factory_names.operation(t))
             }
         });
 
         let success_ty = if matches!(primary.map(|(_, s)| s), Some(SchemaNode::Unknown { .. })) {
             "unknown".into()
         } else {
-            success_type.unwrap_or("unknown").to_string()
+            success_data_type.unwrap_or("unknown").to_string()
         };
         let status_lit = {
             let mut parts: Vec<&str> = op
@@ -357,11 +447,8 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
             } else {
                 format!(".{code}")
             };
-            let helper_status = naming.status_code_name(code);
-            let _ = writeln!(
-                out,
-                "export const {handler}Response{helper_status} = {handler}.response{access};"
-            );
+            let alias = response_alias(naming, &handler, code);
+            let _ = writeln!(out, "export const {alias} = {handler}.response{access};");
         }
         let _ = writeln!(out, "{handler}.path = {configured_url};");
         let _ = writeln!(out, "{handler}.method = {} as const;", quote(&method));

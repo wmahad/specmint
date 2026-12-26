@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
@@ -13,7 +12,10 @@ use specmint::config::{
     AffixNamingPatch, AffixNamingRule, CaseStyle, Config, OutputConfig, OverrideKind, PluginOutput,
 };
 use specmint::error::{Error, Result};
-use specmint::naming::{AffixNames, AffixOverride, apply_affix_rule, property_key, quote};
+use specmint::naming::{
+    AffixNames, AffixOverride, Declaration, Naming, Scope, Slot, apply_affix_rule_with_suffix,
+    property_key, quote,
+};
 use specmint::plugin::{OutputFile, Plugin, PluginContext};
 use specmint::write::{import_between, import_specifier};
 use specmint_plugin_ts::{
@@ -98,6 +100,36 @@ const EXTENSION_PLACEHOLDER: &str = "{{ext}}";
 
 const BARREL_NAME: &str = "index";
 
+fn barrel_runtime_exports() -> impl Iterator<Item = &'static str> {
+    RUNTIME
+        .iter()
+        .filter(|(file, _)| matches!(*file, "client.ts" | "types.ts"))
+        .flat_map(|(_, source)| source.lines())
+        .filter_map(|line| line.strip_prefix("export "))
+        .flat_map(exported_names)
+}
+
+fn exported_names(declaration: &'static str) -> Vec<&'static str> {
+    let braces = declaration
+        .strip_prefix("type {")
+        .or_else(|| declaration.strip_prefix('{'));
+    if let Some(list) = braces {
+        return list
+            .split('}')
+            .next()
+            .unwrap_or_default()
+            .split(',')
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .collect();
+    }
+    let mut words = declaration.split(|c: char| !c.is_alphanumeric() && c != '_');
+    match words.next() {
+        Some("type" | "const" | "function" | "class") => words.next().into_iter().collect(),
+        _ => Vec::new(),
+    }
+}
+
 const RUNTIME_TYPE_IMPORTS: [&str; 3] = ["Options", "RequestResult", "Unwrappable"];
 const RUNTIME_VALUE_IMPORTS: [&str; 3] = ["client", "resolveThrowOnError", "withUnwrap"];
 
@@ -142,25 +174,29 @@ pub struct FunctionNames(AffixNames);
 
 impl FunctionNames {
     pub fn name(&self, operation_id: &str) -> String {
-        apply_affix_rule(operation_id, &self.0.rule_for(operation_id))
+        self.suffixed(operation_id, "")
     }
 
-    fn assign(&self, operations: &[&OperationNode]) -> Vec<String> {
-        let mut taken = HashSet::from([BARREL_NAME.to_string()]);
-        operations
-            .iter()
-            .map(|operation| {
-                let wanted = self.name(&operation.operation_id);
-                let mut name = wanted.clone();
-                let mut counter = 2;
-                while !taken.insert(name.to_ascii_lowercase()) {
-                    name = format!("{wanted}{counter}");
-                    counter += 1;
-                }
-                name
-            })
-            .collect()
+    fn declared(&self, naming: &Naming, index: usize, operation_id: &str) -> String {
+        self.suffixed(operation_id, &naming.dedupe(&function_slot(index)))
     }
+
+    fn suffixed(&self, operation_id: &str, dedupe: &str) -> String {
+        apply_affix_rule_with_suffix(operation_id, dedupe, &self.0.rule_for(operation_id))
+    }
+}
+
+fn function_slot(index: usize) -> Slot {
+    Slot::operation(index, "client function")
+}
+
+fn generated_operations<'t, 'a>(
+    operation_types: &'t OperationTypes<'a>,
+) -> impl Iterator<Item = (usize, &'t OperationTypeNames<'a>)> {
+    operation_types
+        .iter()
+        .enumerate()
+        .filter(|(_, types)| !cannot_be_fetched(types.operation()))
 }
 
 impl ClientOptions {
@@ -326,8 +362,40 @@ impl Plugin for ClientPlugin {
         Ok(files)
     }
 
-    fn warnings(&self, ctx: &PluginContext<'_>, _selected: &[&str]) -> Result<Vec<String>> {
+    fn declared_names(&self, ctx: &PluginContext<'_>) -> Result<Vec<Declaration>> {
         let options = ClientOptions::from_config(ctx.config)?;
+        let names = options.function_names()?;
+        let barrel = Scope::File(options.file("index.ts"));
+        let file_names = Scope::FileNames(options.file(""));
+        let mut declarations = vec![Declaration::new(
+            file_names.clone(),
+            BARREL_NAME,
+            Slot::Reserved,
+        )];
+        declarations.extend(
+            barrel_runtime_exports()
+                .map(|name| Declaration::new(barrel.clone(), name, Slot::Reserved)),
+        );
+        let operation_types = OperationTypes::new(ctx.naming, ctx.spec);
+        for (index, types) in generated_operations(&operation_types) {
+            let name = names.declared(ctx.naming, index, &types.operation().operation_id);
+            let slot = function_slot(index);
+            let file = Scope::File(options.file(&format!("{name}.ts")));
+            declarations.push(Declaration::new(barrel.clone(), &name, slot.clone()));
+            declarations.push(Declaration::new(file_names.clone(), &name, slot.clone()));
+            declarations.push(Declaration::new(file.clone(), &name, slot));
+            for type_name in [types.options_name(), types.responses_name()] {
+                declarations.push(Declaration::new(
+                    file.clone(),
+                    &type_name.name,
+                    type_name.slot.clone(),
+                ));
+            }
+        }
+        Ok(declarations)
+    }
+
+    fn warnings(&self, ctx: &PluginContext<'_>, _selected: &[&str]) -> Result<Vec<String>> {
         let strip_readonly = TsOptions::from_config(ctx.config)?.strip_readonly;
         let mut warnings: Vec<String> = ctx
             .spec
@@ -348,15 +416,8 @@ impl Plugin for ClientPlugin {
             .iter()
             .filter(|operation| !cannot_be_fetched(operation))
             .collect();
-        let names = options.function_names()?;
-        for (operation, name) in operations.iter().zip(names.assign(&operations)) {
+        for operation in operations {
             let id = &operation.operation_id;
-            let wanted = names.name(id);
-            if name != wanted {
-                warnings.push(format!(
-                    "the client function for {id} is named {name}, because {wanted} is not available"
-                ));
-            }
             if operation.request_body.is_some() && !sends_body(operation) {
                 warnings.push(format!(
                     "the client sends no body with a {} request, so the request body of {id} is not sent",
@@ -421,13 +482,8 @@ impl Plugin for ClientPlugin {
         let operation_types = OperationTypes::new(ctx.naming, ctx.spec);
         let mut barrel = String::new();
         let index = options.file("index.ts");
-        let generated: Vec<&OperationTypeNames<'_>> = operation_types
-            .iter()
-            .filter(|types| !cannot_be_fetched(types.operation()))
-            .collect();
-        let operations: Vec<&OperationNode> =
-            generated.iter().map(|types| types.operation()).collect();
-        for (types, name) in generated.iter().zip(names.assign(&operations)) {
+        for (position, types) in generated_operations(&operation_types) {
+            let name = names.declared(ctx.naming, position, &types.operation().operation_id);
             let file = options.file(&format!("{name}.ts"));
             let _ = writeln!(
                 barrel,
@@ -629,31 +685,6 @@ fn render_operation(
     ts_file: &str,
 ) -> String {
     let operation = types.operation();
-    let local = |import: &str| {
-        if import == name {
-            format!(
-                "specmint{}{}",
-                import[..1].to_ascii_uppercase(),
-                &import[1..]
-            )
-        } else {
-            import.to_string()
-        }
-    };
-    let imports = |list: &[&str]| {
-        list.iter()
-            .map(|import| {
-                let alias = local(import);
-                if alias == *import {
-                    alias
-                } else {
-                    format!("{import} as {alias}")
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    let client = local("client");
     let options_type = types.options();
     let responses = types.responses();
     let options_required = operation.request_body_required && operation.request_body.is_some()
@@ -662,13 +693,13 @@ fn render_operation(
             .iter()
             .any(|p| p.required && p.location != ParameterLocation::Cookie);
     let default = if options_required { "" } else { " = {}" };
-    let result = format!("{}<{responses}, ThrowOnError>", local("RequestResult"));
+    let result = format!("RequestResult<{responses}, ThrowOnError>");
 
     let mut out = String::new();
     let _ = writeln!(
         out,
         "import type {{ {} }} from {};",
-        imports(&RUNTIME_TYPE_IMPORTS),
+        RUNTIME_TYPE_IMPORTS.join(", "),
         quote(runtime)
     );
     let _ = writeln!(
@@ -679,7 +710,7 @@ fn render_operation(
     let _ = writeln!(
         out,
         "import {{ {} }} from {};",
-        imports(&RUNTIME_VALUE_IMPORTS),
+        RUNTIME_VALUE_IMPORTS.join(", "),
         quote(runtime)
     );
     out.push('\n');
@@ -689,16 +720,15 @@ fn render_operation(
     );
     let _ = writeln!(
         out,
-        "  options: {}<{options_type}, ThrowOnError>{default},",
-        local("Options")
+        "  options: Options<{options_type}, ThrowOnError>{default},"
     );
-    let _ = writeln!(out, "): {}<{result}> {{", local("Unwrappable"));
+    let _ = writeln!(out, "): Unwrappable<{result}> {{");
     let _ = writeln!(
         out,
-        "  const {{ client: apiClient = {client}, ...config }} = options;"
+        "  const {{ client: apiClient = client, ...config }} = options;"
     );
     out.push('\n');
-    let _ = writeln!(out, "  return {}<{result}>(", local("withUnwrap"));
+    let _ = writeln!(out, "  return withUnwrap<{result}>(");
     let _ = writeln!(out, "    apiClient<{responses}, ThrowOnError>({{");
     let _ = writeln!(
         out,
@@ -727,8 +757,7 @@ fn render_operation(
     }
     let _ = writeln!(
         out,
-        "      throwOnError: {}(config.throwOnError, true),",
-        local("resolveThrowOnError")
+        "      throwOnError: resolveThrowOnError(config.throwOnError, true),"
     );
     let _ = writeln!(out, "    }}),");
     let _ = writeln!(out, "  );");

@@ -2,7 +2,9 @@ use std::collections::BTreeMap;
 
 use crate::adapter::{ParsedSpec, parse_openapi, propagate_discriminators};
 use crate::config::Config;
-use crate::plugin::{Plugin, run_plugin, run_plugin_as_written};
+use crate::plugin::{
+    Plugin, naming_for, run_plugin_as_written_with_naming, run_plugin_with_naming,
+};
 
 pub const TINY: &str = include_str!("../tests/fixtures/tiny.openapi.yaml");
 pub const PARITY: &str = include_str!("../tests/fixtures/parity.openapi.yaml");
@@ -31,9 +33,10 @@ pub fn files(
     spec: &ParsedSpec,
     config: &Config,
 ) -> BTreeMap<String, String> {
+    let naming = naming_for(plugins.iter().copied(), config, spec).unwrap();
     let mut files = BTreeMap::new();
     for plugin in plugins {
-        for file in run_plugin(*plugin, config, spec).unwrap() {
+        for file in run_plugin_with_naming(*plugin, config, spec, &naming).unwrap() {
             files.insert(
                 file.relative_path.to_string_lossy().replace('\\', "/"),
                 file.contents,
@@ -48,9 +51,10 @@ pub fn written_files(
     spec: &ParsedSpec,
     config: &Config,
 ) -> BTreeMap<String, String> {
+    let naming = naming_for(plugins.iter().copied(), config, spec).unwrap();
     let mut files = BTreeMap::new();
     for plugin in plugins {
-        for file in run_plugin_as_written(*plugin, config, spec).unwrap() {
+        for file in run_plugin_as_written_with_naming(*plugin, config, spec, &naming).unwrap() {
             files.insert(
                 file.relative_path.to_string_lossy().replace('\\', "/"),
                 file.contents,

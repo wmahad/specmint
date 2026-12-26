@@ -1,6 +1,5 @@
 use serde_json::json;
-use specmint::config::NamingConfig;
-use specmint::naming::Naming;
+use specmint::plugin::naming_for;
 use specmint::testing::{config, one_file, one_file_with_defaults, spec};
 use specmint_plugin_ts::{OperationTypes, TsPlugin};
 
@@ -207,7 +206,7 @@ paths:
 }
 
 #[test]
-fn options_and_responses_named_like_a_schema_get_a_number() {
+fn options_and_responses_named_like_a_schema_get_a_suffix() {
     let spec = spec(
         r#"
 openapi: 3.0.3
@@ -226,15 +225,20 @@ components:
     );
     let types = one_file(&TsPlugin, &spec, &config(json!({})));
 
-    let naming = Naming::new(NamingConfig::default()).unwrap();
+    let naming = naming_for(
+        [&TsPlugin as &dyn specmint::plugin::Plugin],
+        &config(json!({ "plugins": { "ts": true } })),
+        &spec,
+    )
+    .unwrap();
     let operation_types = OperationTypes::new(&naming, &spec);
     let names = operation_types.iter().next().unwrap();
-    assert_eq!(names.options(), "ListPetsOptions2");
-    assert_eq!(names.responses(), "ListPetsResponses2");
+    assert_eq!(names.options(), "ListPetsOptions_2");
+    assert_eq!(names.responses(), "ListPetsResponses_2");
     assert_eq!(types.matches("export type ListPetsOptions =").count(), 1);
     assert!(
-        types.contains("export type ListPetsOptions2 = {")
-            && types.contains("export type ListPetsResponses2 = {"),
+        types.contains("export type ListPetsOptions_2 = {")
+            && types.contains("export type ListPetsResponses_2 = {"),
         "{types}"
     );
 }
@@ -332,7 +336,7 @@ fn content_types_that_differ_only_in_parameters_get_numbered_names() {
 
     assert!(
         types.contains("export type GetThingStatus200Json = Thing;")
-            && types.contains("export type GetThingStatus200Json2 = Thing;"),
+            && types.contains("export type GetThingStatus200Json_2 = Thing;"),
         "{types}"
     );
 }
@@ -585,7 +589,7 @@ components:
 
     let parsed = spec(yaml);
     let cfg = config(json!({ "plugins": { "ts": true } }));
-    let naming = Naming::new(cfg.naming.clone()).unwrap();
+    let naming = naming_for([&TsPlugin as &dyn specmint::plugin::Plugin], &cfg, &parsed).unwrap();
     let ctx = specmint::plugin::PluginContext {
         config: &cfg,
         naming: &naming,

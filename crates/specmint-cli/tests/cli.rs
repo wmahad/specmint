@@ -234,3 +234,25 @@ fn validate_without_a_config_has_no_plugin_warnings() {
     assert_eq!(result.code, Some(0));
     assert_eq!(result.stderr, FLAG_NOTE);
 }
+
+const COLLISION: &str = r#"schemas `Date` and `_Date` both name the identifier `_Date`; `_Date` is emitted as `_Date_2` (at components.schemas["_Date"])"#;
+
+#[test]
+fn validate_reports_schema_names_that_collide_as_spec_problems_with_or_without_a_config() {
+    let dir = project("colliding-names.openapi.yaml", "true");
+
+    let with_config = run(dir.path(), &["validate"]);
+    assert_eq!(with_config.code, Some(1));
+    assert_eq!(
+        with_config.stderr,
+        format!("error: {COLLISION}\nspecmint: spec.yaml has 1 problem(s)\n")
+    );
+
+    let without_config = run(dir.path(), &["validate", "spec.yaml"]);
+    assert_eq!(without_config.code, Some(1));
+    assert_eq!(without_config.stderr, with_config.stderr);
+
+    let generated = run(dir.path(), &["generate", "--force"]);
+    assert_eq!(generated.code, Some(0));
+    assert_eq!(generated.stderr, format!("warning: {COLLISION}\n"));
+}

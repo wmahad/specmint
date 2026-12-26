@@ -287,7 +287,7 @@ fn ref_factory_call(
     schemas: &SchemaMap,
     factory_names: &FactoryNames,
 ) -> String {
-    let factory = factory_names.name(&naming.schema_value_name(schema_name));
+    let factory = factory_names.schema(naming, schema_name);
     match schemas.get(schema_name) {
         Some(SchemaNode::Enum { .. }) => format!("{factory}()"),
         Some(SchemaNode::Ref { name }) => ref_factory_call(name, naming, schemas, factory_names),
@@ -331,7 +331,7 @@ fn tag_entry(
         let SchemaNode::Ref { name } = item else {
             return None;
         };
-        let factory = ctx.factory_names.name(&naming.schema_value_name(name));
+        let factory = ctx.factory_names.schema(naming, name);
         return Some(TagEntry::Assert(format!(
             "ReturnType<typeof {factory}> & {{ {}: {} }}",
             property_key(property),
