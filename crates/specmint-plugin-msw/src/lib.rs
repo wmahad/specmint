@@ -414,7 +414,7 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
                         continue;
                     }
                     (Some(ExampleBody::Typed(example)), _) => {
-                        Some(format!("({example} as {type_name})"))
+                        Some(format!("({example} as unknown as {type_name})"))
                     }
                     (None, Some(factory_type)) => {
                         let factory = factory_names.operation(factory_type);
@@ -458,7 +458,7 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
                     } else {
                         let fallback = match &plan.example {
                             Some(ExampleBody::Typed(example)) => {
-                                Some(format!("({example} as {type_name})"))
+                                Some(format!("({example} as unknown as {type_name})"))
                             }
                             _ => plan.sends_json().then(|| "null".to_string()),
                         };
