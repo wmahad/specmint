@@ -282,7 +282,15 @@ fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<Strin
     Ok(out)
 }
 
-const PRELUDE_NAMES: [&str; 9] = [
+const PRELUDE_NAMES: [&str; 17] = [
+    "Array",
+    "Extract",
+    "Math",
+    "NonNullable",
+    "Number",
+    "Object",
+    "ReadonlyArray",
+    "Record",
     "faker",
     "DeepPartial",
     "arrayOf",

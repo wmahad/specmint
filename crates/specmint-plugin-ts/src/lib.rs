@@ -250,6 +250,8 @@ pub enum EnumShape {
 
 const AS_CONST_TYPE_SUFFIX: &str = "Key";
 
+const GLOBALS_IN_TYPES: [&str; 2] = ["Blob", "Record"];
+
 pub struct SchemaTypeNames<'a> {
     pub naming: &'a Naming,
     styles: &'a TypeStyles,
@@ -1032,6 +1034,9 @@ impl Plugin for TsPlugin {
         let mut declare = |name: String, slot: &Slot| {
             declarations.push(Declaration::new(scope.clone(), name, slot.clone()));
         };
+        for global in GLOBALS_IN_TYPES {
+            declare(global.to_string(), &Slot::Reserved);
+        }
         for (name, schema) in &ctx.spec.schemas {
             let slot = Slot::Schema(name.clone());
             let type_name = ctx.naming.schema_type_name(name);

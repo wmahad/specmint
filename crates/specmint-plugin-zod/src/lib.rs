@@ -118,6 +118,8 @@ fn default_output() -> PluginOutput {
     PluginOutput::new("zod.ts")
 }
 
+const RESERVED_NAMES: [&str; 4] = ["z", "Blob", "Record", "RegExp"];
+
 const ZOD_PACKAGE_PATHS: [&str; 2] = ["zod", "zod/mini"];
 
 fn default_import_path() -> String {
@@ -198,7 +200,10 @@ impl Plugin for ZodPlugin {
     fn declared_names(&self, ctx: &PluginContext<'_>) -> Result<Vec<Declaration>> {
         let options = ZodOptions::from_config(ctx.config)?;
         let scope = Scope::File(options.output.path.clone());
-        let mut declarations = vec![Declaration::new(scope.clone(), "z", Slot::Reserved)];
+        let mut declarations: Vec<Declaration> = RESERVED_NAMES
+            .iter()
+            .map(|name| Declaration::new(scope.clone(), *name, Slot::Reserved))
+            .collect();
         for name in ctx.spec.schemas.keys() {
             let slot = Slot::Schema(name.clone());
             declarations.push(Declaration::new(

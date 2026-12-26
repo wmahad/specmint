@@ -103,6 +103,37 @@ const cases: { title: string; paths: string[]; schemas: string[]; originals: str
     ],
   },
   {
+    title: "schemas named after globals the generated code relies on",
+    paths: [get("getThing", "thing", '{ $ref: "#/components/schemas/Holder" }'), `
+  /file:
+    get:
+      operationId: getFile
+      responses:
+        "200": { description: ok, content: { application/octet-stream: { schema: { type: string, format: binary } } } }`],
+    schemas: [
+      ...["Record", "Partial", "Pick", "Omit", "Array", "ReadonlyArray", "Promise", "Blob", "Date", "Extract", "NonNullable", "Response", "Request", "Headers", "FormData", "URLSearchParams", "JSON", "Object", "Number", "String", "Error", "RegExp", "Math", "Parameters"].map(object),
+      `
+    Holder:
+      type: object
+      properties:
+        map: { type: object, additionalProperties: { type: string } }
+        record: { $ref: "#/components/schemas/Record" }
+        extract: { $ref: "#/components/schemas/Extract" }
+        nonNullable: { $ref: "#/components/schemas/NonNullable" }
+        readonlyArray: { $ref: "#/components/schemas/ReadonlyArray" }
+        blob: { $ref: "#/components/schemas/Blob" }
+        regExp: { $ref: "#/components/schemas/RegExp" }
+        code: { type: string, pattern: "^[a-z]+$" }
+        tags: { type: array, items: { type: string, enum: [a, b] } }
+        rating: { type: number, multipleOf: 0.25, minimum: 0, maximum: 1 }
+        both: { allOf: [{ $ref: "#/components/schemas/Record" }, { $ref: "#/components/schemas/Pick" }] }`,
+    ],
+    originals: ["Record", "Blob", "Extract", "NonNullable", "ReadonlyArray"].map((name) => [
+      `the generated code's own \`${name}\``,
+      `schema \`${name}\``,
+    ]),
+  },
+  {
     title: "a client function and the barrel file",
     paths: [get("index")],
     schemas: [],

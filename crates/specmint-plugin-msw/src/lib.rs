@@ -83,7 +83,13 @@ fn success_type<'t>(names: &'t OperationTypeNames<'_>) -> Option<&'t TypeName> {
         .or_else(|| success_status_type(names))
 }
 
-const PRELUDE_NAMES: [&str; 11] = [
+const PRELUDE_NAMES: [&str; 17] = [
+    "Array",
+    "Number",
+    "Object",
+    "Parameters",
+    "Promise",
+    "Response",
     "delay",
     "http",
     "HttpResponse",
