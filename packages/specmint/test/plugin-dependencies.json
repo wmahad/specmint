@@ -71,6 +71,16 @@
   },
   {
     "plugins": {
+      "ts": true,
+      "client": true,
+      "reactQuery": {
+        "hooks": true
+      }
+    },
+    "error": null
+  },
+  {
+    "plugins": {
       "faker": true
     },
     "error": "plugin[faker]: needs the `ts` plugin, which is off. Switch on `ts`."
@@ -173,5 +183,35 @@
       }
     },
     "error": "plugin[client]: needs the `zod` plugin, which is off. Switch on `zod`, or set plugins.client.validator to false."
+  },
+  {
+    "plugins": {
+      "ts": true,
+      "reactQuery": true
+    },
+    "error": "plugin[reactQuery]: needs the `client` plugin, which is off. Switch on `client`."
+  },
+  {
+    "plugins": {
+      "ts": true,
+      "client": false,
+      "reactQuery": {
+        "hooks": true
+      }
+    },
+    "error": "plugin[reactQuery]: needs the `client` plugin, which is off. Switch on `client`."
+  },
+  {
+    "plugins": {
+      "reactQuery": true
+    },
+    "error": "plugin[reactQuery]: needs the `ts` plugin, which is off. Switch on `ts`."
+  },
+  {
+    "plugins": {
+      "client": true,
+      "reactQuery": true
+    },
+    "error": "plugin[client]: needs the `ts` plugin, which is off. Switch on `ts`."
   }
 ]

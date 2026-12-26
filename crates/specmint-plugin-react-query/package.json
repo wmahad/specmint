@@ -1,0 +1,16 @@
+{
+  "name": "crate-specmint-plugin-react-query",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Turborepo wrapper for the Rust crate in this folder (Cargo package `specmint-plugin-react-query`). Not published.",
+  "scripts": {
+    "test": "cargo test -p specmint-plugin-react-query",
+    "lint": "cargo clippy -p specmint-plugin-react-query --all-targets -- -D warnings"
+  },
+  "dependencies": {
+    "crate-specmint-core": "workspace:*",
+    "crate-specmint-plugin-ts": "workspace:*",
+    "crate-specmint-plugin-client": "workspace:*",
+    "crate-specmint-hooks": "workspace:*"
+  }
+}
