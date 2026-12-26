@@ -1,8 +1,8 @@
 use indexmap::IndexMap;
 use openapiv3::{
     AdditionalProperties, IntegerFormat, NumberFormat, OpenAPI, Parameter,
-    ParameterSchemaOrContent, ReferenceOr, Schema, SchemaKind, StatusCode, StringFormat, Type,
-    VariantOrUnknownOrEmpty,
+    ParameterSchemaOrContent, PathStyle, QueryStyle, ReferenceOr, Schema, SchemaKind, StatusCode,
+    StringFormat, Type, VariantOrUnknownOrEmpty,
 };
 use serde_json::Value;
 
@@ -494,6 +494,9 @@ fn convert_response_headers(
             location: ParameterLocation::Header,
             required: header.required,
             schema,
+            style: None,
+            explode: None,
+            allow_reserved: false,
         });
     }
     Ok(out)
@@ -527,11 +530,33 @@ fn convert_parameter(
         return Ok(None);
     };
 
-    let (location, data) = match param {
-        Parameter::Query { parameter_data, .. } => (ParameterLocation::Query, parameter_data),
-        Parameter::Header { parameter_data, .. } => (ParameterLocation::Header, parameter_data),
-        Parameter::Path { parameter_data, .. } => (ParameterLocation::Path, parameter_data),
-        Parameter::Cookie { parameter_data, .. } => (ParameterLocation::Cookie, parameter_data),
+    let (location, data, style, allow_reserved) = match param {
+        Parameter::Query {
+            parameter_data,
+            style,
+            allow_reserved,
+            ..
+        } => (
+            ParameterLocation::Query,
+            parameter_data,
+            query_style(style),
+            *allow_reserved,
+        ),
+        Parameter::Header { parameter_data, .. } => {
+            (ParameterLocation::Header, parameter_data, None, false)
+        }
+        Parameter::Path {
+            parameter_data,
+            style,
+        } => (
+            ParameterLocation::Path,
+            parameter_data,
+            path_style(style),
+            false,
+        ),
+        Parameter::Cookie { parameter_data, .. } => {
+            (ParameterLocation::Cookie, parameter_data, None, false)
+        }
     };
 
     let required = data.required || location == ParameterLocation::Path;
@@ -542,7 +567,27 @@ fn convert_parameter(
         location,
         required,
         schema,
+        style,
+        explode: data.explode,
+        allow_reserved,
     }))
+}
+
+fn query_style(style: &QueryStyle) -> Option<ParameterStyle> {
+    match style {
+        QueryStyle::Form => None,
+        QueryStyle::SpaceDelimited => Some(ParameterStyle::SpaceDelimited),
+        QueryStyle::PipeDelimited => Some(ParameterStyle::PipeDelimited),
+        QueryStyle::DeepObject => Some(ParameterStyle::DeepObject),
+    }
+}
+
+fn path_style(style: &PathStyle) -> Option<ParameterStyle> {
+    match style {
+        PathStyle::Simple => None,
+        PathStyle::Label => Some(ParameterStyle::Label),
+        PathStyle::Matrix => Some(ParameterStyle::Matrix),
+    }
 }
 
 fn parameter_schema(format: &ParameterSchemaOrContent, name: &str) -> Result<SchemaNode> {

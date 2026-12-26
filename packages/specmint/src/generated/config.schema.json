@@ -75,6 +75,16 @@
               "$ref": "#/$defs/ZodOptions"
             }
           ]
+        },
+        "client": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/ClientOptions"
+            }
+          ]
         }
       },
       "additionalProperties": false
@@ -752,6 +762,28 @@
         "union",
         "xor"
       ]
+    },
+    "ClientOptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "output": {
+          "$ref": "#/$defs/PluginOutput"
+        },
+        "baseURL": {
+          "type": "string",
+          "default": null
+        },
+        "naming": {
+          "$ref": "#/$defs/AffixNamingPatch"
+        },
+        "overrides": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AffixOverride"
+          }
+        }
+      }
     }
   }
 }

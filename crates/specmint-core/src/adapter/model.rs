@@ -83,6 +83,34 @@ pub struct ParameterNode {
     pub location: ParameterLocation,
     pub required: bool,
     pub schema: SchemaNode,
+    #[serde(default)]
+    pub style: Option<ParameterStyle>,
+    #[serde(default)]
+    pub explode: Option<bool>,
+    #[serde(default)]
+    pub allow_reserved: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ParameterStyle {
+    Label,
+    Matrix,
+    SpaceDelimited,
+    PipeDelimited,
+    DeepObject,
+}
+
+impl ParameterStyle {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Label => "label",
+            Self::Matrix => "matrix",
+            Self::SpaceDelimited => "spaceDelimited",
+            Self::PipeDelimited => "pipeDelimited",
+            Self::DeepObject => "deepObject",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

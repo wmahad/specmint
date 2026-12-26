@@ -58,6 +58,27 @@ pub fn relative_import(output: &OutputConfig, file: &str) -> String {
     import_specifier(output, &format!("./{file}"))
 }
 
+pub fn import_between(output: &OutputConfig, from_file: &str, to_file: &str) -> String {
+    let parts = |path: &str| -> Vec<String> {
+        path.split(['/', '\\'])
+            .filter(|part| !part.is_empty() && *part != ".")
+            .map(str::to_string)
+            .collect()
+    };
+    let mut from = parts(from_file);
+    from.pop();
+    let to = parts(to_file);
+    let shared = from.iter().zip(&to).take_while(|(a, b)| a == b).count();
+    let ups = from.len() - shared;
+    let rest = to[shared..].join("/");
+    let specifier = if ups == 0 {
+        format!("./{rest}")
+    } else {
+        format!("{}{rest}", "../".repeat(ups))
+    };
+    import_specifier(output, &specifier)
+}
+
 pub fn import_specifier(output: &OutputConfig, specifier: &str) -> String {
     if !specifier.starts_with("./") && !specifier.starts_with("../") {
         return specifier.to_string();
