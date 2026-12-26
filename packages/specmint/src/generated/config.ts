@@ -106,6 +106,7 @@ export type GuidType = "uuid" | "guid";
 export type RegexType = "literal" | "constructor";
 export type OneOfType = "union" | "xor";
 export type ClientReturnType = "full" | "data" | "plain";
+export type MethodGroupSetting = boolean | MethodGroupOptions;
 
 export interface Config {
   root?: string;
@@ -122,6 +123,7 @@ export interface Config {
     msw?: boolean | MswOptions;
     zod?: boolean | ZodOptions;
     client?: boolean | ClientOptions;
+    reactQuery?: boolean | ReactQueryOptions;
   };
 }
 export interface CacheConfig {
@@ -281,4 +283,14 @@ export interface ClientOptions {
   returnType?: ClientReturnType;
   naming?: AffixNamingPatch;
   overrides?: AffixOverride[];
+}
+export interface ReactQueryOptions {
+  output?: PluginOutput;
+  hooks?: boolean;
+  query?: MethodGroupSetting;
+  mutation?: MethodGroupSetting;
+}
+export interface MethodGroupOptions {
+  methods?: string[];
+  importPath?: string;
 }
