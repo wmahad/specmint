@@ -421,16 +421,16 @@ fn a_relative_import_path_is_rewritten_for_hooks_in_a_folder_of_another_depth() 
         ("./http", "hooks", "../clients/http"),
         ("@app/client", "api/react/hooks", "@app/client"),
     ] {
-        let files = generate_with(
-            PETSTORE,
-            json!({ "importPath": import_path }),
-            json!({ "hooks": true, "output": { "path": hooks_folder } }),
+        let files = files(
+            &[&ClientPlugin, &ReactQueryPlugin],
+            &spec(PETSTORE),
+            &config(json!({ "plugins": {
+                "ts": true,
+                "client": { "importPath": import_path },
+                "reactQuery": { "hooks": true, "output": { "path": hooks_folder } },
+            } })),
         );
-        let hook = files
-            .iter()
-            .find(|(name, _)| name.starts_with(hooks_folder) && name.ends_with("/getPetById.ts"))
-            .map(|(_, contents)| contents)
-            .unwrap();
+        let hook = &files[&format!("{hooks_folder}/getPetById.ts")];
         assert!(
             hook.contains(&format!(
                 "import type {{ Options, ResponseErrorOf, UnwrappedResult }} from '{expected}';"
