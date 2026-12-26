@@ -1236,6 +1236,15 @@
         },
         "mutation": {
           "$ref": "#/$defs/MethodGroupSetting"
+        },
+        "suspense": {
+          "$ref": "#/$defs/SuspenseSetting"
+        },
+        "infinite": {
+          "$ref": "#/$defs/InfiniteSetting"
+        },
+        "returnType": {
+          "$ref": "#/$defs/HookReturnType"
         }
       }
     },
@@ -1263,6 +1272,94 @@
           "type": "string"
         }
       }
+    },
+    "SuspenseSetting": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "$ref": "#/$defs/SuspenseOptions"
+        }
+      ]
+    },
+    "SuspenseOptions": {
+      "type": "object",
+      "additionalProperties": false
+    },
+    "InfiniteSetting": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "$ref": "#/$defs/InfiniteOptions"
+        }
+      ]
+    },
+    "InfiniteOptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "queryParam": {
+          "type": "string"
+        },
+        "initialPageParam": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            },
+            {
+              "const": null
+            },
+            {
+              "type": "array"
+            },
+            {
+              "type": "object"
+            }
+          ],
+          "default": 0
+        },
+        "nextParam": {
+          "$ref": "#/$defs/ParamPath"
+        },
+        "previousParam": {
+          "$ref": "#/$defs/ParamPath"
+        },
+        "getNextPageParam": {
+          "type": "string"
+        },
+        "getPreviousPageParam": {
+          "type": "string"
+        }
+      }
+    },
+    "ParamPath": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    "HookReturnType": {
+      "type": "string",
+      "enum": [
+        "data",
+        "full"
+      ]
     }
   }
 }

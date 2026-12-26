@@ -18,9 +18,15 @@ const petstore = path.join(packageDir, "..", "..", "crates", "specmint-core", "t
 const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "specmint-client-runtimes-")));
 after(() => rmSync(dir, { recursive: true, force: true }));
 
+const pagedHooks = {
+  hooks: true,
+  suspense: true,
+  infinite: { queryParam: "status", initialPageParam: "available", getNextPageParam: "() => undefined" },
+};
+
 const outputs = {
   axios: { client: { transport: "axios", validator: "zod" } },
-  custom: { client: { importPath: "../../client.ts", validator: "zod" }, reactQuery: { hooks: true, output: { path: "api/hooks" } } },
+  custom: { client: { importPath: "../../client.ts", validator: "zod" }, reactQuery: { ...pagedHooks, output: { path: "api/hooks" } } },
   customData: { client: { importPath: "../../client.ts", returnType: "data" } },
   customPlain: { client: { importPath: "../../client.ts", returnType: "plain" } },
 } as const;
@@ -75,6 +81,15 @@ paths:
             schema: { type: object, properties: { tags: { type: array, items: { type: string } } } }
             encoding: { tags: { style: pipeDelimited, explode: false } }
       responses: { "204": { description: none } }
+  /pets:
+    get:
+      operationId: listPets
+      parameters:
+        - { name: cursor, in: query, schema: { type: string } }
+      responses:
+        "200":
+          description: ok
+          content: { application/json: { schema: { type: object, properties: { next: { type: string } } } } }
 components:
   securitySchemes:
     key: { type: apiKey, in: header, name: X-API-Key }
@@ -258,7 +273,7 @@ before(() => {
       JSON.stringify({
         input: "petstore.yaml",
         output: { path: name, extension: { ".ts": ".ts" } },
-        plugins: { ts: true, zod: true, reactQuery: { hooks: true }, ...plugins },
+        plugins: { ts: true, zod: true, reactQuery: pagedHooks, ...plugins },
       }),
     );
     const generated = spawnSync(process.execPath, [cli, "--config", config, "--force"], { cwd: dir, encoding: "utf8" });
@@ -277,13 +292,19 @@ for (const returnType of ["full", "data", "plain"]) {
       const name = `documented-${returnType}-${mapped}`;
       writeFileSync(path.join(dir, `${name}-client.ts`), documentedClient);
       writeFileSync(path.join(dir, `${name}.yaml`), documentedSpec);
+      const reactQuery = {
+        hooks: true,
+        suspense: true,
+        returnType: mapped && returnType !== "data" ? "full" : "data",
+        infinite: { queryParam: "cursor", initialPageParam: null, nextParam: "next" },
+      };
       writeFileSync(
         path.join(dir, `${name}.config.json`),
         JSON.stringify({
           input: `${name}.yaml`,
           output: { path: name, extension: { ".ts": ".ts" } },
           adapter: mapped ? { dateType: "date", integerType: "bigint" } : {},
-          plugins: { ts: true, zod: true, client: { importPath: `../../${name}-client.ts`, returnType, validator: "zod" }, reactQuery: { hooks: true } },
+          plugins: { ts: true, zod: true, client: { importPath: `../../${name}-client.ts`, returnType, validator: "zod" }, reactQuery },
         }),
       );
       const generated = spawnSync(process.execPath, [cli, "--config", `${name}.config.json`, "--force"], { cwd: dir, encoding: "utf8" });
@@ -292,6 +313,7 @@ for (const returnType of ["full", "data", "plain"]) {
         writeFileSync(file, readFileSync(file, "utf8").replace("// @ts-nocheck\n", ""));
       }
       typeCheck(`${name}-client.ts`, [name]);
+      assert.match(readFileSync(path.join(dir, name, "hooks", "listPets.ts"), "utf8"), /useListPetsSuspenseInfinite/);
       assert.deepEqual(existsSync(path.join(dir, name, ".specmint")) ? readdirSync(path.join(dir, name, ".specmint")) : [], mapped ? ["revivers.ts"] : []);
 
       const { origin, seen } = await petServer();
@@ -314,6 +336,14 @@ for (const returnType of ["full", "data", "plain"]) {
     });
   }
 }
+
+test("suspense and infinite hooks are written for axios and for a client of your own", () => {
+  for (const [name, hooks] of Object.entries(hooksFolder)) {
+    const file = readFileSync(path.join(dir, name, hooks, "findPetsByStatus.ts"), "utf8");
+    assert.match(file, /useFindPetsByStatusSuspense\b/);
+    assert.match(file, /useFindPetsByStatusSuspenseInfinite\b/);
+  }
+});
 
 test("an importPath writes no runtime and the functions and hooks import the module, which the barrel leaves out", () => {
   assert.equal(existsSync(path.join(dir, "custom", ".specmint")), false);

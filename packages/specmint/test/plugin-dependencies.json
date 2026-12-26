@@ -81,6 +81,18 @@
   },
   {
     "plugins": {
+      "ts": true,
+      "client": {
+        "returnType": "plain"
+      },
+      "reactQuery": {
+        "returnType": "full"
+      }
+    },
+    "error": null
+  },
+  {
+    "plugins": {
       "faker": true
     },
     "error": "plugin[faker]: needs the `ts` plugin, which is off. Switch on `ts`."
@@ -213,5 +225,18 @@
       "reactQuery": true
     },
     "error": "plugin[client]: needs the `ts` plugin, which is off. Switch on `ts`."
+  },
+  {
+    "plugins": {
+      "ts": true,
+      "client": {
+        "returnType": "data"
+      },
+      "reactQuery": {
+        "hooks": true,
+        "returnType": "full"
+      }
+    },
+    "error": "config: plugins.reactQuery.returnType `full` needs the client's whole result, but plugins.client.returnType is `data`, which resolves to the body alone. Set plugins.client.returnType to `full` or `plain`, or plugins.reactQuery.returnType to `data`."
   }
 ]

@@ -1393,6 +1393,35 @@ fn slot_warnings(operation: &OperationNode, schemes: &SecuritySchemes) -> Vec<St
     warnings
 }
 
+pub fn result_type_arguments(
+    types: &OperationTypeNames<'_>,
+    throw_on_error: &str,
+    checks_responses: bool,
+) -> String {
+    let headers: Vec<String> = types
+        .operation()
+        .responses
+        .keys()
+        .filter_map(|code| {
+            Some(format!(
+                "{}: {}",
+                property_key(&code.to_ascii_lowercase()),
+                types.response_headers(code)?
+            ))
+        })
+        .collect();
+    let mut arguments = format!("{}, {throw_on_error}", types.responses());
+    if !headers.is_empty() {
+        let _ = write!(arguments, ", {{ {} }}", headers.join("; "));
+    } else if checks_responses {
+        arguments.push_str(", Record<never, never>");
+    }
+    if checks_responses {
+        let _ = write!(arguments, ", {VALIDATION_ERROR}");
+    }
+    arguments
+}
+
 struct Variant {
     return_type: String,
     opening: String,
@@ -1539,7 +1568,6 @@ impl<'a> Validation<'a> {
 fn render_operation(types: &OperationTypeNames<'_>, render: &OperationRender<'_>) -> String {
     let operation = types.operation();
     let options_type = types.options();
-    let responses = types.responses();
     let name = render.name;
     let fallback = render.throw_on_error_default;
     let default = if options_required(operation) {
@@ -1547,30 +1575,13 @@ fn render_operation(types: &OperationTypeNames<'_>, render: &OperationRender<'_>
     } else {
         " = {}"
     };
-    let headers: Vec<(&str, &str)> = operation
-        .responses
-        .keys()
-        .filter_map(|code| Some((code.as_str(), types.response_headers(code)?)))
-        .collect();
     let validators = render
         .validation
         .as_ref()
         .map(|validation| &validation.validators)
         .filter(|validators| !validators.entries.is_empty());
     let checks_responses = validators.is_some_and(|validators| validators.responses);
-    let mut type_arguments = format!("{responses}, ThrowOnError");
-    if !headers.is_empty() {
-        let entries: Vec<String> = headers
-            .iter()
-            .map(|(code, name)| format!("{}: {name}", property_key(&code.to_ascii_lowercase())))
-            .collect();
-        let _ = write!(type_arguments, ", {{ {} }}", entries.join("; "));
-    } else if checks_responses {
-        type_arguments.push_str(", Record<never, never>");
-    }
-    if checks_responses {
-        let _ = write!(type_arguments, ", {VALIDATION_ERROR}");
-    }
+    let type_arguments = result_type_arguments(types, "ThrowOnError", checks_responses);
     let result = format!("RequestResult<{type_arguments}>");
     let call = format!("apiClient<{type_arguments}>({{");
     let throw_on_error = format!("resolveThrowOnError(config.throwOnError, {fallback})");

@@ -11,21 +11,33 @@ use specmint::naming::{Declaration, quote};
 use specmint::plugin::{OutputFile, Plugin, PluginContext};
 use specmint::write::import_between;
 use specmint_hooks::{
-    CLIENT_TYPES, HookCore, HookKind, HookOperation, HookSettings, MethodGroupSetting,
+    HookCore, HookKind, HookOperation, HookReturnType, HookSettings, InfiniteSetting,
+    MethodGroupSetting, QueryVariant, SuspenseSetting, check_return_type,
 };
-use specmint_plugin_client::ClientReturnType;
+use specmint_plugin_client::ClientOptions;
 
 pub struct ReactQueryPlugin;
 
 const IMPORT_PATH: &str = "@tanstack/react-query";
 
-const QUERY_IMPORTS: [&str; 6] = [
+const QUERY_IMPORTS: [&str; 17] = [
     "queryOptions",
+    "infiniteQueryOptions",
     "useQuery",
+    "useSuspenseQuery",
+    "useInfiniteQuery",
+    "useSuspenseInfiniteQuery",
     "QueryClient",
     "QueryKey",
+    "InfiniteData",
     "UseQueryOptions",
     "UseQueryResult",
+    "UseSuspenseQueryOptions",
+    "UseSuspenseQueryResult",
+    "UseInfiniteQueryOptions",
+    "UseInfiniteQueryResult",
+    "UseSuspenseInfiniteQueryOptions",
+    "UseSuspenseInfiniteQueryResult",
 ];
 
 const MUTATION_IMPORTS: [&str; 5] = [
@@ -38,8 +50,9 @@ const MUTATION_IMPORTS: [&str; 5] = [
 
 const GLOBALS: [&str; 1] = ["Error"];
 
-const LOCALS: [&str; 10] = [
+const LOCALS: [&str; 11] = [
     "options",
+    "pageParam",
     "hookOptions",
     "signal",
     "variables",
@@ -66,6 +79,12 @@ pub struct ReactQueryOptions {
     pub query: MethodGroupSetting,
     #[serde(default)]
     pub mutation: MethodGroupSetting,
+    #[serde(default)]
+    pub suspense: SuspenseSetting,
+    #[serde(default)]
+    pub infinite: InfiniteSetting,
+    #[serde(default)]
+    pub return_type: HookReturnType,
 }
 
 impl Default for ReactQueryOptions {
@@ -75,6 +94,9 @@ impl Default for ReactQueryOptions {
             hooks: false,
             query: MethodGroupSetting::default(),
             mutation: MethodGroupSetting::default(),
+            suspense: SuspenseSetting::default(),
+            infinite: InfiniteSetting::default(),
+            return_type: HookReturnType::default(),
         }
     }
 }
@@ -95,7 +117,9 @@ impl ReactQueryOptions {
             &self.query,
             &self.mutation,
             IMPORT_PATH,
-        )
+        )?
+        .with_variants(&self.suspense, &self.infinite)
+        .map(|settings| settings.with_return_type(self.return_type))
     }
 }
 
@@ -124,9 +148,13 @@ impl Plugin for ReactQueryPlugin {
     }
 
     fn check_options(&self, config: &Config) -> Result<()> {
-        ReactQueryOptions::from_config(config)?
-            .settings()
-            .map(|_| ())
+        let options = ReactQueryOptions::from_config(config)?;
+        options.settings()?;
+        check_return_type(
+            self.name(),
+            options.return_type,
+            ClientOptions::from_config(config)?.return_type,
+        )
     }
 
     fn output_files(&self, config: &Config) -> Result<Vec<PathBuf>> {
@@ -146,7 +174,7 @@ impl Plugin for ReactQueryPlugin {
 
     fn warnings(&self, ctx: &PluginContext<'_>, _selected: &[&str]) -> Result<Vec<String>> {
         let options = ReactQueryOptions::from_config(ctx.config)?;
-        Ok(HookCore::new(ctx, options.settings()?)?.warnings())
+        Ok(HookCore::new(ctx, options.settings()?)?.warnings(options.hooks))
     }
 
     fn generate(&self, ctx: &PluginContext<'_>) -> Result<Vec<OutputFile>> {
@@ -162,7 +190,6 @@ impl Plugin for ReactQueryPlugin {
             let render = Render {
                 operation: &operation,
                 hooks: options.hooks,
-                return_type: core.client.return_type,
                 runtime: core.client.runtime_import(output, &file),
                 client: import_between(output, &file, &client_file),
                 ts_file: import_between(output, &file, &core.ts_file),
@@ -179,32 +206,84 @@ impl Plugin for ReactQueryPlugin {
 struct Render<'r, 't, 'a> {
     operation: &'r HookOperation<'t, 'a>,
     hooks: bool,
-    return_type: ClientReturnType,
     runtime: String,
     client: String,
     ts_file: String,
 }
 
+struct Hook {
+    function: &'static str,
+    options: &'static str,
+    result: &'static str,
+}
+
+fn hook(variant: QueryVariant) -> Hook {
+    match variant {
+        QueryVariant::Query => Hook {
+            function: "useQuery",
+            options: "UseQueryOptions",
+            result: "UseQueryResult",
+        },
+        QueryVariant::Suspense => Hook {
+            function: "useSuspenseQuery",
+            options: "UseSuspenseQueryOptions",
+            result: "UseSuspenseQueryResult",
+        },
+        QueryVariant::Infinite => Hook {
+            function: "useInfiniteQuery",
+            options: "UseInfiniteQueryOptions",
+            result: "UseInfiniteQueryResult",
+        },
+        QueryVariant::SuspenseInfinite => Hook {
+            function: "useSuspenseInfiniteQuery",
+            options: "UseSuspenseInfiniteQueryOptions",
+            result: "UseSuspenseInfiniteQueryResult",
+        },
+    }
+}
+
 impl Render<'_, '_, '_> {
+    fn imports(&self) -> (Vec<&'static str>, Vec<&'static str>) {
+        let mut types = Vec::new();
+        let mut values = Vec::new();
+        match self.operation.kind {
+            HookKind::Query => {
+                let variants = self.operation.variants(self.hooks);
+                if self.hooks {
+                    types.extend(["QueryClient", "QueryKey"]);
+                }
+                if variants.iter().any(|variant| variant.infinite()) {
+                    types.push("InfiniteData");
+                }
+                if variants.iter().any(|variant| !variant.infinite()) {
+                    values.push("queryOptions");
+                }
+                if variants.iter().any(|variant| variant.infinite()) {
+                    values.push("infiniteQueryOptions");
+                }
+                if self.hooks {
+                    for variant in variants {
+                        let hook = hook(variant);
+                        types.extend([hook.options, hook.result]);
+                        values.push(hook.function);
+                    }
+                }
+            }
+            HookKind::Mutation => {
+                if self.hooks {
+                    types.extend(["QueryClient", "UseMutationOptions", "UseMutationResult"]);
+                }
+                values.push("mutationOptions");
+                if self.hooks {
+                    values.push("useMutation");
+                }
+            }
+        }
+        (types, values)
+    }
+
     fn file(&self) -> String {
-        let kind = self.operation.kind;
-        let (types, values): (&[&str], &[&str]) = match (kind, self.hooks) {
-            (HookKind::Query, true) => (
-                &[
-                    "QueryClient",
-                    "QueryKey",
-                    "UseQueryOptions",
-                    "UseQueryResult",
-                ],
-                &["queryOptions", "useQuery"],
-            ),
-            (HookKind::Query, false) => (&[], &["queryOptions"]),
-            (HookKind::Mutation, true) => (
-                &["QueryClient", "UseMutationOptions", "UseMutationResult"],
-                &["mutationOptions", "useMutation"],
-            ),
-            (HookKind::Mutation, false) => (&[], &["mutationOptions"]),
-        };
+        let (types, values) = self.imports();
         let library = quote(&self.operation.import_path);
         let runtime = quote(&self.runtime);
         let client = quote(&self.client);
@@ -219,15 +298,25 @@ impl Render<'_, '_, '_> {
         let _ = writeln!(
             out,
             "import type {{ {} }} from {runtime};",
-            CLIENT_TYPES.join(", ")
+            self.operation.client_types().join(", ")
         );
-        let _ = writeln!(
-            out,
-            "import type {{ {}, {} }} from {};",
-            self.operation.options_type(),
-            self.operation.responses_type(),
-            quote(&self.ts_file)
-        );
+        let ts_file = quote(&self.ts_file);
+        let type_imports: Vec<String> = self
+            .operation
+            .type_imports()
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        if !type_imports.is_empty() {
+            let _ = writeln!(
+                out,
+                "import type {{ {} }} from {ts_file};",
+                type_imports.join(", ")
+            );
+        }
+        if let Some((name, _)) = self.operation.value_import() {
+            let _ = writeln!(out, "import {{ {name} }} from {ts_file};");
+        }
         let _ = writeln!(out, "import {{ {} }} from {library};", values.join(", "));
         let _ = writeln!(
             out,
@@ -235,75 +324,102 @@ impl Render<'_, '_, '_> {
             self.operation.client_function
         );
         out.push('\n');
-        match kind {
-            HookKind::Query => self.query(&mut out),
+        out.push_str(&self.operation.local_types.source);
+        match self.operation.kind {
+            HookKind::Query => {
+                out.push_str(self.operation.key_helper());
+                for (position, variant) in
+                    self.operation.variants(self.hooks).into_iter().enumerate()
+                {
+                    if position > 0 {
+                        out.push('\n');
+                    }
+                    self.query(&mut out, variant);
+                }
+            }
             HookKind::Mutation => self.mutation(&mut out),
         }
         out
     }
 
-    fn query(&self, out: &mut String) {
+    fn query(&self, out: &mut String, variant: QueryVariant) {
         let operation = self.operation;
-        let names = &operation.names;
+        let names = operation.names.query(variant);
         let data = operation.data_type();
         let error = operation.error_type();
-        let key = &names.query_key_type;
+        let key = &names.key_type;
         let options = format!("Options<{}>", operation.options_type());
-        out.push_str(&operation.query_key_helper());
+        let page_param = operation.page_param_type().filter(|_| variant.infinite());
+        let (factory, default_data, page) = match page_param {
+            Some(page_param) => (
+                "infiniteQueryOptions",
+                format!("InfiniteData<{data}, {page_param}>"),
+                format!(", {page_param}"),
+            ),
+            None => ("queryOptions", data.clone(), String::new()),
+        };
+        out.push_str(&operation.query_key_helper(variant));
+        let query_key = operation.query_key_call(variant, "options");
+        let (key_parameter, factory_key, query_key) = if self.hooks {
+            (
+                format!(", TQueryKey extends QueryKey = {key}"),
+                "TQueryKey",
+                format!("{query_key} as QueryKey as TQueryKey"),
+            )
+        } else {
+            (String::new(), key.as_str(), query_key)
+        };
         let _ = write!(
             out,
-            "\nexport function {}<TData = {data}>({}) {{\n",
-            names.query_options,
+            "\nexport function {}<TData = {default_data}{key_parameter}>({}) {{\n",
+            names.options,
             operation.options_parameter("options", &options)
         );
         let _ = writeln!(
             out,
-            "  return queryOptions<{data}, {error}, TData, {key}>({{"
+            "  return {factory}<{data}, {error}, TData, {factory_key}{page}>({{"
         );
-        let _ = writeln!(
-            out,
-            "    queryKey: {},",
-            operation.query_key_call("options")
-        );
-        let _ = writeln!(
-            out,
-            "    queryFn: {}({{ signal }}) => {},",
-            async_keyword(self.return_type),
-            operation.client_call(
-                "{ ...options, signal, throwOnError: true }",
-                self.return_type
-            )
-        );
+        let _ = writeln!(out, "    queryKey: {query_key},");
+        let _ = writeln!(out, "    queryFn: {},", operation.query_fn(variant));
+        if let Some(paging) = operation.paging.as_ref().filter(|_| variant.infinite()) {
+            for option in paging.options() {
+                let _ = writeln!(out, "    {option},");
+            }
+        }
         out.push_str("  });\n}\n");
         if !self.hooks {
             return;
         }
+        let hook = hook(variant);
+        let options_type = format!("{}<{data}, {error}, TData, TQueryKey{page}>", hook.options);
         let _ = write!(
             out,
-            "\nexport function {}<TData = {data}, TQueryKey extends QueryKey = {key}>(\n  {},\n  hookOptions: {{\n    query?: Partial<Omit<UseQueryOptions<{data}, {error}, TData, TQueryKey>, 'queryFn'>> & {{ client?: QueryClient }};\n    client?: {CLIENT_CONFIG};\n  }} = {{}},\n): UseQueryResult<TData, {error}> & {{ queryKey: TQueryKey }} {{\n",
+            "\nexport function {}<TData = {default_data}, TQueryKey extends QueryKey = {key}>(\n  {},\n  hookOptions: {{\n    query?: Partial<Omit<{options_type}, 'queryFn'>> & {{ client?: QueryClient }};\n    client?: {CLIENT_CONFIG};\n  }} = {{}},\n): {}<TData, {error}> & {{ queryKey: TQueryKey }} {{\n",
             names.hook,
-            operation.options_parameter("options", &options)
+            operation.options_parameter("options", &options),
+            hook.result
         );
         out.push_str(
             "  const { query: { client: queryClient, ...queryConfig } = {}, client: config } = hookOptions;\n",
         );
         let _ = writeln!(
             out,
-            "  const factory = {}<TData>({{ ...config, ...options }});",
-            names.query_options
+            "  const factory = {}<TData, TQueryKey>({{ ...config, ...options }});",
+            names.options
         );
         out.push_str(
             "  const queryKey = (queryConfig.queryKey ?? factory.queryKey) as TQueryKey;\n",
         );
         let _ = writeln!(
             out,
-            "  return Object.assign(useQuery({{ ...factory, ...queryConfig, queryKey }} as UseQueryOptions<{data}, {error}, TData, TQueryKey>, queryClient), {{ queryKey }});\n}}"
+            "  return Object.assign({}({{ ...factory, ...queryConfig, queryKey }} as {options_type}, queryClient), {{ queryKey }});\n}}",
+            hook.function
         );
     }
 
     fn mutation(&self, out: &mut String) {
         let operation = self.operation;
-        let names = &operation.names;
+        let names = &operation.names.mutation;
         let data = operation.data_type();
         let error = operation.error_type();
         let variables = if operation.options_required {
@@ -315,22 +431,14 @@ impl Render<'_, '_, '_> {
         let _ = write!(
             out,
             "\nexport function {}<TContext = unknown>(config: {CLIENT_CONFIG} = {{}}) {{\n",
-            names.mutation_options
+            names.options
         );
         let _ = writeln!(
             out,
             "  return mutationOptions<{data}, {error}, {variables}, TContext>({{"
         );
-        let _ = writeln!(out, "    mutationKey: {}(),", names.mutation_key);
-        let _ = writeln!(
-            out,
-            "    mutationFn: {}(variables) => {},",
-            async_keyword(self.return_type),
-            operation.client_call(
-                "{ ...config, ...variables, throwOnError: true }",
-                self.return_type
-            )
-        );
+        let _ = writeln!(out, "    mutationKey: {}(),", names.key);
+        let _ = writeln!(out, "    mutationFn: {},", operation.mutation_fn());
         out.push_str("  });\n}\n");
         if !self.hooks {
             return;
@@ -346,15 +454,7 @@ impl Render<'_, '_, '_> {
         let _ = writeln!(
             out,
             "  return useMutation({{ ...{}<TContext>(config), ...mutationConfig, mutationKey: mutationConfig.mutationKey ?? {}() }}, queryClient);\n}}",
-            names.mutation_options, names.mutation_key
+            names.options, names.key
         );
-    }
-}
-
-fn async_keyword(return_type: ClientReturnType) -> &'static str {
-    if return_type.client_call_is_async() {
-        "async "
-    } else {
-        ""
     }
 }

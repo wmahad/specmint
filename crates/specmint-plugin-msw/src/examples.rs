@@ -60,7 +60,7 @@ fn check(
             broken.map(|rule| format!("`{path}` should {rule}"))
         }
         SchemaNode::Enum { values, .. } => {
-            let fits = values.iter().any(|allowed| enum_matches(allowed, value));
+            let fits = values.iter().any(|allowed| allowed.matches(value));
             (!fits).then(|| {
                 let allowed: Vec<String> = values.iter().map(EnumValue::literal).collect();
                 format!("`{path}` should be one of {}", allowed.join(", "))
@@ -297,7 +297,7 @@ impl<'a> Writer<'a> {
                     items.iter().find(|item| {
                         match MemberTag::of(Some(discriminator), item, self.schemas) {
                             MemberTag::Narrow(values) | MemberTag::Conflict(values) => {
-                                values.iter().any(|allowed| enum_matches(allowed, tag))
+                                values.iter().any(|allowed| allowed.matches(tag))
                             }
                             MemberTag::Free => false,
                         }
@@ -459,16 +459,6 @@ fn nullable(schema: &SchemaNode) -> bool {
         | SchemaNode::OneOf { nullable, .. }
         | SchemaNode::AnyOf { nullable, .. } => *nullable,
         SchemaNode::Ref { .. } | SchemaNode::Unknown { .. } => false,
-    }
-}
-
-fn enum_matches(allowed: &EnumValue, value: &Value) -> bool {
-    match (allowed, value) {
-        (EnumValue::String(allowed), Value::String(value)) => allowed == value,
-        (EnumValue::Number(allowed), Value::Number(value)) => value.as_f64() == Some(*allowed),
-        (EnumValue::Bool(allowed), Value::Bool(value)) => allowed == value,
-        (EnumValue::Null, Value::Null) => true,
-        _ => false,
     }
 }
 
