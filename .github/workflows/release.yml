@@ -111,6 +111,7 @@ jobs:
           - host: windows-latest
             target: x86_64-pc-windows-msvc
             flags: ""
+        exclude: ${{ github.event_name == 'pull_request' && fromJSON('[{"settings":{"host":"macos-26","target":"aarch64-apple-darwin","flags":"","extra_target":"x86_64-apple-darwin","extra_binary":"specmint.darwin-x64.node"}}]') || fromJSON('[]') }}
     runs-on: ${{ matrix.settings.host }}
     steps:
       - uses: actions/checkout@v7.0.1
@@ -226,6 +227,7 @@ jobs:
           - host: windows-latest
             platform: win32-x64-msvc
             arch: x64
+        exclude: ${{ github.event_name == 'pull_request' && fromJSON('[{"settings":{"host":"macos-26","platform":"darwin-arm64","arch":"arm64","extra_platform":"darwin-x64","extra_arch":"x64"}}]') || fromJSON('[]') }}
     runs-on: ${{ matrix.settings.host }}
     env:
       PLATFORM: ${{ matrix.settings.platform }}

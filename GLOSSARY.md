@@ -45,7 +45,7 @@ The extension core writes on every relative import in generated files, set by `o
 _Avoid_: module suffix, file extension
 
 **Handler**:
-A generated MSW request handler that answers one operation with the data a test passes, or with a factory's fake data when the msw plugin's parser is `faker`.
+A generated MSW request handler that answers one operation with the data a test passes. With none passed it sends the spec's example, or else what the msw plugin's `parser` falls back to: nothing for `data`, a factory's fake data for `faker`.
 _Avoid_: mock, stub, route
 
 **Client**:
@@ -81,7 +81,7 @@ Something in a spec worth knowing that isn't wrong, such as a `$ref` inside exam
 _Avoid_: info, hint, lint
 
 **Watched file**:
-A file whose save makes `--watch` generate again: the config file, and the spec when it is a local file.
+A file whose save makes `--watch` generate again: the config file, and every config's spec when it is a local file.
 _Avoid_: watch target, dependency
 
 **Platform package**:

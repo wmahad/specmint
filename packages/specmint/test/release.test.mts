@@ -16,7 +16,7 @@ const manifest = JSON.parse(readFileSync(path.join(packageDir, "package.json"), 
   napi: { targets: string[] };
 };
 type Step = { name?: string; id?: string; uses?: string; with?: Record<string, unknown>; env?: Record<string, string>; run?: string };
-type Job = { if?: string; env?: Record<string, string>; strategy?: { matrix: { settings: Record<string, string>[] } }; steps: Step[] };
+type Job = { if?: string; env?: Record<string, string>; strategy?: { matrix: { settings: Record<string, string>[]; exclude?: string } }; steps: Step[] };
 const github = path.join(packageDir, "..", "..", ".github");
 const workflow = parse(readFileSync(path.join(github, "workflows", "release.yml"), "utf8")) as {
   on: { pull_request: { paths: string[] } };
@@ -36,6 +36,16 @@ const matrix = (name: string, key: string) =>
   settings(name).flatMap((entry) => [entry[key], entry[`extra_${key}`]].filter((value) => value !== undefined));
 
 const sorted = (list: readonly string[]) => [...list].sort();
+
+test("pull requests skip the macOS jobs, which only a release runs", () => {
+  for (const name of ["build", "test"]) {
+    const macos = settings(name).filter((entry) => entry.host.startsWith("macos"));
+    const exclude = job(name).strategy?.matrix.exclude ?? "";
+    const found = /^\$\{\{ github\.event_name == 'pull_request' && fromJSON\('(.*)'\) \|\| fromJSON\('\[\]'\) \}\}$/.exec(exclude);
+    assert.ok(found, `${name} has no pull-request-only exclude`);
+    assert.deepEqual(JSON.parse(found[1]), macos.map((entry) => ({ settings: entry })));
+  }
+});
 
 test("napi builds exactly the supported platforms", () => {
   const platforms = manifest.napi.targets.map((triple) => parseTriple(triple).platformArchABI);

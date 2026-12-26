@@ -31,6 +31,8 @@ impl GenerateMode {
 #[serde(rename_all = "camelCase")]
 pub struct Config {
     #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
     pub root: Option<PathBuf>,
     pub input: Input,
     #[serde(default)]
@@ -751,6 +753,7 @@ impl Config {
         }
         let raw: PluginsOnly = serde_json::from_value(raw)?;
         let cfg = Self {
+            name: None,
             root: None,
             input: Input::Object(serde_json::Map::new()),
             cache: CacheConfig::default(),
