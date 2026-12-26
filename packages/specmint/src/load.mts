@@ -30,7 +30,7 @@ export async function resolveConfig(value: unknown, cli: CLIOptions, what: strin
   }
   return JSON.stringify(config, (key, item: unknown) => {
     if (typeof item === "function" || typeof item === "symbol") {
-      throw new Error(`${what} has a ${typeof item} at \`${key}\`, which can't be passed to the generator.`);
+      throw new Error(`${what} has a ${typeof item} at \`${key}\`, which can't be passed to specmint.`);
     }
     return item instanceof RegExp ? regexPattern(item) : item;
   });
