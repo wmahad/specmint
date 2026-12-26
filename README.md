@@ -234,6 +234,6 @@ Generated and not committed: `target/`, and in `packages/specmint` the addon fil
 ## Packaging
 
 - npm package: `specmint` (JS stubs + bin; no `.node`)
-- Native binaries: one platform package per platform, `specmint-<platform>`, listed as optional dependencies (ADR 0018)
+- Native binaries: one platform package per platform, `specmint-<platform>`, listed as optional dependencies (ADR 0021)
 - Platforms: `darwin-arm64`, `darwin-x64`, `linux-x64-gnu`, `linux-arm64-gnu`, `linux-x64-musl`, `linux-arm64-musl`, `win32-x64-msvc`
 - Releases: Changesets and `.github/workflows/release.yml`; the changelog is `packages/specmint/CHANGELOG.md`
