@@ -8,6 +8,48 @@ pub struct ParsedSpec {
     pub meta: SpecMeta,
     pub schemas: SchemaMap,
     pub operations: Vec<OperationNode>,
+    #[serde(default)]
+    pub security_schemes: SecuritySchemes,
+}
+
+pub type SecurityRequirement = IndexMap<String, Vec<String>>;
+
+pub type SecuritySchemes = IndexMap<String, SecurityScheme>;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum SecurityScheme {
+    ApiKey {
+        name: String,
+        location: ApiKeyLocation,
+    },
+    Http {
+        scheme: String,
+    },
+    #[serde(rename = "oauth2")]
+    OAuth2 {
+        flows: IndexMap<String, OAuthFlow>,
+    },
+    OpenIdConnect {
+        url: String,
+    },
+    #[serde(rename = "mutualTLS")]
+    MutualTls,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ApiKeyLocation {
+    Header,
+    Query,
+    Cookie,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OAuthFlow {
+    pub authorization_url: Option<String>,
+    pub token_url: Option<String>,
+    pub refresh_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -34,6 +76,10 @@ pub struct OperationNode {
     pub response_content: IndexMap<String, Vec<MediaContent>>,
     #[serde(default)]
     pub response_headers: IndexMap<String, Vec<ParameterNode>>,
+    #[serde(default)]
+    pub security: Vec<SecurityRequirement>,
+    #[serde(default)]
+    pub servers: Vec<String>,
 }
 
 impl OperationNode {

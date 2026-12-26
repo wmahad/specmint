@@ -21,6 +21,7 @@ fn writes_one_file_per_operation_a_barrel_and_the_runtime() {
     assert_eq!(
         names,
         [
+            ".specmint/auth.ts",
             ".specmint/client.ts",
             ".specmint/config.ts",
             ".specmint/mediaTypes.ts",

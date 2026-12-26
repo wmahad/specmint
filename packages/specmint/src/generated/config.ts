@@ -95,6 +95,7 @@ export type Coercion = boolean | CoercionPick;
 export type GuidType = "uuid" | "guid";
 export type RegexType = "literal" | "constructor";
 export type OneOfType = "union" | "xor";
+export type ClientReturnType = "full" | "data" | "plain";
 
 export interface Config {
   root?: string;
@@ -246,6 +247,8 @@ export interface CoercionPick {
 export interface ClientOptions {
   output?: PluginOutput;
   baseURL?: string;
+  throwOnErrorDefault?: boolean;
+  returnType?: ClientReturnType;
   naming?: AffixNamingPatch;
   overrides?: AffixOverride[];
 }

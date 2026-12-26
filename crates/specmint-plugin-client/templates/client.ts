@@ -1,3 +1,4 @@
+import { authorize } from './auth{{ext}}';
 import { defaultConfig, defaultMediaTypes } from './config{{ext}}';
 import { isEncodedBody, resolveMediaType } from './mediaTypes{{ext}}';
 import { baseContentType, serializeCookies, serializeHeaders, serializePath, serializeQuery } from './serializers{{ext}}';
@@ -14,6 +15,8 @@ const emptyStatuses = new Set([204, 205, 304]);
 
 const bodilessMethods = new Set(['GET', 'HEAD']);
 
+const absoluteUrl = /^[a-z][a-z\d+.-]*:/i;
+
 function isConcrete(contentType: string | undefined): boolean {
   return contentType !== undefined && !contentType.includes('*');
 }
@@ -26,7 +29,10 @@ export function createClient(initial: ClientConfig = {}): ClientInstance {
   let current: ClientConfig = { ...initial };
 
   const getUrl = (config: UrlConfig): string => {
-    const base = (config.baseURL ?? current.baseURL ?? '').replace(/\/+$/, '');
+    const root = current.baseURL ?? '';
+    const own = config.baseURL;
+    const resolved = own === undefined ? root : absoluteUrl.test(own) || !absoluteUrl.test(root) ? own : new URL(own, root).href;
+    const base = resolved.replace(/\/+$/, '');
     const path = serializePath(config.url ?? '', config.path, config.styles?.path);
     const query = serializeQuery(config.query, config.styles?.query);
     return `${base}${path}${query ? `?${query}` : ''}`;
@@ -40,6 +46,7 @@ export function createClient(initial: ClientConfig = {}): ClientInstance {
     }
     const cookie = serializeCookies(config.cookies, config.styles?.cookie);
     if (cookie) headers.set('cookie', [headers.get('cookie'), cookie].filter(Boolean).join('; '));
+    const query = await authorize(config.security, config.auth ?? current.auth, headers, config.query);
     const mediaTypes = { ...defaultMediaTypes, ...current.mediaTypes, ...config.mediaTypes };
     const sendsBody = config.body !== undefined && !bodilessMethods.has(method);
     const named = [requestContentType(config.contentType), headers.get('content-type') ?? undefined];
@@ -63,7 +70,7 @@ export function createClient(initial: ClientConfig = {}): ClientInstance {
     if (requestBody instanceof FormData) headers.delete('content-type');
     const transport = config.transport ?? current.transport ?? defaultTransport;
     const { request, response } = await transport({
-      url: getUrl(config),
+      url: getUrl({ ...config, query }),
       method,
       headers: Object.fromEntries(headers),
       body: requestBody,

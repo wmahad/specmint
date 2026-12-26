@@ -103,6 +103,24 @@ export function withUnwrap<T extends { data: unknown; error: unknown }>(promise:
   return unwrappable;
 }
 
+export type Unwrapped<T, ThrowOnError extends boolean> = ThrowOnError extends true
+  ? T extends { data: infer TData }
+    ? TData
+    : never
+  : T;
+
+export type UnwrappedResult<TResponses, ThrowOnError extends boolean = true> = Unwrapped<
+  RequestResult<TResponses, ThrowOnError>,
+  ThrowOnError
+>;
+
+export function unwrapResult<T extends { data: unknown; error: unknown }, ThrowOnError extends boolean>(
+  promise: Promise<T>,
+  throwOnError: ThrowOnError,
+): Promise<Unwrapped<T, ThrowOnError>> {
+  return promise.then((result) => (throwOnError ? result.data : result) as Unwrapped<T, ThrowOnError>);
+}
+
 export function resolveThrowOnError<ThrowOnError extends boolean>(
   throwOnError: ThrowOnError | undefined,
   fallback: boolean,
@@ -113,6 +131,21 @@ export function resolveThrowOnError<ThrowOnError extends boolean>(
 export type DataShape = { body?: unknown; cookies?: unknown; headers?: unknown; path?: unknown; query?: unknown };
 
 export type ContentType = string | { request?: string };
+
+export type OAuthFlowUrls = { authorizationUrl?: string; tokenUrl?: string; refreshUrl?: string };
+
+export type Auth = { id: string; scopes?: string[] } & (
+  | { type: 'apiKey'; name: string; in: 'header' | 'query' | 'cookie' }
+  | { type: 'http'; scheme: string }
+  | { type: 'oauth2'; flows: Record<string, OAuthFlowUrls> }
+  | { type: 'openIdConnect'; url: string }
+);
+
+export type SecurityRequirement = Auth[];
+
+export type AuthToken = string | undefined;
+
+export type AuthResolver = AuthToken | ((auth: Auth) => AuthToken | Promise<AuthToken>);
 
 export type ResolvedRequest = {
   url: string;
@@ -141,6 +174,8 @@ export type RequestConfig = {
   throwOnError?: boolean;
   transport?: Transport;
   mediaTypes?: MediaTypes;
+  security?: SecurityRequirement[] | undefined;
+  auth?: AuthResolver | undefined;
 };
 
 export type Options<TData extends DataShape, ThrowOnError extends boolean = true> = Omit<
@@ -159,6 +194,7 @@ export type ClientConfig = {
   throwOnError?: boolean;
   transport?: Transport;
   mediaTypes?: MediaTypes;
+  auth?: AuthResolver;
 };
 
 export type UrlConfig = Pick<RequestConfig, 'baseURL' | 'url' | 'path' | 'query' | 'styles'>;
