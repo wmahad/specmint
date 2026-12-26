@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use tempfile::tempdir;
 
 const WAIT: Duration = Duration::from_secs(10);
+const QUIET: Duration = Duration::from_secs(1);
 const CONFIG: &str = r#"{"input":"spec.yaml","cache":{"dir":".cache"},"output":{"path":"gen"},"plugins":{"ts":true}}"#;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +63,12 @@ impl Watch {
         panic!("timed out; saw {seen:#?}");
     }
 
+    fn quiet(&self) {
+        if let Ok(line) = self.lines.recv_timeout(QUIET) {
+            panic!("expected no output, saw {line:?}");
+        }
+    }
+
     fn until_watching(&self) -> Vec<Line> {
         self.until(|line| matches!(line, Line::Err(text) if text.starts_with("specmint: watching")))
     }
@@ -107,6 +114,7 @@ fn editing_the_spec_regenerates_and_an_unchanged_save_writes_nothing() {
             err("specmint: watching specmint.config.json, spec.yaml"),
         ]
     );
+    watch.quiet();
 
     let original = std::fs::read_to_string(&spec).unwrap();
     std::fs::write(&spec, original.replace("Pet", "Animal")).unwrap();
@@ -122,6 +130,12 @@ fn editing_the_spec_regenerates_and_an_unchanged_save_writes_nothing() {
         .modified()
         .unwrap();
     std::fs::write(&spec, original.replace("Pet", "Animal")).unwrap();
+    watch.quiet();
+    std::fs::write(
+        &spec,
+        format!("{}# a comment\n", original.replace("Pet", "Animal")),
+    )
+    .unwrap();
     let seen = watch.until(|line| matches!(line, Line::Err(text) if text.contains("unchanged")));
     assert_eq!(seen.first(), Some(&err("specmint: spec.yaml changed")));
     assert!(!seen.iter().any(|line| matches!(line, Line::Out(_))));

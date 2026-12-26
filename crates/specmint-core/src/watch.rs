@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -6,6 +6,7 @@ use std::time::Duration;
 use notify_debouncer_full::notify::event::ModifyKind;
 use notify_debouncer_full::notify::{EventKind, RecommendedWatcher, RecursiveMode};
 use notify_debouncer_full::{DebounceEventResult, Debouncer, RecommendedCache, new_debouncer};
+use sha2::{Digest, Sha256};
 
 use crate::error::{Error, Result};
 use crate::generate::ConfigSource;
@@ -105,7 +106,8 @@ fn absolute(path: &Path) -> PathBuf {
     std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-type Files = Arc<Mutex<BTreeSet<PathBuf>>>;
+type Content = Option<[u8; 32]>;
+type Files = Arc<Mutex<BTreeMap<PathBuf, Content>>>;
 
 pub struct Watcher {
     debouncer: Debouncer<RecommendedWatcher, RecommendedCache>,
@@ -134,13 +136,22 @@ impl Watcher {
                 }
             };
             let changed: BTreeSet<PathBuf> = {
-                let watched = watched.lock().unwrap_or_else(PoisonError::into_inner);
-                events
+                let mut watched = watched.lock().unwrap_or_else(PoisonError::into_inner);
+                let touched: BTreeSet<PathBuf> = events
                     .iter()
                     .filter(|event| changes_content(&event.kind))
                     .flat_map(|event| event.paths.iter())
-                    .filter(|path| watched.contains(*path))
+                    .filter(|path| watched.contains_key(*path))
                     .cloned()
+                    .collect();
+                touched
+                    .into_iter()
+                    .filter(|path| {
+                        let now = content(path);
+                        watched
+                            .insert(path.clone(), now)
+                            .is_none_or(|before| before != now)
+                    })
                     .collect()
             };
             if !changed.is_empty() {
@@ -179,7 +190,14 @@ impl Watcher {
             }
         }
         self.dirs = watching;
-        *self.files.lock().unwrap_or_else(PoisonError::into_inner) = keys;
+        let mut watched = self.files.lock().unwrap_or_else(PoisonError::into_inner);
+        *watched = keys
+            .into_iter()
+            .map(|key| {
+                let seen = watched.get(&key).copied().unwrap_or_else(|| content(&key));
+                (key, seen)
+            })
+            .collect();
         result
     }
 }
@@ -188,6 +206,12 @@ fn watch_key(file: &Path) -> Option<PathBuf> {
     let file = absolute(file);
     let dir = file.parent()?.canonicalize().ok()?;
     Some(dir.join(file.file_name()?))
+}
+
+fn content(file: &Path) -> Content {
+    std::fs::read(file)
+        .ok()
+        .map(|bytes| Sha256::digest(bytes).into())
 }
 
 fn changes_content(kind: &EventKind) -> bool {

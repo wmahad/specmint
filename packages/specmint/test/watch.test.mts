@@ -47,6 +47,11 @@ class Watch {
     assert.fail(`timed out; saw ${JSON.stringify(seen, null, 2)}`);
   }
 
+  async quiet(): Promise<void> {
+    await delay(1_000);
+    assert.deepEqual(this.#lines.splice(0), []);
+  }
+
   async untilWatching(): Promise<Line[]> {
     return this.until((line) => "err" in line && line.err.startsWith("specmint: watching"));
   }
@@ -82,6 +87,7 @@ test("editing the spec regenerates, and a save with no real change writes nothin
     { out: types },
     { err: "specmint: watching specmint.config.json, spec.yaml" },
   ]);
+  await watch.quiet();
 
   const edited = readFileSync(spec, "utf8").replaceAll("Pet", "Animal");
   writeFileSync(spec, edited);
@@ -93,6 +99,8 @@ test("editing the spec regenerates, and a save with no real change writes nothin
 
   const written = statSync(types).mtimeMs;
   writeFileSync(spec, edited);
+  await watch.quiet();
+  writeFileSync(spec, `${edited}# a comment\n`);
   const seen = await watch.until((line) => "err" in line && line.err.includes("unchanged"));
   assert.deepEqual(seen[0], { err: "specmint: spec.yaml changed" });
   assert.ok(!seen.some((line) => "out" in line));

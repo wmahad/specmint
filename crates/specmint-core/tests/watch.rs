@@ -180,6 +180,42 @@ fn one_save_is_one_report() {
 }
 
 #[test]
+fn a_write_made_just_before_watching_is_not_reported() {
+    let dir = tempdir().unwrap();
+    let dir = real(dir.path());
+    let spec = dir.join("spec.yaml");
+    let (tx, rx) = channel();
+    let mut watcher = Watcher::new(DEBOUNCE, move |event| {
+        if let WatchEvent::Changed(changed) = event {
+            let _ = tx.send(changed);
+        }
+    })
+    .unwrap();
+
+    std::fs::write(&spec, "a").unwrap();
+    watcher.watch(std::slice::from_ref(&spec)).unwrap();
+
+    assert!(rx.recv_timeout(QUIET * 2).is_err());
+    std::fs::write(&spec, "b").unwrap();
+    assert_eq!(rx.recv_timeout(WAIT).unwrap(), vec![spec]);
+}
+
+#[test]
+fn a_save_that_leaves_the_content_unchanged_is_not_reported() {
+    let dir = tempdir().unwrap();
+    let dir = real(dir.path());
+    let spec = dir.join("spec.yaml");
+    std::fs::write(&spec, "a").unwrap();
+    let (_watcher, rx) = started(std::slice::from_ref(&spec));
+
+    std::fs::write(&spec, "settle").unwrap();
+    assert!(rx.recv_timeout(QUIET).is_err());
+
+    std::fs::write(&spec, "b").unwrap();
+    assert_eq!(rx.recv_timeout(WAIT).unwrap(), vec![spec]);
+}
+
+#[test]
 fn a_save_that_replaces_the_file_is_seen() {
     let dir = tempdir().unwrap();
     let dir = real(dir.path());
