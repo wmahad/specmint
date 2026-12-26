@@ -8,8 +8,9 @@ use tracing_subscriber::EnvFilter;
 
 use specmint::config::GenerateMode;
 use specmint::generate::{
-    ConfigEntry, ConfigSource, GenerateOptions, LogLevel, generate, name_prefix,
+    ConfigEntry, ConfigSource, GenerateOptions, GenerateReport, LogLevel, generate, name_prefix,
 };
+use specmint::report::{ConfigReport, Reporter, run_json};
 use specmint::validate::{ValidateOptions, validate};
 use specmint::watch::{DEBOUNCE, WatchEvent, WatchTargets, Watcher, changed_line, watch_targets};
 
@@ -77,6 +78,21 @@ enum Commands {
 
         #[arg(
             long,
+            help = "List the files a run would create, change or remove, without writing anything"
+        )]
+        dry_run: bool,
+
+        #[arg(
+            long,
+            default_value = "text",
+            value_parser = Reporter::parse,
+            help = "text (default), or json to print one JSON report per run on stdout"
+        )]
+        reporter: Reporter,
+
+        #[arg(
+            long,
+            conflicts_with = "dry_run",
             help = "Also write the resolved schema bytes to this path (debug); an array config writes one file per name, such as schema.<name>.json"
         )]
         write_schema: Option<std::path::PathBuf>,
@@ -135,6 +151,8 @@ fn run() -> anyhow::Result<ExitCode> {
             timings,
             watch,
             log_level,
+            dry_run,
+            reporter,
             write_schema,
         } => {
             init_logging(log_level);
@@ -145,12 +163,16 @@ fn run() -> anyhow::Result<ExitCode> {
                 plugins,
                 timings,
                 log_level,
+                dry_run,
+                reporter,
                 write_schema,
             };
             if watch {
                 watch_and_generate(&args, force)
             } else {
-                let entries = config_entries(&args)?;
+                let entries = config_entries(&args).inspect_err(|err| {
+                    print_json(&args, &[err.to_string()], &[]);
+                })?;
                 let only: Vec<usize> = (0..entries.len()).collect();
                 Ok(
                     if generate_entries(&args, &entries, &only, force).is_empty() {
@@ -224,7 +246,15 @@ struct GenerateArgs {
     plugins: Option<Vec<String>>,
     timings: bool,
     log_level: LogLevel,
+    dry_run: bool,
+    reporter: Reporter,
     write_schema: Option<PathBuf>,
+}
+
+fn print_json(args: &GenerateArgs, errors: &[String], configs: &[String]) {
+    if args.reporter == Reporter::Json {
+        println!("{}", run_json(args.dry_run, errors, configs));
+    }
 }
 
 fn config_entries(args: &GenerateArgs) -> anyhow::Result<Vec<ConfigEntry>> {
@@ -241,26 +271,47 @@ fn generate_entries(
     let schema_paths = match schema_paths(args.write_schema.as_deref(), entries) {
         Ok(paths) => paths,
         Err(err) => {
+            print_json(args, &[err.to_string()], &[]);
             print_error(&err);
             return only.to_vec();
         }
     };
     let mut failed = Vec::new();
+    let mut errors = Vec::new();
+    let mut configs = Vec::new();
     for &index in only {
         let entry = &entries[index];
         if let (true, Some(name)) = (loud, &entry.name) {
             eprintln!("specmint: generating {name}");
         }
-        if let Err(err) = generate_once(
+        let error = match generate_once(
             args,
             entry.source.clone(),
             force,
             schema_paths[index].clone(),
         ) {
-            print_error(&Named(name_prefix(entry.name.as_deref()), err));
+            Ok(report) => {
+                configs.push(present(args, &report, loud));
+                None
+            }
+            Err(specmint::Error::Pass { message, report }) => {
+                configs.push(present(args, &report, loud));
+                Some(specmint::Error::Pass { message, report })
+            }
+            Err(err) => {
+                let config = ConfigReport::failed(entry.name.as_deref(), &err.to_string());
+                configs.push(config.json());
+                Some(err)
+            }
+        };
+        if let Some(err) = error {
+            let named = Named(name_prefix(entry.name.as_deref()), err);
+            errors.push(named.to_string());
+            print_error(&named);
             failed.push(index);
         }
     }
+    print_json(args, &errors, &configs);
     failed
 }
 
@@ -329,9 +380,8 @@ fn generate_once(
     config: ConfigSource,
     force: bool,
     write_schema: Option<PathBuf>,
-) -> specmint::Result<()> {
-    let loud = args.log_level.prints_more_than_errors();
-    let report = generate(GenerateOptions {
+) -> specmint::Result<GenerateReport> {
+    generate(GenerateOptions {
         config,
         input: args.input.clone(),
         mode: args.mode,
@@ -339,8 +389,18 @@ fn generate_once(
         plugin_filter: args.plugins.clone(),
         force,
         write_schema,
-    })?;
+        dry_run: args.dry_run,
+    })
+}
 
+fn present(args: &GenerateArgs, report: &GenerateReport, loud: bool) -> String {
+    if args.reporter == Reporter::Text {
+        print_report(args, report, loud);
+    }
+    report.config_report().json()
+}
+
+fn print_report(args: &GenerateArgs, report: &GenerateReport, loud: bool) {
     if loud {
         for finding in report.findings() {
             eprintln!("{finding}");
@@ -351,12 +411,25 @@ fn generate_once(
         eprintln!("{}", report.summary());
     }
 
-    if loud && !report.skipped {
+    if !loud {
+        return;
+    }
+    if report.dry_run {
+        for line in report.change_lines() {
+            println!("{line}");
+        }
+        for line in report.pass_lines() {
+            eprintln!("{line}");
+        }
+        eprintln!("{}", report.dry_run_summary());
+    } else if !report.skipped {
         for path in &report.written {
             println!("{}", path.display());
         }
+        for line in report.pass_lines() {
+            eprintln!("{line}");
+        }
     }
-    Ok(())
 }
 
 enum Message {
@@ -410,6 +483,7 @@ fn watch_and_generate(args: &GenerateArgs, force: bool) -> anyhow::Result<ExitCo
                 Err(err) => {
                     entries.clear();
                     failed.clear();
+                    print_json(args, &[err.to_string()], &[]);
                     print_error(err.as_ref());
                     false
                 }

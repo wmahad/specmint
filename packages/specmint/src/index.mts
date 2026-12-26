@@ -3,7 +3,7 @@ import path from "node:path";
 import { loadBinding, type Binding } from "./binding.mts";
 import type { CLIOptions, UserConfig } from "./config.mts";
 import { allIndices, generateEntries } from "./generate.mts";
-import { resolveConfig } from "./load.mts";
+import { namePrefix, resolveConfig } from "./load.mts";
 
 export { defineConfig } from "./config.mts";
 export type {
@@ -98,9 +98,12 @@ export function createSpecmint(config: UserConfig, options: BuildOptions = {}): 
       plugins: options.plugins,
       force: options.force,
       logLevel,
+      reportFailures: true,
     };
     generateEntries(binding, generateOptions, entries, allIndices(entries), {
-      generated: (entry, report) =>
+      generated: (entry, report) => {
+        const error = report.error === undefined ? undefined : `${namePrefix(entry)}${report.error}`;
+        if (error !== undefined) errors.push(error);
         configs.push({
           ...named(entry),
           files: report.written,
@@ -108,7 +111,9 @@ export function createSpecmint(config: UserConfig, options: BuildOptions = {}): 
           problems: report.problems.map(finding),
           warnings: report.warnings,
           notes: report.notes.map(finding),
-        }),
+          ...(error === undefined ? {} : { error }),
+        });
+      },
       failed: (entry, error) => {
         errors.push(error);
         configs.push({ ...named(entry), files: [], skipped: false, problems: [], warnings: [], notes: [], error });

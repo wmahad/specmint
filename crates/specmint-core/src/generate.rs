@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -12,9 +13,12 @@ use crate::config::{Config, DiscriminatorMode, GenerateMode, Validation};
 use crate::error::{Error, Result};
 use crate::input::Input;
 use crate::location::folders_overlap;
-use crate::plugin::{Plugin, PluginContext, PluginRegistry, Selection};
-use crate::source::{GenerateFingerprint, SourceLoader, hex_encode};
-use crate::write::{outputs_exist, write_outputs};
+use crate::passes::{OutputPass, OutputPasses, absolute};
+use crate::plugin::{OutputFile, Plugin, PluginContext, PluginRegistry, Selection};
+use crate::source::{FileHashes, GenerateFingerprint, LoadedSchema, SourceLoader, hex_encode};
+use crate::write::{
+    FileChange, FileStatus, compare_outputs, manifest_key, outputs_exist, write_outputs,
+};
 
 #[derive(Debug, Clone)]
 pub enum ConfigSource {
@@ -159,6 +163,7 @@ pub struct GenerateOptions {
     pub plugin_filter: Option<Vec<String>>,
     pub force: bool,
     pub write_schema: Option<PathBuf>,
+    pub dry_run: bool,
 }
 
 #[derive(Debug, Default)]
@@ -182,10 +187,21 @@ pub struct GenerateReport {
     pub problems: Vec<SpecProblem>,
     pub notes: Vec<SpecNote>,
     pub warnings: Vec<String>,
+    pub dry_run: bool,
+    pub files: Vec<FileChange>,
+    pub passes: Vec<OutputPass>,
+    pub root: PathBuf,
+    pub error: Option<String>,
+    pub name: Option<String>,
 }
 
 pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
     let started = Instant::now();
+    if opts.dry_run && opts.write_schema.is_some() {
+        return Err(Error::config(
+            "--write-schema writes a file, so it can't be used with --dry-run",
+        ));
+    }
     let config = opts.config.load(opts.input)?;
     let spec_filter = config.spec_filter()?;
     let registry = PluginRegistry::new(opts.plugins)?;
@@ -200,7 +216,7 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
 
     let source_is_remote = config.input.is_remote();
     let t0 = Instant::now();
-    let loader = SourceLoader::new(&config.cache)?;
+    let loader = SourceLoader::new(&config.cache)?.read_only(opts.dry_run);
     let schema = loader.load(&config.input, opts.force)?;
     timings.fetch = t0.elapsed();
     info!(
@@ -250,73 +266,180 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
     let mut warnings = selection.warnings(&ctx)?;
 
     let fingerprint = GenerateFingerprint::for_config(&config.cache.dir, config.name.as_deref());
-    let run_hash = run_hash(&spec_hash, &config, &selection);
-    let expected_files = selection.output_files(&config)?;
-    if !opts.force
-        && fingerprint.read_hash()?.as_deref() == Some(run_hash.as_str())
-        && outputs_exist(&config.output.path, &expected_files)
-    {
-        info!("parsed spec and config unchanged and outputs present; skipping emit");
-        if selection.asks_for_barrels(&config)? {
-            warnings.extend(selection.run(&ctx)?.warnings);
-        }
-        return Ok(GenerateReport {
-            written: expected_files
-                .into_iter()
-                .map(|f| config.output.path.join(f))
-                .collect(),
-            skipped: true,
-            spec_hash,
-            timings: StageTimings {
-                total: started.elapsed(),
-                ..timings
-            },
-            from_cache: schema.from_cache,
-            source_is_remote,
-            schema_bytes: schema.bytes.len(),
-            problems: findings.problems,
-            notes: findings.notes,
-            warnings,
-        });
+    let recorded = fingerprint.read()?;
+    let root = absolute(&config.root.clone().unwrap_or_default());
+    let passes = OutputPasses::resolve(&config.output, &root, &mut warnings);
+    if opts.dry_run {
+        warnings.extend(
+            passes
+                .missing()
+                .map(|missing| format!("{missing}, so a run would fail")),
+        );
     }
-
-    let t2 = Instant::now();
-    let emitted = selection.run(&ctx)?;
-    warnings.extend(emitted.warnings);
-    let files = emitted.files;
-    timings.emit = t2.elapsed();
-
-    let t3 = Instant::now();
-    let clean = config.output.clean && opts.mode != Some(GenerateMode::Types);
-    let written = write_outputs(&config.output.path, clean, &files)?;
-    timings.write = t3.elapsed();
-
-    fingerprint.write_hash(&run_hash)?;
-
-    Ok(GenerateReport {
-        written,
+    let run_hash = run_hash(&spec_hash, &config, &selection, &passes);
+    let expected_files = selection.output_files(&config)?;
+    let mut report = GenerateReport {
+        written: Vec::new(),
         skipped: false,
         spec_hash,
-        timings: StageTimings {
-            total: started.elapsed(),
-            ..timings
-        },
+        timings,
         from_cache: schema.from_cache,
         source_is_remote,
         schema_bytes: schema.bytes.len(),
         problems: findings.problems,
         notes: findings.notes,
         warnings,
+        dry_run: opts.dry_run,
+        files: Vec::new(),
+        passes: Vec::new(),
+        root,
+        error: None,
+        name: config.name.clone().filter(|name| !name.trim().is_empty()),
+    };
+    if !opts.force
+        && recorded.hash.as_deref() == Some(run_hash.as_str())
+        && outputs_exist(&config.output.path, &expected_files)
+        && outputs_match(&config.output.path, &recorded.files)
+    {
+        info!("parsed spec and config unchanged and outputs present; skipping emit");
+        if selection.asks_for_barrels(&config)? {
+            report.warnings.extend(selection.run(&ctx)?.warnings);
+        }
+        let paths: Vec<PathBuf> = every_output(expected_files, &recorded.files)
+            .into_iter()
+            .map(|f| config.output.path.join(f))
+            .collect();
+        report.skipped = true;
+        report.files = paths
+            .iter()
+            .map(|path| FileChange {
+                path: path.clone(),
+                status: FileStatus::Unchanged,
+            })
+            .collect();
+        if opts.dry_run {
+            report.passes = passes.unrun();
+        } else {
+            report.written = paths;
+        }
+        report.timings.total = started.elapsed();
+        return Ok(report);
+    }
+
+    let t2 = Instant::now();
+    let emitted = selection.run(&ctx)?;
+    report.warnings.extend(emitted.warnings);
+    let files = emitted.files;
+    report.timings.emit = t2.elapsed();
+
+    let clean = config.output.clean && opts.mode != Some(GenerateMode::Types);
+    report.files = compare_outputs(&config.output.path, clean, &files, &recorded.files)?;
+
+    if opts.dry_run {
+        if !passes.is_empty()
+            && recorded.files.is_empty()
+            && report
+                .files
+                .iter()
+                .any(|change| change.status == FileStatus::Changed)
+        {
+            report.warnings.push(format!(
+                "there is no record of an earlier run in {}, so the dry run compares the files on disk with what the plugins produce, before any output pass; files that only an output pass changed are listed as changed",
+                config.cache.dir.display()
+            ));
+        }
+        report.passes = passes.unrun();
+        report.timings.total = started.elapsed();
+        return Ok(report);
+    }
+
+    fingerprint.remove()?;
+    let t3 = Instant::now();
+    report.written = write_outputs(&config.output.path, clean, &files)?;
+    report.timings.write = t3.elapsed();
+
+    let generated: Vec<PathBuf> = files
+        .iter()
+        .map(|file| config.output.path.join(&file.relative_path))
+        .collect();
+    let outcome = passes.run(&generated, &mut report.warnings);
+    report.passes = outcome.passes;
+    let done_hash = if outcome.ignored_files || outcome.failure.is_some() {
+        ""
+    } else {
+        &run_hash
+    };
+    let recording =
+        written_hashes(&files, &generated).and_then(|hashes| fingerprint.write(done_hash, &hashes));
+    report.timings.total = started.elapsed();
+    if let Some(message) = outcome.failure {
+        if let Err(e) = recording {
+            report
+                .warnings
+                .push(format!("could not record what this run wrote: {e}"));
+        }
+        report.error = Some(message.clone());
+        return Err(Error::Pass {
+            message,
+            report: Box::new(report),
+        });
+    }
+    recording?;
+    Ok(report)
+}
+
+fn written_hashes(
+    files: &[OutputFile],
+    generated: &[PathBuf],
+) -> Result<BTreeMap<String, FileHashes>> {
+    let mut hashes = BTreeMap::new();
+    for (file, path) in files.iter().zip(generated) {
+        let on_disk = match std::fs::read(path) {
+            Ok(on_disk) => on_disk,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e.into()),
+        };
+        hashes.insert(
+            manifest_key(&file.relative_path),
+            FileHashes {
+                generated: LoadedSchema::hash_bytes(file.contents.as_bytes()),
+                written: LoadedSchema::hash_bytes(&on_disk),
+            },
+        );
+    }
+    Ok(hashes)
+}
+
+fn every_output(expected: Vec<PathBuf>, recorded: &BTreeMap<String, FileHashes>) -> Vec<PathBuf> {
+    let listed: BTreeSet<String> = expected.iter().map(|file| manifest_key(file)).collect();
+    let others = recorded
+        .keys()
+        .filter(|key| !listed.contains(*key))
+        .map(PathBuf::from);
+    expected.iter().cloned().chain(others).collect()
+}
+
+fn outputs_match(output_dir: &Path, recorded: &BTreeMap<String, FileHashes>) -> bool {
+    recorded.iter().all(|(file, hashes)| {
+        std::fs::read(output_dir.join(file))
+            .is_ok_and(|bytes| LoadedSchema::hash_bytes(&bytes) == hashes.written)
     })
 }
 
-fn run_hash(spec_hash: &str, config: &Config, selection: &Selection) -> String {
+fn run_hash(
+    spec_hash: &str,
+    config: &Config,
+    selection: &Selection,
+    passes: &OutputPasses,
+) -> String {
     let mut hasher = Sha256::new();
     hasher.update(env!("CARGO_PKG_VERSION"));
     hasher.update([0]);
     hasher.update(spec_hash);
     hasher.update([0]);
     hasher.update(format!("{config:?}"));
+    hasher.update([0]);
+    hasher.update(passes.resolved_tools());
     for name in selection.names() {
         hasher.update([0]);
         hasher.update(name);

@@ -27,6 +27,7 @@ fn types_for(adapter: serde_json::Value) -> String {
         plugin_filter: None,
         force: true,
         write_schema: None,
+        dry_run: false,
     })
     .unwrap();
     std::fs::read_to_string(dir.path().join("gen/types.ts")).unwrap()
