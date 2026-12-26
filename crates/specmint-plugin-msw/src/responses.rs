@@ -522,7 +522,7 @@ fn header_value(
         });
     let has_example = !reasons.is_empty() || value.is_some();
     let value = value.or_else(|| {
-        if has_example {
+        if !reasons.is_empty() {
             return None;
         }
         first_enum_value(&header.schema, schemas).and_then(|text| sendable(text).ok())
@@ -538,7 +538,18 @@ fn header_value(
             header.name
         ));
     }
-    if value.is_none() && !has_example {
+    let external_outcome = if value.is_some() {
+        "handlers send another value"
+    } else {
+        "handlers don't set it"
+    };
+    for url in &header.external_examples {
+        warnings.push(format!(
+            "the {} header of {place} has an example that is only an externalValue ({url}), which handlers can't inline, so {external_outcome}",
+            header.name
+        ));
+    }
+    if value.is_none() && !has_example && header.external_examples.is_empty() {
         warnings.push(format!(
             "the {} header of {place} has no example, so handlers don't set it",
             header.name
