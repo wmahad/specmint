@@ -115,13 +115,13 @@ before(() => {
   assert.equal(generated.status, 0, generated.stderr);
   assert.doesNotMatch(generated.stderr + generated.stdout, /skipped/);
   writeFileSync(path.join(dir, "edges.yaml"), edgeSpec);
-  for (const [output, client] of [["edges", "fetch"], ["axiosEdges", "axios"]]) {
+  for (const [output, transport] of [["edges", "fetch"], ["axiosEdges", "axios"]]) {
     writeFileSync(
       path.join(dir, `${output}.config.json`),
       JSON.stringify({
         input: "edges.yaml",
         output: { path: output, extension: { ".ts": ".ts" } },
-        plugins: { ts: true, client: { client, baseURL: "${process.env.SPECMINT_TEST_API}/v1" } },
+        plugins: { ts: true, client: { transport, baseURL: "${process.env.SPECMINT_TEST_API}/v1" } },
       }),
     );
     const edges = spawnSync(process.execPath, [cli, "--config", `${output}.config.json`, "--force"], { cwd: dir, encoding: "utf8" });

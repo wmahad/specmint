@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use specmint::barrel::BarrelFolder;
 use specmint::config::{Config, PluginOutput};
 use specmint::error::Result;
 use specmint::naming::{Declaration, quote};
@@ -129,8 +130,13 @@ impl Plugin for ReactQueryPlugin {
     }
 
     fn output_files(&self, config: &Config) -> Result<Vec<PathBuf>> {
+        ReactQueryOptions::from_config(config)?.settings()?;
+        Ok(Vec::new())
+    }
+
+    fn barrel_folder(&self, config: &Config) -> Result<Option<BarrelFolder>> {
         let settings = ReactQueryOptions::from_config(config)?.settings()?;
-        Ok(vec![PathBuf::from(settings.barrel())])
+        Ok(Some(BarrelFolder::new(settings.file(""))))
     }
 
     fn declared_names(&self, ctx: &PluginContext<'_>) -> Result<Vec<Declaration>> {
@@ -147,33 +153,18 @@ impl Plugin for ReactQueryPlugin {
         let options = ReactQueryOptions::from_config(ctx.config)?;
         let core = HookCore::new(ctx, options.settings()?)?;
         let output = &ctx.config.output;
-        let index = core.settings.barrel();
-        let mut barrel = String::new();
         let mut files = Vec::new();
         for operation in core.operations()? {
             let file = core.settings.file(&format!("{}.ts", operation.names.file));
-            let from = quote(&import_between(output, &index, &file));
-            let _ = writeln!(
-                barrel,
-                "export {{ {} }} from {from};",
-                operation
-                    .names
-                    .values(operation.kind, options.hooks)
-                    .join(", ")
-            );
-            let types = operation.names.types(operation.kind);
-            if !types.is_empty() {
-                let _ = writeln!(
-                    barrel,
-                    "export type {{ {} }} from {from};",
-                    types.join(", ")
-                );
-            }
+            let client_file = core
+                .client
+                .file(&format!("{}.ts", operation.client_function));
             let render = Render {
                 operation: &operation,
                 hooks: options.hooks,
                 return_type: core.client.return_type,
-                client: import_between(output, &file, &core.client_barrel),
+                runtime: core.client.runtime_import(output, &file),
+                client: import_between(output, &file, &client_file),
                 ts_file: import_between(output, &file, &core.ts_file),
             };
             files.push(OutputFile {
@@ -181,10 +172,6 @@ impl Plugin for ReactQueryPlugin {
                 contents: render.file(),
             });
         }
-        files.push(OutputFile {
-            relative_path: PathBuf::from(index),
-            contents: barrel,
-        });
         Ok(files)
     }
 }
@@ -193,6 +180,7 @@ struct Render<'r, 't, 'a> {
     operation: &'r HookOperation<'t, 'a>,
     hooks: bool,
     return_type: ClientReturnType,
+    runtime: String,
     client: String,
     ts_file: String,
 }
@@ -218,6 +206,7 @@ impl Render<'_, '_, '_> {
             (HookKind::Mutation, false) => (&[], &["mutationOptions"]),
         };
         let library = quote(&self.operation.import_path);
+        let runtime = quote(&self.runtime);
         let client = quote(&self.client);
         let mut out = String::new();
         if !types.is_empty() {
@@ -229,7 +218,7 @@ impl Render<'_, '_, '_> {
         }
         let _ = writeln!(
             out,
-            "import type {{ {} }} from {client};",
+            "import type {{ {} }} from {runtime};",
             CLIENT_TYPES.join(", ")
         );
         let _ = writeln!(

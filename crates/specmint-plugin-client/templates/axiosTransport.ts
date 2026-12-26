@@ -10,8 +10,10 @@ function contentTypeOf(headers: Record<string, string>): string | undefined {
   return Object.entries(headers).find(([name]) => name.toLowerCase() === 'content-type')?.[1];
 }
 
-function hasOwnContentType(body: ResolvedRequest['body']): boolean {
-  return body instanceof FormData || (body instanceof Blob && body.type !== '');
+function contentTypeOfBody(body: ResolvedRequest['body']): string | false | undefined {
+  if (body instanceof FormData) return undefined;
+  if (body instanceof URLSearchParams) return 'application/x-www-form-urlencoded;charset=UTF-8';
+  return (body instanceof Blob && body.type) || false;
 }
 
 function toData(body: ResolvedRequest['body'], contentType: string | undefined): unknown {
@@ -30,24 +32,22 @@ function toHeaders(raw: AxiosResponse['headers']): Headers {
   return headers;
 }
 
-function requestUrl(instance: AxiosInstance, url: string): string {
+function requestUrl(instance: AxiosInstance, { url, options }: ResolvedRequest): string {
   const location = (globalThis as { location?: { href: string } }).location;
-  return new URL(instance.getUri({ url }), location?.href).href;
+  return new URL(instance.getUri({ ...options, url }), location?.href).href;
 }
 
 export function createAxiosTransport(instance: AxiosInstance): Transport {
   return async (resolved) => {
-    const { body, signal } = resolved;
+    const { body } = resolved;
+    const signal = resolved.signal ?? resolved.options?.signal;
     const contentType = contentTypeOf(resolved.headers);
     const headers: Record<string, string | false> = { ...resolved.headers };
-    if (contentType === undefined && body instanceof URLSearchParams) {
-      headers['content-type'] = 'application/x-www-form-urlencoded;charset=UTF-8';
-    } else if (contentType === undefined && !hasOwnContentType(body)) {
-      headers['content-type'] = false;
-    }
-    const init: RequestInit = { method: resolved.method, headers: resolved.headers, signal: signal ?? null };
+    const implied = contentType === undefined ? contentTypeOfBody(body) : undefined;
+    if (implied !== undefined) headers['content-type'] = implied;
+    const init: RequestInit = { method: resolved.method, headers: resolved.headers, signal: signal instanceof AbortSignal ? signal : null };
     if (!(body instanceof ReadableStream)) init.body = body ?? null;
-    const request = new Request(requestUrl(instance, resolved.url), init);
+    const request = new Request(requestUrl(instance, resolved), init);
     const config: AxiosRequestConfig = {
       ...resolved.options,
       url: resolved.url,
@@ -62,7 +62,7 @@ export function createAxiosTransport(instance: AxiosInstance): Transport {
     if (signal) config.signal = signal;
     if (body instanceof ReadableStream && !config.adapter) config.adapter = 'fetch';
     const sent = await instance.request<ArrayBuffer | null>(config).catch((error: unknown) => {
-      throw signal?.aborted && axios.isCancel(error) ? signal.reason : error;
+      throw signal instanceof AbortSignal && signal.aborted && axios.isCancel(error) ? signal.reason : error;
     });
     const { status, statusText, data } = sent;
     const empty = emptyStatuses.has(status) || !data || data.byteLength === 0;

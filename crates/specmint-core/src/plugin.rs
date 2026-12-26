@@ -3,7 +3,8 @@ use std::path::PathBuf;
 
 use crate::adapter::ParsedSpec;
 use crate::banner;
-use crate::config::{Config, GenerateMode};
+use crate::barrel::{self, BarrelFolder, PluginFiles, PluginFolder};
+use crate::config::{BannerAndFooter, Config, GenerateMode};
 use crate::error::{Error, Result};
 use crate::naming::{Declaration, Naming};
 
@@ -60,6 +61,10 @@ pub trait Plugin: Send + Sync {
 
     fn declared_names(&self, _ctx: &PluginContext<'_>) -> Result<Vec<Declaration>> {
         Ok(Vec::new())
+    }
+
+    fn barrel_folder(&self, _config: &Config) -> Result<Option<BarrelFolder>> {
+        Ok(None)
     }
 
     fn output_files(&self, config: &Config) -> Result<Vec<PathBuf>>;
@@ -137,11 +142,64 @@ fn generate_as_written(plugin: &dyn Plugin, ctx: &PluginContext<'_>) -> Result<V
     Ok(plugin
         .generate(ctx)?
         .into_iter()
-        .map(|file| OutputFile {
-            contents: banner_and_footer.wrap(&file.contents),
-            ..file
-        })
+        .map(|file| wrapped(&banner_and_footer, file))
         .collect())
+}
+
+fn wrapped(banner_and_footer: &BannerAndFooter, file: OutputFile) -> OutputFile {
+    OutputFile {
+        contents: banner_and_footer.wrap(&file.contents),
+        ..file
+    }
+}
+
+pub struct Emitted {
+    pub files: Vec<OutputFile>,
+    pub warnings: Vec<String>,
+}
+
+pub(crate) fn emit(
+    plugins: &[&dyn Plugin],
+    ctx: &PluginContext<'_>,
+    as_written: bool,
+) -> Result<Emitted> {
+    let mut generated = Vec::with_capacity(plugins.len());
+    for plugin in plugins {
+        tracing::info!(plugin = plugin.name(), "running plugin");
+        generated.push((*plugin, plugin.generate(ctx)?));
+    }
+    let mut listed = Vec::with_capacity(generated.len());
+    for (plugin, files) in &generated {
+        listed.push(PluginFiles {
+            plugin: plugin.name(),
+            folder: plugin.barrel_folder(ctx.config)?,
+            files,
+        });
+    }
+    let barrels = barrel::build(ctx.config, &listed)?;
+    let finish = |plugin: Option<&str>, file: OutputFile| -> Result<OutputFile> {
+        if !as_written {
+            return Ok(file);
+        }
+        let banner_and_footer = match plugin {
+            Some(plugin) => banner::for_plugin(ctx.config, &ctx.spec.meta, plugin)?,
+            None => banner::for_output(ctx.config, &ctx.spec.meta),
+        };
+        Ok(wrapped(&banner_and_footer, file))
+    };
+    let mut files = Vec::new();
+    for (plugin, plugin_files) in generated {
+        for file in plugin_files {
+            files.push(finish(Some(plugin.name()), file)?);
+        }
+    }
+    for barrel_file in barrels.files {
+        files.push(finish(barrel_file.plugin, barrel_file.file)?);
+    }
+    Ok(Emitted {
+        files,
+        warnings: barrels.warnings,
+    })
 }
 
 pub struct PluginRegistry {
@@ -308,7 +366,24 @@ impl Selection<'_> {
         for plugin in &self.plugins {
             files.extend(plugin.output_files(config)?);
         }
+        files.extend(barrel::top_paths(config, &self.barrel_folders(config)?)?);
         Ok(files)
+    }
+
+    pub fn asks_for_barrels(&self, config: &Config) -> Result<bool> {
+        barrel::is_asked_for(config, &self.barrel_folders(config)?)
+    }
+
+    fn barrel_folders(&self, config: &Config) -> Result<Vec<PluginFolder>> {
+        self.plugins
+            .iter()
+            .map(|plugin| {
+                Ok(PluginFolder {
+                    plugin: plugin.name(),
+                    folder: plugin.barrel_folder(config)?,
+                })
+            })
+            .collect()
     }
 
     pub fn warnings(&self, ctx: &PluginContext<'_>) -> Result<Vec<String>> {
@@ -320,13 +395,8 @@ impl Selection<'_> {
         Ok(warnings)
     }
 
-    pub fn run(&self, ctx: &PluginContext<'_>) -> Result<Vec<OutputFile>> {
-        let mut files = Vec::new();
-        for plugin in &self.plugins {
-            tracing::info!(plugin = plugin.name(), "running plugin");
-            files.extend(generate_as_written(*plugin, ctx)?);
-        }
-        Ok(files)
+    pub fn run(&self, ctx: &PluginContext<'_>) -> Result<Emitted> {
+        emit(&self.plugins, ctx, true)
     }
 }
 

@@ -403,7 +403,6 @@ pub struct HookCore<'a> {
     pub settings: HookSettings,
     pub client: ClientOptions,
     pub ts_file: String,
-    pub client_barrel: String,
     operation_types: OperationTypes<'a>,
     naming: &'a Naming,
     operations: &'a [OperationNode],
@@ -415,7 +414,6 @@ impl<'a> HookCore<'a> {
         Ok(Self {
             settings,
             ts_file: TsOptions::from_config(ctx.config)?.output.path,
-            client_barrel: client.file("index.ts"),
             client,
             operation_types: OperationTypes::new(ctx.naming, ctx.spec),
             naming: ctx.naming,

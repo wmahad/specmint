@@ -22,7 +22,6 @@ pub struct SchemaCache {
 
 impl SchemaCache {
     pub fn open(dir: &Path) -> Result<Self> {
-        std::fs::create_dir_all(dir)?;
         Ok(Self {
             dir: dir.to_path_buf(),
         })

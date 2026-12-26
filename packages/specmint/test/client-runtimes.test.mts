@@ -19,9 +19,13 @@ const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "specmint-client-runtim
 after(() => rmSync(dir, { recursive: true, force: true }));
 
 const outputs = {
-  axios: { client: { client: "axios", validator: "zod" } },
-  custom: { client: { importPath: "../../client.ts", validator: "zod" } },
+  axios: { client: { transport: "axios", validator: "zod" } },
+  custom: { client: { importPath: "../../client.ts", validator: "zod" }, reactQuery: { hooks: true, output: { path: "api/hooks" } } },
+  customData: { client: { importPath: "../../client.ts", returnType: "data" } },
+  customPlain: { client: { importPath: "../../client.ts", returnType: "plain" } },
 } as const;
+
+const hooksFolder: Record<string, string> = { axios: "hooks", custom: "api/hooks" };
 
 const customClient = `
 type StandardResult = { readonly value: unknown; readonly issues?: undefined } | { readonly issues: ReadonlyArray<{ readonly message: string }> };
@@ -69,9 +73,12 @@ export type RequestResult<TResponses, ThrowOnError extends boolean = true, _THea
   ? Success<TResponses>
   : Success<TResponses> | Failure<TResponses, TInvalid>;
 
-export type UnwrappedResult<TResponses, ThrowOnError extends boolean = true, THeaders = unknown, TInvalid = never> = ThrowOnError extends true
-  ? Success<TResponses>["data"]
-  : RequestResult<TResponses, ThrowOnError, THeaders, TInvalid>;
+type Unwrapped<T, ThrowOnError extends boolean> = ThrowOnError extends true ? (T extends { data: infer TData } ? TData : never) : T;
+
+export type UnwrappedResult<TResponses, ThrowOnError extends boolean = true, THeaders = unknown, TInvalid = never> = Unwrapped<
+  RequestResult<TResponses, ThrowOnError, THeaders, TInvalid>,
+  ThrowOnError
+>;
 
 export type Unwrappable<T extends { data: unknown; error: unknown }> = Promise<T> & {
   unwrap: () => Promise<Extract<T, { error: undefined }>["data"]>;
@@ -85,6 +92,13 @@ export function withUnwrap<T extends { data: unknown; error: unknown }>(promise:
         return result.data as Extract<T, { error: undefined }>["data"];
       }),
   });
+}
+
+export function unwrapResult<T extends { data: unknown; error: unknown }, ThrowOnError extends boolean>(
+  promise: Promise<T>,
+  throwOnError: ThrowOnError,
+): Promise<Unwrapped<T, ThrowOnError>> {
+  return promise.then((result) => (throwOnError ? result.data : result)) as Promise<never>;
 }
 
 export function resolveThrowOnError<ThrowOnError extends boolean>(throwOnError: ThrowOnError | undefined, fallback: boolean): ThrowOnError {
@@ -193,10 +207,11 @@ before(() => {
   }
 });
 
-test("an importPath writes no runtime and the functions and hooks import the module as given", () => {
+test("an importPath writes no runtime and the functions and hooks import the module, which the barrel leaves out", () => {
   assert.equal(existsSync(path.join(dir, "custom", ".specmint")), false);
   assert.match(readFileSync(path.join(dir, "custom", "clients", "getPetById.ts"), "utf8"), /from '\.\.\/\.\.\/client\.ts';/);
-  assert.match(readFileSync(path.join(dir, "custom", "clients", "index.ts"), "utf8"), /export \* from '\.\.\/\.\.\/client\.ts';\n$/);
+  assert.doesNotMatch(readFileSync(path.join(dir, "custom", "clients", "index.ts"), "utf8"), /client\.ts';/);
+  assert.match(readFileSync(path.join(dir, "custom", "api", "hooks", "getPetById.ts"), "utf8"), /from '\.\.\/\.\.\/\.\.\/client\.ts';/);
   assert.match(readFileSync(path.join(dir, "axios", ".specmint", "transport.ts"), "utf8"), /^import axios from 'axios';$/m);
   assert.doesNotMatch(stderr.axios + stderr.custom, /warn/i);
 });
@@ -232,10 +247,11 @@ export async function calls(): Promise<void> {
 
 const customCallSite = `
 import { useQuery } from "@tanstack/react-query";
-import { addPet, getPetById, HttpError, settings, ValidationError } from "./custom/clients/index.ts";
-import { getPetByIdQueryOptions, useAddPet } from "./custom/hooks/index.ts";
+import { addPet, getPetById } from "./custom/clients/index.ts";
+import { getPetByIdQueryOptions, useAddPet } from "./custom/api/hooks/index.ts";
 import type { GetPetByIdResponses, Pet } from "./custom/types.ts";
-import type { ResponseErrorOf } from "./custom/clients/index.ts";
+import { HttpError, settings, ValidationError } from "./client.ts";
+import type { ResponseErrorOf } from "./client.ts";
 
 export async function calls(): Promise<void> {
   settings.baseURL = "https://petstore.test";
@@ -293,6 +309,25 @@ test("the axios client and a call site type-check under tsc --strict, with axios
 test("functions and hooks calling a custom client module type-check under tsc --strict", () => {
   writeFileSync(path.join(dir, "custom-check.mts"), customCallSite);
   typeCheck("custom-check.mts", ["custom"]);
+});
+
+const customReturnTypesCallSite = `
+import { getPetById as body } from "./customData/clients/index.ts";
+import { getPetById as plain } from "./customPlain/clients/index.ts";
+import type { Pet } from "./customData/types.ts";
+
+export async function calls(): Promise<void> {
+  const pet: Pet | string = await body({ path: { petId: 1 } });
+  const lenient = await body({ path: { petId: 1 }, throwOnError: false });
+  const failure = lenient.error;
+  const full: Pet | string = (await plain({ path: { petId: 1 } })).data;
+  void [pet, failure, full];
+}
+`;
+
+test("functions returning the body or the plain promise from a custom client type-check under tsc --strict", () => {
+  writeFileSync(path.join(dir, "custom-return-types-check.mts"), customReturnTypesCallSite);
+  typeCheck("custom-return-types-check.mts", ["customData", "customPlain"]);
 });
 
 type Seen = { method: string; url: string; headers: Record<string, string | string[] | undefined>; body: string };
@@ -388,10 +423,49 @@ test("the axios client sends the path, query, headers and body and returns the p
   assert.equal(seen[3].body, '{"name":"Tom","photoUrls":[]}');
 });
 
+test("the axios transport names a Blob's own type, reports the URL axios sends and aborts with the signal's reason", async () => {
+  const { origin, seen } = await petServer();
+  const { createAxiosTransport } = await import(pathToFileURL(path.join(dir, "axios", "clients", "index.ts")).href);
+  const { default: axios } = await import("axios");
+
+  for (const adapter of ["http", "fetch"]) {
+    const transport = createAxiosTransport(axios.create({ baseURL: `${origin}/api`, adapter }));
+    const post = (body: unknown, headers: Record<string, string> = {}) => transport({ url: "/pet", method: "POST", headers, body });
+    const start = seen.length;
+    await post(new Blob(["{}"], { type: "image/png" }));
+    await post(new Blob(["{}"], { type: "image/png" }), { "content-type": "image/webp" });
+    await post(new Uint8Array(new TextEncoder().encode("x{}x")).subarray(1, 3), { "content-type": "application/octet-stream" });
+    await post("{}");
+    const form = new FormData();
+    form.set("name", "Rex");
+    await assert.doesNotReject(transport({ url: "/form", method: "PUT", headers: {}, body: form }));
+    const sent = seen.slice(start);
+    assert.equal(sent[0].headers["content-type"], "image/png", adapter);
+    assert.equal(sent[1].headers["content-type"], "image/webp", adapter);
+    assert.equal(sent[2].body, "{}", adapter);
+    assert.doesNotMatch(String(sent[3].headers["content-type"]), /urlencoded/, adapter);
+    assert.match(String(sent[4].headers["content-type"]), /^multipart\/form-data; ?boundary=/, adapter);
+    assert.match(sent[4].body, /name="name"\r\n\r\nRex/, adapter);
+
+    const { request } = await transport({ url: "/pet/1", method: "GET", headers: {}, options: { params: { trace: "on" } } });
+    assert.equal(request.url, `${origin}/api/pet/1?trace=on`, adapter);
+    assert.equal(seen.at(-1)?.url, "/api/pet/1?trace=on", adapter);
+
+    const reason = new Error("stopped by options");
+    const signal = AbortSignal.abort(reason);
+    await assert.rejects(transport({ url: "/pet/1", method: "GET", headers: {}, options: { signal } }), (error) => error === reason);
+    await assert.rejects(
+      transport({ url: "/pet/1", method: "GET", headers: {}, signal: AbortSignal.abort(reason) }),
+      (error) => error === reason,
+    );
+  }
+});
+
 test("a custom client module receives each call with its validators and React Query hooks call through it", async () => {
   const { origin, seen } = await petServer();
   const api = await import(pathToFileURL(path.join(dir, "custom", "clients", "index.ts")).href);
-  api.settings.baseURL = `${origin}/api`;
+  const { settings } = await import(pathToFileURL(path.join(dir, "client.ts")).href);
+  settings.baseURL = `${origin}/api`;
 
   assert.deepEqual((await api.getPetById({ path: { petId: 1 } })).data, { id: 1, name: "Rex", photoUrls: [] });
   assert.deepEqual(await api.addPet({ body: { name: "Tom", photoUrls: [] } }).unwrap(), { id: 7, name: "Tom", photoUrls: [] });
@@ -411,10 +485,10 @@ test("a custom client module receives each call with its validators and React Qu
 test("React Query hooks call the axios client and a custom client module in a React test", async () => {
   const { origin, seen } = await petServer();
   const axiosApi = await import(pathToFileURL(path.join(dir, "axios", "clients", "index.ts")).href);
-  const custom = await import(pathToFileURL(path.join(dir, "custom", "clients", "index.ts")).href);
+  const { settings } = await import(pathToFileURL(path.join(dir, "client.ts")).href);
   axiosApi.client.setConfig({ baseURL: `${origin}/api` });
   axiosApi.getAxiosInstance().defaults.adapter = "http";
-  custom.settings.baseURL = `${origin}/api`;
+  settings.baseURL = `${origin}/api`;
   const nodeFetch = globalThis.fetch;
   GlobalRegistrator.register({ url: "https://app.test/" });
   after(() => GlobalRegistrator.unregister());
@@ -424,7 +498,7 @@ test("React Query hooks call the axios client and a custom client module in a Re
   const react = await import("react");
   const testing = await import("@testing-library/react");
   for (const name of ["axios", "custom"]) {
-    const hooks = await import(pathToFileURL(path.join(dir, name, "hooks", "index.ts")).href);
+    const hooks = await import(pathToFileURL(path.join(dir, name, hooksFolder[name], "index.ts")).href);
     const client = new query.QueryClient({ defaultOptions: { queries: { retry: false } } });
     const wrapper = ({ children }: { children: unknown }) => react.createElement(query.QueryClientProvider, { client }, children as never);
 

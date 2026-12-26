@@ -95,10 +95,10 @@ fn writes_one_file_per_query_and_mutation_and_a_barrel() {
 fn a_get_operation_gets_a_query_key_its_type_and_a_query_options_factory() {
     assert_eq!(
         generate(PETSTORE, json!(true))["hooks/getPetById.ts"],
-        "import type { Options, ResponseErrorOf, UnwrappedResult } from '../clients/index';
+        "import type { Options, ResponseErrorOf, UnwrappedResult } from '../.specmint/client';
 import type { GetPetByIdOptions, GetPetByIdResponses } from '../types';
 import { queryOptions } from '@tanstack/react-query';
-import { getPetById } from '../clients/index';
+import { getPetById } from '../clients/getPetById';
 
 export const getPetByIdQueryKey = (options: GetPetByIdOptions) => [{ url: '/pet/:petId', params: options.path }] as const;
 
@@ -133,10 +133,10 @@ fn a_query_key_holds_the_query_and_leaves_out_what_the_operation_does_not_take()
 fn a_post_operation_gets_a_mutation_key_and_a_mutation_options_factory() {
     assert_eq!(
         generate(PETSTORE, json!(true))["hooks/addPet.ts"],
-        "import type { Options, ResponseErrorOf, UnwrappedResult } from '../clients/index';
+        "import type { Options, ResponseErrorOf, UnwrappedResult } from '../.specmint/client';
 import type { AddPetOptions, AddPetResponses } from '../types';
 import { mutationOptions } from '@tanstack/react-query';
-import { addPet } from '../clients/index';
+import { addPet } from '../clients/addPet';
 
 export const addPetMutationKey = () => [{ url: '/pet' }] as const;
 
@@ -206,6 +206,7 @@ fn the_barrel_exports_every_helper_factory_hook_and_key_type() {
     let barrel = &generate(PETSTORE, json!({ "hooks": true }))["hooks/index.ts"];
     assert!(barrel.starts_with(
         "export { addPetMutationKey, addPetMutationOptions, useAddPet } from './addPet';
+export { deletePetMutationKey, deletePetMutationOptions, useDeletePet } from './deletePet';
 export { findPetsByStatusQueryKey, findPetsByStatusQueryOptions, useFindPetsByStatus } from './findPetsByStatus';
 export type { FindPetsByStatusQueryKey } from './findPetsByStatus';
 "
@@ -381,24 +382,61 @@ paths:
     );
     assert!(all.contains_key("clients/useQuery_2.ts"));
     let hooks = &all["hooks/useQuery.ts"];
-    assert!(hooks.contains("import { useQuery_2 } from '../clients/index';"));
+    assert!(hooks.contains("import { useQuery_2 } from '../clients/useQuery_2';"));
     assert!(hooks.contains("export function useUseQuery<"));
 }
 
 #[test]
-fn hooks_are_the_same_whichever_runtime_the_client_sends_through() {
+fn hooks_differ_only_in_where_the_client_types_come_from_whichever_runtime_sends() {
     let fetch = generate_with(PETSTORE, json!(true), json!({ "hooks": true }));
-    for client in [
-        json!({ "client": "axios" }),
+    assert_eq!(
+        generate_with(
+            PETSTORE,
+            json!({ "transport": "axios" }),
+            json!({ "hooks": true })
+        ),
+        fetch
+    );
+    let custom = generate_with(
+        PETSTORE,
         json!({ "importPath": "../../client" }),
+        json!({ "hooks": true }),
+    );
+    assert_eq!(
+        custom["hooks/getPetById.ts"],
+        fetch["hooks/getPetById.ts"].replace("'../.specmint/client'", "'../../client'")
+    );
+}
+
+#[test]
+fn a_relative_import_path_is_rewritten_for_hooks_in_a_folder_of_another_depth() {
+    for (import_path, hooks_folder, expected) in [
+        ("../../client.ts", "hooks", "../../client.ts"),
+        (
+            "../../client.ts",
+            "api/react/hooks",
+            "../../../../client.ts",
+        ),
+        ("../../client.ts", "hooks/../hooks", "../../client.ts"),
+        ("../http/client", "http/hooks", "../client"),
+        ("./http", "hooks", "../clients/http"),
+        ("@app/client", "api/react/hooks", "@app/client"),
     ] {
-        assert_eq!(
-            generate_with(PETSTORE, client.clone(), json!({ "hooks": true })),
-            fetch,
-            "{client}"
+        let files = generate_with(
+            PETSTORE,
+            json!({ "importPath": import_path }),
+            json!({ "hooks": true, "output": { "path": hooks_folder } }),
+        );
+        let hook = files
+            .iter()
+            .find(|(name, _)| name.starts_with(hooks_folder) && name.ends_with("/getPetById.ts"))
+            .map(|(_, contents)| contents)
+            .unwrap();
+        assert!(
+            hook.contains(&format!(
+                "import type {{ Options, ResponseErrorOf, UnwrappedResult }} from '{expected}';"
+            )),
+            "{import_path} from {hooks_folder}: {hook}"
         );
     }
-    assert!(fetch["hooks/getPetById.ts"].contains(
-        "import type { Options, ResponseErrorOf, UnwrappedResult } from '../clients/index';\n"
-    ));
 }

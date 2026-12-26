@@ -10,6 +10,7 @@ use specmint::adapter::{
     ParameterLocation, ParameterNode, PrimitiveKind, SchemaMap, SchemaNode, SecurityScheme,
     SecuritySchemes, operation_location,
 };
+use specmint::barrel::BarrelFolder;
 use specmint::config::{
     AffixNamingPatch, AffixNamingRule, CaseStyle, Config, OutputConfig, OverrideKind, PluginOutput,
 };
@@ -47,13 +48,13 @@ const TRANSPORT_FILE: &str = "transport.ts";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
-pub enum HttpClient {
+pub enum ClientTransport {
     #[default]
     Fetch,
     Axios,
 }
 
-impl HttpClient {
+impl ClientTransport {
     fn transport(self) -> &'static str {
         match self {
             Self::Fetch => include_str!("../templates/transport.ts"),
@@ -70,7 +71,7 @@ impl HttpClient {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClientRuntime<'a> {
-    Bundled(HttpClient),
+    Bundled(ClientTransport),
     Custom(&'a str),
 }
 
@@ -137,13 +138,32 @@ const EXTENSION_PLACEHOLDER: &str = "{{ext}}";
 
 const BARREL_NAME: &str = "index";
 
-fn barrel_runtime_exports(http_client: HttpClient) -> impl Iterator<Item = &'static str> {
-    http_client
+const CUSTOM_CLIENT_IMPORTS: [&str; 9] = [
+    "client",
+    "resolveThrowOnError",
+    "withUnwrap",
+    "unwrapResult",
+    "Options",
+    "RequestResult",
+    "Unwrappable",
+    "UnwrappedResult",
+    "ValidationError",
+];
+
+fn barrel_runtime_exports(transport: ClientTransport) -> impl Iterator<Item = &'static str> {
+    transport
         .runtime()
         .filter(|(file, _)| matches!(*file, "client.ts" | "types.ts" | TRANSPORT_FILE))
         .flat_map(|(_, source)| source.lines())
         .filter_map(|line| line.strip_prefix("export "))
         .flat_map(exported_names)
+}
+
+fn reserved_names(runtime: ClientRuntime<'_>) -> Vec<&'static str> {
+    match runtime {
+        ClientRuntime::Bundled(transport) => barrel_runtime_exports(transport).collect(),
+        ClientRuntime::Custom(_) => CUSTOM_CLIENT_IMPORTS.to_vec(),
+    }
 }
 
 fn exported_names(declaration: &'static str) -> Vec<&'static str> {
@@ -196,7 +216,7 @@ pub struct ClientOptions {
     #[serde(default)]
     pub validator: ClientValidator,
     #[serde(default)]
-    pub client: Option<HttpClient>,
+    pub transport: Option<ClientTransport>,
     #[serde(default)]
     pub import_path: Option<String>,
     #[serde(default)]
@@ -213,7 +233,7 @@ impl Default for ClientOptions {
             throw_on_error_default: true,
             return_type: ClientReturnType::Full,
             validator: ClientValidator::default(),
-            client: None,
+            transport: None,
             import_path: None,
             naming: AffixNamingPatch::default(),
             overrides: Vec::new(),
@@ -381,9 +401,9 @@ impl ClientOptions {
                     "plugins.client.importPath is empty; name your client module, or leave importPath out to write the bundled runtime",
                 ));
             }
-            if options.client.is_some() {
+            if options.transport.is_some() {
                 return Err(Error::config(
-                    "plugins.client.client picks the bundled runtime's HTTP client, and plugins.client.importPath replaces that runtime with your own; remove one of them",
+                    "plugins.client.transport picks how the bundled runtime sends requests, and plugins.client.importPath replaces that runtime with your own; remove one of them",
                 ));
             }
             if options.base_url.is_some() {
@@ -398,17 +418,19 @@ impl ClientOptions {
     pub fn runtime(&self) -> ClientRuntime<'_> {
         match &self.import_path {
             Some(import_path) => ClientRuntime::Custom(import_path),
-            None => ClientRuntime::Bundled(self.http_client()),
+            None => ClientRuntime::Bundled(self.transport()),
         }
     }
 
-    fn http_client(&self) -> HttpClient {
-        self.client.unwrap_or_default()
+    fn transport(&self) -> ClientTransport {
+        self.transport.unwrap_or_default()
     }
 
-    fn runtime_import(&self, output: &OutputConfig, from: &str) -> String {
+    pub fn runtime_import(&self, output: &OutputConfig, from: &str) -> String {
         match self.runtime() {
-            ClientRuntime::Custom(import_path) => import_path.to_string(),
+            ClientRuntime::Custom(import_path) => {
+                rebase_import(import_path, &self.file("index.ts"), from)
+            }
             ClientRuntime::Bundled(_) => import_between(output, from, &runtime_file("client.ts")),
         }
     }
@@ -424,6 +446,40 @@ impl ClientOptions {
 
     pub fn file(&self, name: &str) -> String {
         file_in(&self.output.path, name)
+    }
+}
+
+fn rebase_import(specifier: &str, written_for: &str, from: &str) -> String {
+    let folder = |file: &str| -> Vec<String> {
+        let mut parts: Vec<String> = file
+            .split(['/', '\\'])
+            .filter(|part| !part.is_empty() && *part != ".")
+            .map(str::to_string)
+            .collect();
+        parts.pop();
+        parts
+    };
+    let mut target = folder(written_for);
+    let from = folder(from);
+    if from == target || !(specifier.starts_with("./") || specifier.starts_with("../")) {
+        return specifier.to_string();
+    }
+    for part in specifier.split('/') {
+        match part {
+            "" | "." => {}
+            ".." if target.last().is_some_and(|last| last != "..") => {
+                target.pop();
+            }
+            part => target.push(part.to_string()),
+        }
+    }
+    let shared = from.iter().zip(&target).take_while(|(a, b)| a == b).count();
+    let ups = "../".repeat(from.len() - shared);
+    let rest = target[shared..].join("/");
+    if ups.is_empty() {
+        format!("./{rest}")
+    } else {
+        format!("{ups}{rest}")
     }
 }
 
@@ -564,16 +620,27 @@ impl Plugin for ClientPlugin {
 
     fn output_files(&self, config: &Config) -> Result<Vec<PathBuf>> {
         let options = ClientOptions::from_config(config)?;
-        let mut files: Vec<PathBuf> = match options.runtime() {
-            ClientRuntime::Bundled(http_client) => http_client
+        Ok(match options.runtime() {
+            ClientRuntime::Bundled(transport) => transport
                 .runtime()
                 .map(|(name, _)| PathBuf::from(runtime_file(name)))
                 .chain([PathBuf::from(runtime_file("config.ts"))])
                 .collect(),
             ClientRuntime::Custom(_) => Vec::new(),
-        };
-        files.push(PathBuf::from(options.file("index.ts")));
-        Ok(files)
+        })
+    }
+
+    fn barrel_folder(&self, config: &Config) -> Result<Option<BarrelFolder>> {
+        let options = ClientOptions::from_config(config)?;
+        let folder = BarrelFolder::new(options.file(""));
+        Ok(Some(match options.runtime() {
+            ClientRuntime::Bundled(_) => BarrelFolder {
+                internal: vec![RUNTIME_DIR.to_string()],
+                public: vec![runtime_file("client.ts")],
+                ..folder
+            },
+            ClientRuntime::Custom(_) => folder,
+        }))
     }
 
     fn declared_names(&self, ctx: &PluginContext<'_>) -> Result<Vec<Declaration>> {
@@ -587,7 +654,8 @@ impl Plugin for ClientPlugin {
             Slot::Reserved,
         )];
         declarations.extend(
-            barrel_runtime_exports(options.http_client())
+            reserved_names(options.runtime())
+                .into_iter()
                 .map(|name| Declaration::new(barrel.clone(), name, Slot::Reserved)),
         );
         let operation_types = OperationTypes::new(ctx.naming, ctx.spec);
@@ -702,8 +770,8 @@ impl Plugin for ClientPlugin {
         let options = ClientOptions::from_config(ctx.config)?;
         let output = &ctx.config.output;
         let mut files = match options.runtime() {
-            ClientRuntime::Bundled(http_client) => {
-                runtime_files(output, &options, http_client, ctx.spec)
+            ClientRuntime::Bundled(transport) => {
+                runtime_files(output, &options, transport, ctx.spec)
             }
             ClientRuntime::Custom(_) => Vec::new(),
         };
@@ -713,16 +781,9 @@ impl Plugin for ClientPlugin {
         let names = options.function_names()?;
         let operation_types = OperationTypes::new(ctx.naming, ctx.spec);
         let validation = Validation::new(ctx.config, &options, &operation_types)?;
-        let mut barrel = String::new();
-        let index = options.file("index.ts");
         for (position, types) in generated_operations(&operation_types) {
             let name = names.declared(ctx.naming, position, &types.operation().operation_id);
             let file = options.file(&format!("{name}.ts"));
-            let _ = writeln!(
-                barrel,
-                "export {{ {name} }} from {};",
-                quote(&import_between(output, &index, &file))
-            );
             let local = ts.local_operation_types(
                 ctx.naming,
                 ctx.spec,
@@ -750,15 +811,6 @@ impl Plugin for ClientPlugin {
                 contents,
             });
         }
-        let _ = writeln!(
-            barrel,
-            "export * from {};",
-            quote(&options.runtime_import(output, &index))
-        );
-        files.push(OutputFile {
-            relative_path: PathBuf::from(index),
-            contents: barrel,
-        });
         Ok(files)
     }
 }
@@ -766,12 +818,12 @@ impl Plugin for ClientPlugin {
 fn runtime_files(
     output: &OutputConfig,
     options: &ClientOptions,
-    http_client: HttpClient,
+    transport: ClientTransport,
     spec: &specmint::adapter::ParsedSpec,
 ) -> Vec<OutputFile> {
     let extension = output.extension.ts.as_str();
     let forms = form_media_types(spec);
-    http_client
+    transport
         .runtime()
         .chain(forms.iter().map(|form| (form.module, form.source)))
         .map(|(name, source)| OutputFile {
@@ -1192,10 +1244,10 @@ fn security_literal(operation: &OperationNode, schemes: &SecuritySchemes) -> Opt
 
 fn trace_warning(runtime: ClientRuntime<'_>, id: &str) -> String {
     match runtime {
-        ClientRuntime::Bundled(HttpClient::Fetch) => {
+        ClientRuntime::Bundled(ClientTransport::Fetch) => {
             format!("fetch cannot send a TRACE request, so the client writes no function for {id}")
         }
-        ClientRuntime::Bundled(HttpClient::Axios) => {
+        ClientRuntime::Bundled(ClientTransport::Axios) => {
             format!("a web Request cannot carry TRACE, so the client writes no function for {id}")
         }
         ClientRuntime::Custom(_) => {
@@ -1206,10 +1258,10 @@ fn trace_warning(runtime: ClientRuntime<'_>, id: &str) -> String {
 
 fn mutual_tls_warning(runtime: ClientRuntime<'_>, name: &str, id: &str) -> String {
     match runtime {
-        ClientRuntime::Bundled(HttpClient::Fetch) => format!(
+        ClientRuntime::Bundled(ClientTransport::Fetch) => format!(
             "fetch cannot present a client certificate, so the transport must supply the mutualTLS scheme {name} of {id}"
         ),
-        ClientRuntime::Bundled(HttpClient::Axios) => format!(
+        ClientRuntime::Bundled(ClientTransport::Axios) => format!(
             "axios presents a client certificate only through an httpsAgent in options, so the transport must supply the mutualTLS scheme {name} of {id}"
         ),
         ClientRuntime::Custom(_) => format!(

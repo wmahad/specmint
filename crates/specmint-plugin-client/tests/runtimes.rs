@@ -64,11 +64,11 @@ components:
 "##;
 
 #[test]
-fn the_axios_client_writes_the_same_files_and_functions_with_only_its_transport_differing() {
+fn the_axios_transport_writes_the_same_files_and_functions_with_only_its_transport_differing() {
     let fetch = generate(PETSTORE, json!({ "ts": true, "client": true }));
     let axios = generate(
         PETSTORE,
-        json!({ "ts": true, "client": { "client": "axios" } }),
+        json!({ "ts": true, "client": { "transport": "axios" } }),
     );
     assert_eq!(
         fetch.keys().collect::<Vec<_>>(),
@@ -96,19 +96,19 @@ fn the_axios_client_writes_the_same_files_and_functions_with_only_its_transport_
 }
 
 #[test]
-fn client_fetch_is_the_default() {
+fn the_fetch_transport_is_the_default() {
     assert_eq!(
         generate(
             PETSTORE,
-            json!({ "ts": true, "client": { "client": "fetch" } })
+            json!({ "ts": true, "client": { "transport": "fetch" } })
         ),
         generate(PETSTORE, json!({ "ts": true, "client": true }))
     );
 }
 
 #[test]
-fn an_unknown_http_client_is_a_config_error() {
-    let error = config_error(json!({ "client": "ky" }));
+fn an_unknown_transport_is_a_config_error() {
+    let error = config_error(json!({ "transport": "ky" }));
     assert!(error.contains("unknown variant `ky`"), "{error}");
 }
 
@@ -116,7 +116,7 @@ fn an_unknown_http_client_is_a_config_error() {
 fn the_axios_transport_exports_are_reserved_in_the_barrel() {
     let axios = generate(
         EDGES,
-        json!({ "ts": true, "client": { "client": "axios" } }),
+        json!({ "ts": true, "client": { "transport": "axios" } }),
     );
     assert!(axios.contains_key("clients/createAxiosTransport_2.ts"));
     let fetch = generate(EDGES, json!({ "ts": true, "client": true }));
@@ -124,9 +124,9 @@ fn the_axios_transport_exports_are_reserved_in_the_barrel() {
 }
 
 #[test]
-fn the_axios_client_reports_what_it_cannot_send_by_its_own_name() {
+fn the_axios_transport_reports_what_it_cannot_send_by_its_own_name() {
     assert_eq!(
-        warnings(EDGES, json!({ "client": "axios" })),
+        warnings(EDGES, json!({ "transport": "axios" })),
         [
             "a web Request cannot carry TRACE, so the client writes no function for traceIt",
             "axios presents a client certificate only through an httpsAgent in options, so the transport must supply the mutualTLS scheme tls of getTls",
@@ -169,13 +169,12 @@ export function getPetById<ThrowOnError extends boolean = true>(
 }
 "
     );
+    let barrel = &files["clients/index.ts"];
     assert!(
-        files["clients/index.ts"].ends_with(
-            "export { getUserByName } from './getUserByName';\nexport * from '../../client';\n"
-        ),
-        "{}",
-        files["clients/index.ts"]
+        barrel.contains("export { getPetById } from './getPetById';\n"),
+        "{barrel}"
     );
+    assert!(!barrel.contains("../../client"), "{barrel}");
 }
 
 #[test]
@@ -188,7 +187,7 @@ fn an_import_path_is_written_as_given_whatever_the_import_extension() {
     assert!(files["clients/getInventory.ts"].starts_with(
         "import type { Options, UnwrappedResult } from '@app/client';\nimport type { GetInventoryOptions, GetInventoryResponses } from '../types.ts';\nimport { client, resolveThrowOnError, unwrapResult } from '@app/client';\n"
     ), "{}", files["clients/getInventory.ts"]);
-    assert!(files["clients/index.ts"].ends_with("export * from '@app/client';\n"));
+    assert!(!files["clients/index.ts"].contains("@app/client"));
 }
 
 #[test]
@@ -213,22 +212,41 @@ fn an_import_path_with_response_validation_imports_validation_error_from_it() {
 }
 
 #[test]
-fn an_import_path_lists_only_the_barrel_as_its_output() {
+fn an_import_path_lists_no_runtime_file_as_its_output() {
     let cfg = config(json!({ "plugins": { "ts": true, "client": { "importPath": "../client" } } }));
-    let outputs: Vec<String> = ClientPlugin
-        .output_files(&cfg)
-        .unwrap()
-        .into_iter()
-        .map(|path| path.to_string_lossy().replace('\\', "/"))
-        .collect();
-    assert_eq!(outputs, ["clients/index.ts"]);
+    assert!(ClientPlugin.output_files(&cfg).unwrap().is_empty());
+}
+
+#[test]
+fn an_import_path_reserves_only_the_names_a_function_imports_from_it() {
+    let yaml = r#"
+openapi: 3.1.0
+info: { title: t, version: "1" }
+paths:
+  /a:
+    get:
+      operationId: createClient
+      responses: { "204": { description: none } }
+  /b:
+    get:
+      operationId: withUnwrap
+      responses: { "204": { description: none } }
+"#;
+    let custom = generate(
+        yaml,
+        json!({ "ts": true, "client": { "importPath": "../client" } }),
+    );
+    assert!(custom.contains_key("clients/createClient.ts"));
+    assert!(custom.contains_key("clients/withUnwrap_2.ts"));
+    let bundled = generate(yaml, json!({ "ts": true, "client": true }));
+    assert!(bundled.contains_key("clients/createClient_2.ts"));
 }
 
 #[test]
 fn options_the_bundled_runtime_takes_are_config_errors_with_an_import_path() {
-    let error = config_error(json!({ "importPath": "../client", "client": "axios" }));
+    let error = config_error(json!({ "importPath": "../client", "transport": "axios" }));
     assert!(
-        error.contains("plugins.client.client picks the bundled runtime's HTTP client, and plugins.client.importPath replaces that runtime with your own; remove one of them"),
+        error.contains("plugins.client.transport picks how the bundled runtime sends requests, and plugins.client.importPath replaces that runtime with your own; remove one of them"),
         "{error}"
     );
     let error = config_error(json!({ "importPath": "../client", "baseURL": "https://api.test" }));

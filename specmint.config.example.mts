@@ -11,6 +11,10 @@ export default defineConfig({
     defaultBanner: "simple",
     extension: { ".ts": ".js" },
     footer: "// {title} {version}, from {source}",
+    format: "auto",
+    lint: false,
+    postGenerate: [{ name: "types", command: "tsc --noEmit" }],
+    barrel: { type: "named" },
   },
 
   adapter: { validate: true, discriminator: "preserve" },
@@ -33,10 +37,10 @@ export default defineConfig({
       operations: "export",
       overrides: [{ match: { kind: "schemaName", pattern: "Discriminator$" }, enum: { type: "literal" } }],
     },
-    faker: { seed: 2, locale: "de" },
+    faker: { seed: 2, locale: "de", typeMode: "inferred", dateParser: "faker", regexGenerator: "faker" },
     msw: { parser: "faker", baseURL: "*" },
     zod: false,
-    client: { client: "axios", baseURL: "https://petstore3.swagger.io/api/v3", throwOnErrorDefault: true, returnType: "full", validator: false },
+    client: { output: { path: "clients", barrel: { type: "named", namespace: true } }, transport: "axios", baseURL: "https://petstore3.swagger.io/api/v3", throwOnErrorDefault: true, returnType: "full", validator: false },
     reactQuery: { hooks: true, query: { methods: ["GET"] }, mutation: { methods: ["POST", "PUT", "PATCH", "DELETE"] } },
   },
 });

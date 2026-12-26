@@ -287,7 +287,7 @@ function tsFiles(root: string): string[] {
     .map((file) => path.join(root, file));
 }
 
-const runtimes = { gen: true, axios: { client: "axios" } } as const;
+const runtimes = { gen: true, axios: { transport: "axios" } } as const;
 
 before(() => {
   symlinkSync(path.join(packageDir, "node_modules"), path.join(dir, "node_modules"), "dir");

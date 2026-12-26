@@ -1,6 +1,6 @@
 {
   "name": "specmint",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "OpenAPI → TypeScript artifacts generator (types, faker factories, MSW handlers)",
   "keywords": [
     "codegen",
@@ -19,6 +19,7 @@
   },
   "files": [
     "dist",
+    "src/generated/report.schema.json",
     "index.js",
     "index.d.ts",
     "README.md",
@@ -26,13 +27,14 @@
   ],
   "exports": {
     ".": {
-      "types": "./index.d.ts",
-      "default": "./index.js"
+      "types": "./dist/index.d.mts",
+      "default": "./dist/index.mjs"
     },
     "./config": {
       "types": "./dist/config.d.mts",
       "default": "./dist/config.mjs"
-    }
+    },
+    "./report.schema.json": "./src/generated/report.schema.json"
   },
   "scripts": {
     "build": "pnpm run build:native && node scripts/scope-platform-packages.mts index.js && tsdown",
@@ -46,6 +48,7 @@
     "generate:types": "node scripts/generate-config-types.mts"
   },
   "devDependencies": {
+    "@biomejs/biome": "2.6.12",
     "@faker-js/faker": "^10.6.0",
     "@happy-dom/global-registrator": "21.0.4",
     "@napi-rs/cli": "^3.13.0",
@@ -55,10 +58,18 @@
     "@types/node": "26.6.12",
     "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
+    "ajv": "8.20.0",
     "axios": "1.23.0",
     "crate-specmint-napi": "workspace:*",
+    "dayjs": "1.11.23",
+    "eslint": "10.17.0",
     "json-schema-to-typescript": "16.0.0",
+    "moment": "2.31.0",
+    "msw": "3.0.13",
+    "oxfmt": "0.84.0",
     "oxlint": "^1.99.0",
+    "prettier": "3.10.3",
+    "randexp": "0.7.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "tsdown": "0.23.11",
