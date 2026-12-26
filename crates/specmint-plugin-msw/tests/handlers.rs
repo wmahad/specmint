@@ -398,6 +398,16 @@ fn handlers_send_each_media_type_with_its_msw_helper_and_content_type() {
 }
 
 #[test]
+fn a_status_with_json_and_xml_sends_a_string_as_xml() {
+    let handlers = one_file_with_defaults(
+        &MswPlugin,
+        "openapi: 3.0.3\ninfo: { title: t, version: '1' }\npaths:\n  /pet:\n    get:\n      operationId: getPet\n      responses:\n        \"200\":\n          description: ok\n          content:\n            application/json: { schema: { type: object, properties: { id: { type: integer } } } }\n            application/xml: { schema: { type: string } }\n",
+    );
+    let line = "  200: (data: GetPetStatus200) => typeof data === 'string' ? HttpResponse.xml(data, { status: 200, headers: { 'Content-Type': 'application/xml' } }) : HttpResponse.json(data, { status: 200 }),";
+    assert!(handlers.contains(line), "{handlers}");
+}
+
+#[test]
 fn examples_and_headers_handlers_cannot_use_are_warnings_with_their_location() {
     assert_eq!(
         msw_warnings(EXAMPLES, "data"),

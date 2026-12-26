@@ -498,6 +498,18 @@ test("edge handlers never crash, send literal bodies, and pick the first usable 
     assert.deepEqual(await (await get("getSeveralHandler", "several")).json(), { name: "Fine", age: 2 });
     assert.deepEqual(await (await get("getSchemaExampleHandler", "schema-example")).json(), { tag: "from-schema" });
     assert.deepEqual(await (await get("getBothHandler", "both")).json(), { tag: "from-media" });
+
+    const xmlVariant = handlers.getBothHandler.response[200]("<tag>x</tag>");
+    assert.equal(xmlVariant.headers.get("content-type"), "application/xml");
+    assert.equal(await xmlVariant.text(), "<tag>x</tag>");
+    const jsonVariant = handlers.getBothHandler.response[200]({ tag: "x" });
+    assert.equal(jsonVariant.headers.get("content-type"), "application/json");
+    assert.deepEqual(await jsonVariant.json(), { tag: "x" });
+
+    server.use(handlers.getBothHandler({ data: "<tag>y</tag>" }));
+    const given = await fetch("http://api.test/both");
+    assert.equal(given.headers.get("content-type"), "application/xml");
+    assert.equal(await given.text(), "<tag>y</tag>");
   } finally {
     server.close();
   }

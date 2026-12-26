@@ -29,6 +29,13 @@ pub struct ResponsePlan {
     encoding: Encoding,
     headers: Vec<(String, String)>,
     pub example: Option<ExampleBody>,
+    text_variant: Option<TextVariant>,
+}
+
+#[derive(Debug, Clone)]
+struct TextVariant {
+    sender: Sender,
+    content_type: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,6 +107,9 @@ pub fn plan(
             encoding,
             headers,
             example,
+            text_variant: content
+                .filter(|_| sender == Sender::Json && !may_be_string(schema, schemas, 0))
+                .and_then(|_| text_variant(operation, code)),
         },
         warnings,
     }
@@ -289,6 +299,35 @@ impl ResponsePlan {
     }
 
     pub fn send(&self, body: &str, status: &str) -> String {
+        let Some(variant) = &self.text_variant else {
+            return self.send_as_planned(body, status);
+        };
+        format!(
+            "typeof {body} === 'string' ? {} : {}",
+            self.as_variant(variant).send_as_planned(body, status),
+            self.send_as_planned(body, status)
+        )
+    }
+
+    fn as_variant(&self, variant: &TextVariant) -> Self {
+        let mut headers = self.headers.clone();
+        headers.retain(|(name, _)| name != "Content-Type");
+        if Some(variant.content_type.as_str()) != variant.sender.default_content_type() {
+            headers.insert(
+                0,
+                ("Content-Type".to_string(), variant.content_type.clone()),
+            );
+        }
+        Self {
+            sender: variant.sender,
+            encoding: Encoding::AsIs,
+            headers,
+            example: None,
+            text_variant: None,
+        }
+    }
+
+    fn send_as_planned(&self, body: &str, status: &str) -> String {
         let body = match self.encoding {
             Encoding::AsIs => body.to_string(),
             Encoding::ToText => format!("{body}?.toString()"),
@@ -307,6 +346,7 @@ impl ResponsePlan {
     pub fn send_literal(&self, literal: &str, status: &str) -> String {
         Self {
             encoding: Encoding::AsIs,
+            text_variant: None,
             ..self.clone()
         }
         .send(literal, status)
@@ -366,6 +406,43 @@ fn encoding_for(schema: &SchemaNode, schemas: &SchemaMap) -> Encoding {
         }
         Some(SchemaNode::Enum { .. }) => Encoding::ToText,
         Some(_) => Encoding::JsonText,
+    }
+}
+
+fn text_variant(operation: &OperationNode, code: &str) -> Option<TextVariant> {
+    operation
+        .response_content
+        .get(code)?
+        .iter()
+        .map(|content| TextVariant {
+            sender: sender_for(&content.content_type),
+            content_type: content.content_type.clone(),
+        })
+        .find(|variant| matches!(variant.sender, Sender::Xml | Sender::Text | Sender::Html))
+}
+
+fn may_be_string(schema: &SchemaNode, schemas: &SchemaMap, depth: usize) -> bool {
+    if depth > 64 {
+        return true;
+    }
+    let any = |items: &[SchemaNode]| {
+        items
+            .iter()
+            .any(|item| may_be_string(item, schemas, depth + 1))
+    };
+    match schema {
+        SchemaNode::Ref { name } => schemas
+            .get(resolve_ref_name(name, schemas))
+            .is_none_or(|target| may_be_string(target, schemas, depth + 1)),
+        SchemaNode::Unknown { .. } => true,
+        SchemaNode::Primitive { primitive, .. } => *primitive == PrimitiveKind::String,
+        SchemaNode::Enum { values, .. } => values
+            .iter()
+            .any(|value| matches!(value, EnumValue::String(_))),
+        SchemaNode::AllOf { items, .. }
+        | SchemaNode::OneOf { items, .. }
+        | SchemaNode::AnyOf { items, .. } => any(items),
+        SchemaNode::Object { .. } | SchemaNode::Array { .. } => false,
     }
 }
 
