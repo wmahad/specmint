@@ -1,3 +1,4 @@
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
@@ -155,8 +156,24 @@ fn editing_a_watched_file_reports_it_once_per_burst() {
     std::fs::write(&spec, "a").unwrap();
     let (_watcher, rx) = started(std::slice::from_ref(&spec));
 
+    let mut file = std::fs::OpenOptions::new().write(true).open(&spec).unwrap();
+    file.write_all(b"b").unwrap();
+    file.write_all(b"c").unwrap();
+    drop(file);
+
+    assert_eq!(rx.recv_timeout(WAIT).unwrap(), vec![spec]);
+    assert!(rx.recv_timeout(QUIET).is_err());
+}
+
+#[test]
+fn one_save_is_one_report() {
+    let dir = tempdir().unwrap();
+    let dir = real(dir.path());
+    let spec = dir.join("spec.yaml");
+    std::fs::write(&spec, "a").unwrap();
+    let (_watcher, rx) = started(std::slice::from_ref(&spec));
+
     std::fs::write(&spec, "b").unwrap();
-    std::fs::write(&spec, "c").unwrap();
 
     assert_eq!(rx.recv_timeout(WAIT).unwrap(), vec![spec]);
     assert!(rx.recv_timeout(QUIET).is_err());

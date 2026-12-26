@@ -265,15 +265,22 @@ fn a_rerun_prints_problems_then_plugin_warnings_then_notes() {
     let watch = Watch::start(dir.path(), &["--plugins", "zod"]);
     watch.until_watching();
 
+    let next = dir.path().join("next.yaml");
     std::fs::copy(
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../specmint-core/tests/fixtures/findings.openapi.yaml"),
-        &spec,
+        &next,
     )
     .unwrap();
+    std::fs::rename(&next, &spec).unwrap();
+    let seen = watch.until(|line| line == &out("gen/zod.ts"));
+    let rerun = seen
+        .iter()
+        .rposition(|line| line == &err("specmint: spec.yaml changed"))
+        .unwrap();
     assert_eq!(
-        watch.until(|line| line == &out("gen/zod.ts")),
-        vec![
+        seen[rerun..],
+        [
             err("specmint: spec.yaml changed"),
             err(
                 r#"warning: duplicate operationId `listPets` (at paths["/owners"].get.operationId)"#

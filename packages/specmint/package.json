@@ -48,11 +48,11 @@
   "devDependencies": {
     "@faker-js/faker": "^10.6.0",
     "@napi-rs/cli": "^3.12.0",
-    "@types/node": "26.6.11",
+    "@types/node": "26.6.12",
     "crate-specmint-napi": "workspace:*",
     "json-schema-to-typescript": "16.0.0",
-    "oxlint": "^1.97.0",
-    "tsdown": "0.23.9",
+    "oxlint": "^1.98.0",
+    "tsdown": "0.23.10",
     "typescript": "7.0.2",
     "zod": "4.6.7"
   },
