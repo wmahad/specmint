@@ -48,6 +48,18 @@ _Avoid_: mock, stub, route
 The generated functions that call the API, one per operation, with typed parameters and typed results, plus the small runtime they send requests through.
 _Avoid_: SDK, API wrapper, fetcher
 
+**Hook plugin**:
+A plugin that writes query library code on top of the client, such as reactQuery, built on the hook core that decides which operations are queries or mutations and how their keys and names look.
+_Avoid_: query plugin, framework plugin
+
+**Query**:
+An operation a hook plugin reads with a cached query: a key helper, a query options factory and, with hooks, a `useX` hook. GET by default.
+_Avoid_: fetcher, loader
+
+**Mutation**:
+An operation a hook plugin runs on demand: a key helper, a mutation options factory and, with hooks, a `useX` hook. POST, PUT, PATCH and DELETE by default.
+_Avoid_: action, command
+
 **Filter**:
 An `include` or `exclude` entry, `{ type, pattern }`, that picks which operations and schemas every plugin generates.
 _Avoid_: rule, selector, match
