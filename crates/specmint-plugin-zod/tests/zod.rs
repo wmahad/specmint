@@ -1225,3 +1225,13 @@ components:
         ))
     );
 }
+
+#[test]
+fn a_spec_without_component_schemas_writes_an_empty_file() {
+    let zod = one_file(
+        &ZodPlugin,
+        &spec("openapi: 3.0.3\ninfo: { title: t, version: '1' }\npaths: {}\n"),
+        &config(json!({ "plugins": { "zod": true } })),
+    );
+    assert_eq!(zod, "");
+}

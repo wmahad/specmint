@@ -1,4 +1,5 @@
 mod faker_expr;
+mod helpers;
 mod locale;
 mod names;
 mod pagination;
@@ -11,6 +12,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::faker_expr::{FakerCtx, TypePath, enum_literal_list, faker_expr};
+use crate::helpers::{Helper, Helpers};
 pub use crate::locale::FakerLocale;
 use crate::pagination::Pagination;
 use specmint::adapter::{SchemaMap, SchemaNode};
@@ -218,7 +220,9 @@ fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<Strin
     let schemas: &SchemaMap = &spec.schemas;
     let cycles = Cycles::new(schemas);
     let factory_names = cfg.names()?;
+    let helpers = Helpers::default();
     let write_ctx = FactoryWriteCtx {
+        helpers: &helpers,
         naming,
         schemas,
         cycles: &cycles,
@@ -233,20 +237,6 @@ fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<Strin
         .collect();
 
     let mut out = String::new();
-    let _ = writeln!(
-        out,
-        "import {{ {} as faker }} from '@faker-js/faker';",
-        cfg.locale.import_name()
-    );
-    let _ = writeln!(out, "import type {{");
-    for name in &type_names {
-        let _ = writeln!(out, "  {name},");
-    }
-    let _ = writeln!(out, "}} from {};", quote(&types_file));
-    let _ = writeln!(out, "faker.seed({});", cfg.seed);
-    out.push('\n');
-    out.push_str(&prelude());
-    out.push('\n');
 
     let blobs = blob_schema_names(spec);
     let blob_types = schema_types.with_binary_as_blob();
@@ -290,9 +280,10 @@ fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<Strin
             let type_name = &alias.name;
             let factory = factory_names.operation(alias);
             let status_factory = factory_names.operation(status_type);
+            let deep_partial = helpers.name(Helper::DeepPartial);
             let _ = writeln!(
                 out,
-                "export function {factory}(\n  overrides?: DeepPartial<{type_name}>,\n): {type_name} {{"
+                "export function {factory}(\n  overrides?: {deep_partial}<{type_name}>,\n): {type_name} {{"
             );
             let _ = writeln!(out, "  return {status_factory}(overrides);");
             let _ = writeln!(out, "}}");
@@ -316,7 +307,25 @@ fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<Strin
         }
     }
 
-    Ok(out)
+    let mut header = String::new();
+    let _ = writeln!(
+        header,
+        "import {{ {} as faker }} from '@faker-js/faker';",
+        cfg.locale.import_name()
+    );
+    if !type_names.is_empty() {
+        let _ = writeln!(header, "import type {{");
+        for name in &type_names {
+            let _ = writeln!(header, "  {name},");
+        }
+        let _ = writeln!(header, "}} from {};", quote(&types_file));
+    }
+    let _ = writeln!(header, "faker.seed({});", cfg.seed);
+    header.push('\n');
+    header.push_str(&helpers.prelude());
+    header.push('\n');
+    header.push_str(&out);
+    Ok(header)
 }
 
 const PRELUDE_NAMES: [&str; 18] = [
@@ -380,6 +389,7 @@ struct FactoryWriteCtx<'a> {
     cycles: &'a Cycles<'a>,
     factory_names: &'a FactoryNames,
     schema_types: &'a SchemaTypeNames<'a>,
+    helpers: &'a Helpers,
 }
 
 fn write_schema_factory(
@@ -433,18 +443,20 @@ fn write_schema_factory(
                 }
                 let _ = writeln!(out, "}}");
             } else {
+                let deep_partial = ctx.helpers.name(Helper::DeepPartial);
                 let _ = writeln!(
                     out,
-                    "export function {factory}(\n  overrides?: DeepPartial<{type_name}>,\n): {type_name} {{"
+                    "export function {factory}(\n  overrides?: {deep_partial}<{type_name}>,\n): {type_name} {{"
                 );
                 let _ = writeln!(out, "  return {target_factory}(overrides);");
                 let _ = writeln!(out, "}}");
             }
         }
         SchemaNode::Array { items, .. } => {
+            let deep_partial = ctx.helpers.name(Helper::DeepPartial);
             let _ = writeln!(
                 out,
-                "export function {factory}(\n  overrides?: DeepPartial<{type_name}>,\n): {type_name} {{"
+                "export function {factory}(\n  overrides?: {deep_partial}<{type_name}>,\n): {type_name} {{"
             );
             let item_path = TypePath::new(type_name).item();
             let faker_ctx = FakerCtx::for_schema(
@@ -452,6 +464,7 @@ fn write_schema_factory(
                 ctx.cycles,
                 ctx.factory_names,
                 ctx.schema_types,
+                ctx.helpers,
             )
             .with_type(Some(&item_path));
             let item_expr = match items.as_ref() {
@@ -461,9 +474,10 @@ fn write_schema_factory(
                 }
                 other => faker_expr(other, naming, schemas, faker_ctx),
             };
+            let array_of = ctx.helpers.name(Helper::ArrayOf);
             let _ = writeln!(
                 out,
-                "  const defaults: {type_name} = arrayOf(() => ({item_expr}));"
+                "  const defaults: {type_name} = {array_of}(() => ({item_expr}));"
             );
             let _ = writeln!(
                 out,
@@ -478,104 +492,34 @@ fn write_schema_factory(
                 ctx.cycles,
                 ctx.factory_names,
                 ctx.schema_types,
+                ctx.helpers,
             )
             .with_type(Some(&type_path));
             let defaults = faker_expr(schema, naming, schemas, faker_ctx);
             let pagination = Pagination::detect(schema, schemas);
+            let deep_partial = ctx.helpers.name(Helper::DeepPartial);
             let _ = writeln!(
                 out,
-                "export function {factory}(\n  overrides?: DeepPartial<{type_name}>,\n): {type_name} {{"
+                "export function {factory}(\n  overrides?: {deep_partial}<{type_name}>,\n): {type_name} {{"
             );
             let _ = writeln!(out, "  const defaults: {type_name} = {defaults};");
             if let Some(pagination) = pagination {
                 let paths = pagination.literal();
+                let synced = ctx.helpers.name(Helper::SyncedPagination);
+                let apply = ctx.helpers.name(Helper::ApplyOverrides);
                 let _ = writeln!(
                     out,
-                    "  return overrides === undefined ? withSyncedPagination(defaults, {paths}) : withSyncedPagination(applyOverrides<{type_name}>(defaults, overrides), {paths}, overrides);"
+                    "  return overrides === undefined ? {synced}(defaults, {paths}) : {synced}({apply}<{type_name}>(defaults, overrides), {paths}, overrides);"
                 );
             } else {
+                let apply = ctx.helpers.name(Helper::ApplyOverrides);
                 let _ = writeln!(
                     out,
-                    "  return overrides === undefined ? defaults : applyOverrides<{type_name}>(defaults, overrides);"
+                    "  return overrides === undefined ? defaults : {apply}<{type_name}>(defaults, overrides);"
                 );
             }
             let _ = writeln!(out, "}}");
         }
     }
     Ok(())
-}
-
-fn prelude() -> String {
-    r#"type DeepPartial<T> = T extends Array<infer U>
-  ? Array<DeepPartial<U>>
-  : T extends object
-    ? { [K in keyof T]?: DeepPartial<T[K]> }
-    : T;
-
-function arrayOf<T>(item: () => T, count: { min: number; max: number } = { min: 1, max: 3 }): T[] {
-  return faker.helpers.multiple(item, { count });
-}
-
-function applyOverrides<T>(base: T, overrides: DeepPartial<T>): T {
-  if (overrides === null || overrides === undefined) return base;
-  if (Array.isArray(overrides)) return overrides as T;
-  if (typeof overrides !== 'object') return overrides as T;
-  if (typeof base !== 'object' || base === null || Array.isArray(base)) return overrides as T;
-  return { ...(base as Record<string, unknown>), ...(overrides as Record<string, unknown>) } as T;
-}
-
-type PaginationPaths = {
-  list: string[];
-  count: string[][];
-  page: string[][];
-  pages: string[][];
-  pageSize: string[][];
-  offset: string[][];
-};
-
-function readPath(value: unknown, path: string[]): unknown {
-  let current = value;
-  for (const key of path) {
-    if (typeof current !== 'object' || current === null) return undefined;
-    current = (current as Record<string, unknown>)[key];
-  }
-  return current;
-}
-
-function writePath(value: unknown, path: string[], next: unknown): unknown {
-  if (path.length === 0) return next;
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return value;
-  const record = value as Record<string, unknown>;
-  const [key, ...rest] = path;
-  if (key === undefined || !(key in record)) return value;
-  return { ...record, [key]: writePath(record[key], rest, next) };
-}
-
-function withSyncedPagination<T>(value: T, paths: PaginationPaths, overrides?: DeepPartial<T>): T {
-  const list = readPath(value, paths.list);
-  if (!Array.isArray(list)) return value;
-  let result: unknown = value;
-  const sync = (fieldPaths: string[][], fieldValue: number) => {
-    for (const path of fieldPaths) {
-      if (readPath(overrides, path) === undefined) result = writePath(result, path, fieldValue);
-    }
-  };
-  const firstNumber = (fieldPaths: string[][]) =>
-    fieldPaths
-      .map((path) => readPath(result, path))
-      .find((field): field is number => typeof field === 'number' && field > 0);
-  sync(paths.count, list.length);
-  sync(paths.page, 1);
-  sync(paths.offset, 0);
-  const count = firstNumber(paths.count) ?? list.length;
-  const pageSize = firstNumber(paths.pageSize);
-  sync(paths.pages, pageSize === undefined ? 1 : Math.max(1, Math.ceil(count / pageSize)));
-  return result as T;
-}
-
-export function configureFaker(opts: { seed?: number }): void {
-  if (opts.seed !== undefined) faker.seed(opts.seed);
-}
-"#
-    .into()
 }
