@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -223,4 +223,25 @@ test("a partial publish is finished only from the commit that started it", posix
   assert.notEqual(moved.status, 0);
   assert.equal(moved.published, "");
   assert.match(moved.stderr, /Re-run the original release run/);
+});
+
+test("publish hands npm each tarball as an absolute file path, not a git shorthand", posix, () => {
+  withTempDir((dir) => {
+    const work = path.join(dir, "work");
+    mkdirSync(path.join(work, "tarballs", "package"), { recursive: true });
+    writeFileSync(path.join(work, "tarballs", "package", "package.json"), JSON.stringify({ name: "@specmint/darwin-arm64", version: "0.1.0" }));
+    const made = spawnSync("tar", ["-czf", "specmint-darwin-arm64-0.1.0.tgz", "package"], { cwd: path.join(work, "tarballs") });
+    assert.equal(made.status, 0, String(made.stderr));
+    const calls = path.join(dir, "calls");
+    stub(dir, "npm", `if [ "$1" = view ]; then ${notFound}; fi\necho "$@" >> "${calls}"`);
+    const result = spawnSync(process.execPath, [path.join(packageDir, "scripts", "npm-release.mts"), "publish", "tarballs/specmint-darwin-arm64-0.1.0.tgz"], {
+      cwd: work,
+      encoding: "utf8",
+      env: stubbedEnv(dir, { GITHUB_SHA: "abc" }),
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const published = readFileSync(calls, "utf8").trim().split(" ");
+    assert.equal(published[0], "publish");
+    assert.equal(published[1], path.join(realpathSync(work), "tarballs", "specmint-darwin-arm64-0.1.0.tgz"));
+  });
 });
