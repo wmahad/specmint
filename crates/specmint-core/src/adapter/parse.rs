@@ -60,6 +60,7 @@ fn deserialize_openapi(original: &Value) -> Result<OpenAPI> {
     rewrite_numeric_exclusive_bounds(&mut doc);
     mark_stated_encoding_flags(&mut doc);
     mark_binary_content(&mut doc);
+    mark_mutual_tls(&mut doc);
 
     let bytes = serde_json::to_vec(&doc)?;
     let mut de = serde_json::Deserializer::from_slice(&bytes);
@@ -116,6 +117,16 @@ fn convert_spec_reporting(spec: OpenAPI) -> Result<(ParsedSpec, Inheritance)> {
     let inheritance = narrow_inherited_children(&mut schemas, &bases);
 
     let components = ComponentLookup::from_spec(&spec);
+    let security_schemes = spec
+        .components
+        .iter()
+        .flat_map(|components| &components.security_schemes)
+        .filter_map(|(name, scheme)| {
+            let scheme = resolve_ref_or(scheme, |reference| components.security_scheme(reference))?;
+            Some((name.clone(), convert_security_scheme(scheme)))
+        })
+        .collect();
+    let global_security = spec.security.clone().unwrap_or_default();
 
     let mut operations = Vec::new();
     for (path, path_item_ref) in spec.paths.iter() {
@@ -127,7 +138,8 @@ fn convert_spec_reporting(spec: OpenAPI) -> Result<(ParsedSpec, Inheritance)> {
                 path,
                 method,
                 op,
-                &path_item.parameters,
+                path_item,
+                &global_security,
                 &components,
             )?);
         }
@@ -138,6 +150,7 @@ fn convert_spec_reporting(spec: OpenAPI) -> Result<(ParsedSpec, Inheritance)> {
             meta,
             schemas,
             operations,
+            security_schemes,
         },
         inheritance,
     ))
@@ -189,6 +202,12 @@ impl<'a> ComponentLookup<'a> {
         let name = component_ref_name(reference, "headers")?;
         let entry = self.components?.headers.get(name)?;
         resolve_ref_or(entry, |r| self.header(r))
+    }
+
+    fn security_scheme(&self, reference: &str) -> Option<&openapiv3::SecurityScheme> {
+        let name = component_ref_name(reference, "securitySchemes")?;
+        let entry = self.components?.security_schemes.get(name)?;
+        resolve_ref_or(entry, |r| self.security_scheme(r))
     }
 
     fn response(&self, reference: &str) -> Option<&openapiv3::Response> {
@@ -460,7 +479,8 @@ fn convert_operation(
     path: &str,
     method: &str,
     op: &openapiv3::Operation,
-    path_parameters: &[ReferenceOr<Parameter>],
+    path_item: &openapiv3::PathItem,
+    global_security: &[openapiv3::SecurityRequirement],
     components: &ComponentLookup<'_>,
 ) -> Result<OperationNode> {
     let operation_id = op
@@ -469,7 +489,7 @@ fn convert_operation(
         .unwrap_or_else(|| synthesize_operation_id(method, path));
 
     let mut parameters = Vec::new();
-    for param in path_parameters.iter().chain(op.parameters.iter()) {
+    for param in path_item.parameters.iter().chain(op.parameters.iter()) {
         if let Some(p) = convert_parameter(param, components)? {
             if let Some(existing) = parameters
                 .iter()
@@ -543,7 +563,113 @@ fn convert_operation(
         responses,
         response_content,
         response_headers,
+        security: op
+            .security
+            .clone()
+            .unwrap_or_else(|| global_security.to_vec()),
+        servers: if op.servers.is_empty() {
+            &path_item.servers
+        } else {
+            &op.servers
+        }
+        .iter()
+        .map(server_url)
+        .collect(),
     })
+}
+
+const MUTUAL_TLS_MARK: &str = "x-specmint-mutual-tls";
+
+fn mark_mutual_tls(doc: &mut Value) {
+    let schemes = doc
+        .get_mut("components")
+        .and_then(|components| components.get_mut("securitySchemes"))
+        .and_then(Value::as_object_mut);
+    for scheme in schemes.into_iter().flat_map(|schemes| schemes.values_mut()) {
+        if let Some(scheme) = scheme.as_object_mut()
+            && scheme.get("type").and_then(Value::as_str) == Some("mutualTLS")
+        {
+            scheme.insert("type".into(), Value::from("http"));
+            scheme.insert("scheme".into(), Value::from("mutualTLS"));
+            scheme.insert(MUTUAL_TLS_MARK.into(), Value::Bool(true));
+        }
+    }
+}
+
+fn convert_security_scheme(scheme: &openapiv3::SecurityScheme) -> SecurityScheme {
+    use openapiv3::{APIKeyLocation, SecurityScheme as Source};
+    match scheme {
+        Source::APIKey { location, name, .. } => SecurityScheme::ApiKey {
+            name: name.clone(),
+            location: match location {
+                APIKeyLocation::Header => ApiKeyLocation::Header,
+                APIKeyLocation::Query => ApiKeyLocation::Query,
+                APIKeyLocation::Cookie => ApiKeyLocation::Cookie,
+            },
+        },
+        Source::HTTP { extensions, .. } if extensions.contains_key(MUTUAL_TLS_MARK) => {
+            SecurityScheme::MutualTls
+        }
+        Source::HTTP { scheme, .. } => SecurityScheme::Http {
+            scheme: scheme.clone(),
+        },
+        Source::OAuth2 { flows, .. } => {
+            let implicit = flows.implicit.as_ref().map(|flow| {
+                (
+                    Some(&flow.authorization_url),
+                    None,
+                    flow.refresh_url.as_ref(),
+                )
+            });
+            let password = flows
+                .password
+                .as_ref()
+                .map(|flow| (None, Some(&flow.token_url), flow.refresh_url.as_ref()));
+            let client_credentials = flows
+                .client_credentials
+                .as_ref()
+                .map(|flow| (None, Some(&flow.token_url), flow.refresh_url.as_ref()));
+            let authorization_code = flows.authorization_code.as_ref().map(|flow| {
+                (
+                    Some(&flow.authorization_url),
+                    Some(&flow.token_url),
+                    flow.refresh_url.as_ref(),
+                )
+            });
+            let converted = [
+                ("implicit", implicit),
+                ("password", password),
+                ("clientCredentials", client_credentials),
+                ("authorizationCode", authorization_code),
+            ]
+            .into_iter()
+            .filter_map(|(name, flow)| {
+                let (authorization_url, token_url, refresh_url) = flow?;
+                let flow = OAuthFlow {
+                    authorization_url: authorization_url.cloned(),
+                    token_url: token_url.cloned(),
+                    refresh_url: refresh_url.cloned(),
+                };
+                Some((name.to_string(), flow))
+            })
+            .collect();
+            SecurityScheme::OAuth2 { flows: converted }
+        }
+        Source::OpenIDConnect {
+            open_id_connect_url,
+            ..
+        } => SecurityScheme::OpenIdConnect {
+            url: open_id_connect_url.clone(),
+        },
+    }
+}
+
+fn server_url(server: &openapiv3::Server) -> String {
+    let mut url = server.url.clone();
+    for (name, variable) in server.variables.iter().flatten() {
+        url = url.replace(&format!("{{{name}}}"), &variable.default);
+    }
+    url
 }
 
 fn response_schema(resolved: Option<&openapiv3::Response>, hint_name: &str) -> Result<SchemaNode> {

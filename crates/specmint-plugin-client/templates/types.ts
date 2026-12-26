@@ -27,14 +27,22 @@ export type EmptyErrorBody = { status: number; statusText: string };
 
 export type DataOf<T> = T extends { contentType: string; data: infer TData } ? TData : T;
 
-type SuccessVariant<TStatus, TEntry, TKeys> = TEntry extends { contentType: string; data: unknown }
+export type TypedHeaders<TName extends string> = Omit<Headers, 'get'> & {
+  get(name: TName | (string & {})): string | null;
+};
+
+type HeadersOf<THeaders, TStatus> = TStatus extends keyof THeaders
+  ? TypedHeaders<keyof THeaders[TStatus] & string>
+  : Headers;
+
+type SuccessVariant<TStatus, TEntry, TKeys, THeaders> = TEntry extends { contentType: string; data: unknown }
   ? TEntry extends { contentType: infer TContentType; data: infer TData }
     ? {
         status: ToStatusNumber<TStatus, TKeys>;
         data: TData;
         error: undefined;
         contentType: TContentType;
-        headers: Headers;
+        headers: HeadersOf<THeaders, TStatus>;
         request: Request;
         response: Response;
       }
@@ -44,17 +52,17 @@ type SuccessVariant<TStatus, TEntry, TKeys> = TEntry extends { contentType: stri
       data: TEntry;
       error: undefined;
       contentType: string | undefined;
-      headers: Headers;
+      headers: HeadersOf<THeaders, TStatus>;
       request: Request;
       response: Response;
     };
 
-type ErrorVariant<TStatus, TEntry, TKeys> = {
+type ErrorVariant<TStatus, TEntry, TKeys, THeaders> = {
   status: ToStatusNumber<TStatus, TKeys>;
   data: undefined;
   error: DataOf<TEntry> | EmptyErrorBody;
   contentType: string | undefined;
-  headers: Headers;
+  headers: HeadersOf<THeaders, TStatus>;
   request: Request;
   response: Response;
 };
@@ -69,25 +77,29 @@ type UndeclaredSuccess = {
   response: Response;
 };
 
-type SuccessResultUnion<TResponses> = {
+type SuccessResultUnion<TResponses, THeaders> = {
   [TStatus in keyof TResponses]: TStatus extends SuccessKey<TResponses>
-    ? SuccessVariant<TStatus, TResponses[TStatus], keyof TResponses>
+    ? SuccessVariant<TStatus, TResponses[TStatus], keyof TResponses, THeaders>
     : never;
 }[keyof TResponses];
 
-type ErrorResultUnion<TResponses> = {
+type ErrorResultUnion<TResponses, THeaders> = {
   [TStatus in keyof TResponses]: TStatus extends SuccessStatusCode
     ? never
-    : ErrorVariant<TStatus, TResponses[TStatus], keyof TResponses>;
+    : ErrorVariant<TStatus, TResponses[TStatus], keyof TResponses, THeaders>;
 }[keyof TResponses];
 
-type SuccessResult<TResponses> = [SuccessKey<TResponses>] extends [never]
+type SuccessResult<TResponses, THeaders> = [SuccessKey<TResponses>] extends [never]
   ? UndeclaredSuccess
-  : SuccessResultUnion<TResponses>;
+  : SuccessResultUnion<TResponses, THeaders>;
 
-export type RequestResult<TResponses, ThrowOnError extends boolean = true> = ThrowOnError extends true
-  ? SuccessResult<TResponses>
-  : SuccessResult<TResponses> | ErrorResultUnion<TResponses>;
+export type RequestResult<
+  TResponses,
+  ThrowOnError extends boolean = true,
+  THeaders = Record<never, never>,
+> = ThrowOnError extends true
+  ? SuccessResult<TResponses, THeaders>
+  : SuccessResult<TResponses, THeaders> | ErrorResultUnion<TResponses, THeaders>;
 
 export type Unwrappable<T extends { data: unknown; error: unknown }> = Promise<T> & {
   unwrap: () => Promise<Extract<T, { error: undefined }>['data']>;
@@ -103,6 +115,25 @@ export function withUnwrap<T extends { data: unknown; error: unknown }>(promise:
   return unwrappable;
 }
 
+export type Unwrapped<T, ThrowOnError extends boolean> = ThrowOnError extends true
+  ? T extends { data: infer TData }
+    ? TData
+    : never
+  : T;
+
+export type UnwrappedResult<
+  TResponses,
+  ThrowOnError extends boolean = true,
+  THeaders = Record<never, never>,
+> = Unwrapped<RequestResult<TResponses, ThrowOnError, THeaders>, ThrowOnError>;
+
+export function unwrapResult<T extends { data: unknown; error: unknown }, ThrowOnError extends boolean>(
+  promise: Promise<T>,
+  throwOnError: ThrowOnError,
+): Promise<Unwrapped<T, ThrowOnError>> {
+  return promise.then((result) => (throwOnError ? result.data : result) as Unwrapped<T, ThrowOnError>);
+}
+
 export function resolveThrowOnError<ThrowOnError extends boolean>(
   throwOnError: ThrowOnError | undefined,
   fallback: boolean,
@@ -113,6 +144,21 @@ export function resolveThrowOnError<ThrowOnError extends boolean>(
 export type DataShape = { body?: unknown; cookies?: unknown; headers?: unknown; path?: unknown; query?: unknown };
 
 export type ContentType = string | { request?: string };
+
+export type OAuthFlowUrls = { authorizationUrl?: string; tokenUrl?: string; refreshUrl?: string };
+
+export type Auth = { id: string; scopes?: string[] } & (
+  | { type: 'apiKey'; name: string; in: 'header' | 'query' | 'cookie' }
+  | { type: 'http'; scheme: string }
+  | { type: 'oauth2'; flows: Record<string, OAuthFlowUrls> }
+  | { type: 'openIdConnect'; url: string }
+);
+
+export type SecurityRequirement = Auth[];
+
+export type AuthToken = string | undefined;
+
+export type AuthResolver = AuthToken | ((auth: Auth) => AuthToken | Promise<AuthToken>);
 
 export type ResolvedRequest = {
   url: string;
@@ -127,6 +173,7 @@ export type Transport = (request: ResolvedRequest) => Promise<{ request: Request
 
 export type RequestConfig = {
   baseURL?: string;
+  serverURL?: string;
   url?: string;
   method?: HttpMethod;
   path?: unknown;
@@ -141,11 +188,13 @@ export type RequestConfig = {
   throwOnError?: boolean;
   transport?: Transport;
   mediaTypes?: MediaTypes;
+  security?: SecurityRequirement[] | undefined;
+  auth?: AuthResolver | undefined;
 };
 
 export type Options<TData extends DataShape, ThrowOnError extends boolean = true> = Omit<
   RequestConfig,
-  keyof DataShape | 'url' | 'method'
+  keyof DataShape | 'url' | 'method' | 'serverURL'
 > &
   TData & {
     client?: ClientInstance;
@@ -159,14 +208,15 @@ export type ClientConfig = {
   throwOnError?: boolean;
   transport?: Transport;
   mediaTypes?: MediaTypes;
+  auth?: AuthResolver;
 };
 
-export type UrlConfig = Pick<RequestConfig, 'baseURL' | 'url' | 'path' | 'query' | 'styles'>;
+export type UrlConfig = Pick<RequestConfig, 'baseURL' | 'serverURL' | 'url' | 'path' | 'query' | 'styles'>;
 
 export type ClientInstance = {
-  <TResponses = unknown, ThrowOnError extends boolean = true>(
+  <TResponses = unknown, ThrowOnError extends boolean = true, THeaders = Record<never, never>>(
     config: RequestConfig & { throwOnError?: ThrowOnError },
-  ): Promise<RequestResult<TResponses, ThrowOnError>>;
+  ): Promise<RequestResult<TResponses, ThrowOnError, THeaders>>;
   getConfig: () => ClientConfig;
   setConfig: (config: ClientConfig) => ClientConfig;
   getUrl: (config: UrlConfig) => string;

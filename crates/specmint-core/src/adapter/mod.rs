@@ -8,9 +8,9 @@ pub use discriminator::{MemberTag, declared_property, fixed_values, propagate_di
 pub use filter::SpecFilter;
 pub use model::*;
 pub use parse::{parse_and_validate, parse_openapi};
-pub(crate) use validate::operation_location;
 pub use validate::{
-    SpecFindings, SpecNote, SpecProblem, naming_problems, problems_message, validate_openapi,
+    SpecFindings, SpecNote, SpecProblem, naming_problems, operation_location, problems_message,
+    validate_openapi,
 };
 
 use sha2::{Digest, Sha256};

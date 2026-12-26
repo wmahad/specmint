@@ -774,6 +774,13 @@
           "type": "string",
           "default": null
         },
+        "throwOnErrorDefault": {
+          "type": "boolean",
+          "default": true
+        },
+        "returnType": {
+          "$ref": "#/$defs/ClientReturnType"
+        },
         "naming": {
           "$ref": "#/$defs/AffixNamingPatch"
         },
@@ -784,6 +791,14 @@
           }
         }
       }
+    },
+    "ClientReturnType": {
+      "type": "string",
+      "enum": [
+        "full",
+        "data",
+        "plain"
+      ]
     }
   }
 }

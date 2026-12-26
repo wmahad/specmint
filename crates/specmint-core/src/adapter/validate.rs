@@ -75,9 +75,10 @@ pub fn validate_openapi(spec: &OpenAPI, doc: &Value) -> SpecFindings {
 
     check_duplicate_operation_ids(spec, &mut problems);
     check_path_parameters(spec, &mut problems);
+    check_security_schemes(spec, &mut problems);
     let mut findings = SpecFindings {
         problems,
-        notes: Vec::new(),
+        notes: unused_server_notes(spec),
     };
     check_refs(doc, &mut findings);
     findings
@@ -117,7 +118,7 @@ fn index(base: &str, i: usize) -> String {
     format!("{base}[{i}]")
 }
 
-pub(crate) fn operation_location(path: &str, method: &str) -> String {
+pub fn operation_location(path: &str, method: &str) -> String {
     key(&key("paths", path), method)
 }
 
@@ -134,6 +135,64 @@ fn check_duplicate_operation_ids(spec: &OpenAPI, problems: &mut Vec<SpecProblem>
             ));
         }
     }
+}
+
+fn check_security_schemes(spec: &OpenAPI, problems: &mut Vec<SpecProblem>) {
+    let declared = |name: &str| {
+        spec.components
+            .as_ref()
+            .is_some_and(|components| components.security_schemes.contains_key(name))
+    };
+    let global = spec
+        .security
+        .iter()
+        .map(|list| ("security".to_string(), list));
+    let own = spec.operations().filter_map(|(path, method, op)| {
+        let location = key(&operation_location(path, method), "security");
+        op.security.as_ref().map(|list| (location, list))
+    });
+    for (location, requirements) in global.chain(own) {
+        for (position, requirement) in requirements.iter().enumerate() {
+            for name in requirement.keys().filter(|name| !declared(name)) {
+                problems.push(SpecProblem::new(
+                    format!(
+                        "security requirement names the scheme `{name}`, which components.securitySchemes does not declare"
+                    ),
+                    key(&index(&location, position), name),
+                ));
+            }
+        }
+    }
+}
+
+fn unused_server_notes(spec: &OpenAPI) -> Vec<SpecNote> {
+    let mut lists = Vec::new();
+    for (path, item_ref) in spec.paths.iter() {
+        let Some(item) = item_ref.as_item() else {
+            continue;
+        };
+        if item.iter().any(|(_, op)| op.servers.is_empty()) {
+            lists.push((key("paths", path), &item.servers));
+        }
+        lists.extend(
+            item.iter()
+                .map(|(method, op)| (operation_location(path, method), &op.servers)),
+        );
+    }
+    lists
+        .into_iter()
+        .filter(|(_, servers)| servers.len() > 1)
+        .map(|(location, servers)| {
+            SpecNote::new(
+                format!(
+                    "only the first of {} servers, `{}`, is used",
+                    servers.len(),
+                    servers[0].url
+                ),
+                key(&location, "servers"),
+            )
+        })
+        .collect()
 }
 
 fn check_path_parameters(spec: &OpenAPI, problems: &mut Vec<SpecProblem>) {
