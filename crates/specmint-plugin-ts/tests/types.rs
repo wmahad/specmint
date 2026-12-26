@@ -66,10 +66,10 @@ fn parity_fixture_covers_kubb_critical_behaviors() {
     assert!(types.contains("type: 'data'"));
 
     assert!(
-        types.contains("export type TableConfig = any"),
-        "bare object schema should be any:\n{types}"
+        types.contains("export type TableConfig = unknown"),
+        "bare object schema should be unknown:\n{types}"
     );
-    assert!(types.contains("table_config?: any | null") || types.contains("table_config?: any"));
+    assert!(types.contains("table_config?: unknown"));
 
     assert!(
         types.contains("requirements?: (EvidenceRequirement | DataRequirement)[]"),

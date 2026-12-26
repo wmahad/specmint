@@ -33,10 +33,14 @@ test("a script generates from a config object and gets the written files and eve
   ]);
   assert.equal(result.warnings.length, 1);
   assert.match(result.warnings[0], /^zod\.ts imports its cycle types from types\.ts/);
-  assert.deepEqual(result.notes, [
+  assert.deepEqual(result.notes[0], {
+    message: "$ref `#/components/schemas/Pet` inside example data is literal; OpenAPI doesn't follow it",
+    location: "components.schemas.Pet.example",
+  });
+  assert.deepEqual(result.notes.slice(1), [
     {
-      message: "$ref `#/components/schemas/Pet` inside example data is literal; OpenAPI doesn't follow it",
-      location: "components.schemas.Pet.example",
+      message: "several operations have the operationId `listPets`, so the names of the later ones get a number, such as `ListPetsStatus200_2`",
+      location: 'paths["/owners"].get',
     },
   ]);
   assert.deepEqual(result.configs, [{ files: result.files, skipped: false, problems: result.problems, warnings: result.warnings, notes: result.notes }]);
@@ -137,7 +141,7 @@ test("a build with a failing config rejects with everything the others produced"
   assert.match(error.message, /^bad: /);
   assert.deepEqual(error.result.files, [path.join(root, "gen", "pets", "types.ts")]);
   assert.equal(error.result.problems.length, 1);
-  assert.equal(error.result.notes.length, 1);
+  assert.equal(error.result.notes.length, 2);
   assert.deepEqual(
     error.result.configs.map(({ name, files, error }) => ({ name, files: files.length, error })),
     [

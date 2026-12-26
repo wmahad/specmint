@@ -7,7 +7,8 @@ use serde::Deserialize;
 
 use crate::examples::Typing;
 use crate::responses::ExampleBody;
-use specmint::adapter::{SchemaMap, SchemaNode};
+use specmint::adapter::without_default_port;
+use specmint::adapter::{ParsedSpec, SchemaMap, SchemaNode};
 use specmint::config::{
     AffixNamingPatch, AffixNamingRule, CaseStyle, Config, OverrideKind, PluginOutput,
 };
@@ -90,8 +91,10 @@ fn success_type<'t>(names: &'t OperationTypeNames<'_>) -> Option<&'t TypeName> {
         .or_else(|| success_status_type(names))
 }
 
-const PRELUDE_NAMES: [&str; 17] = [
+const PRELUDE_NAMES: [&str; 19] = [
     "Array",
+    "bigintJson",
+    "bigintText",
     "Number",
     "Object",
     "Parameters",
@@ -210,7 +213,11 @@ impl Plugin for MswPlugin {
         let scope = Scope::File(options.output.path.clone());
         let mut declarations = Vec::new();
         let mut declare = |name: String, slot: Slot| {
-            declarations.push(Declaration::new(scope.clone(), name, slot));
+            let declaration = Declaration::new(scope.clone(), name, slot);
+            let shared = matches!(declaration.slot, Slot::Schema(_));
+            if !shared || !declarations.contains(&declaration) {
+                declarations.push(declaration);
+            }
         };
         for name in PRELUDE_NAMES {
             declare(name.to_string(), Slot::Reserved);
@@ -261,7 +268,7 @@ impl Plugin for MswPlugin {
     fn warnings(&self, ctx: &PluginContext<'_>, _selected: &[&str]) -> Result<Vec<String>> {
         let use_faker = MswOptions::from_config(ctx.config)?.parser == MswParser::Faker;
         let operation_types = OperationTypes::new(ctx.naming, ctx.spec);
-        let typing = typing(&TsOptions::from_config(ctx.config)?);
+        let typing = typing(ctx.config, ctx.spec, &TsOptions::from_config(ctx.config)?);
         let typing = &typing;
         Ok(operation_types
             .iter()
@@ -313,7 +320,7 @@ fn plan_status<'t>(
     (planned, factory_type)
 }
 
-fn typing(ts: &TsOptions) -> Typing {
+fn typing(config: &Config, spec: &ParsedSpec, ts: &TsOptions) -> Typing {
     Typing {
         ts_enums: matches!(
             ts.enum_options.style,
@@ -323,6 +330,8 @@ fn typing(ts: &TsOptions) -> Typing {
             .iter()
             .any(|entry| entry.enum_options.is_some()),
         required_keys: ts.optional_type == OptionalType::Undefined,
+        mapping: config.adapter.type_mapping(),
+        bigint: config.adapter.type_mapping().uses_bigint(spec),
     }
 }
 
@@ -343,7 +352,7 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
     let factories = FakerOptions::from_config(ctx.config)?;
     let factories_file = factories.import_path(&ctx.config.output);
     let factory_names = factories.names()?;
-    let typing = typing(&ts_options);
+    let typing = typing(ctx.config, ctx.spec, &ts_options);
     let handler_names_for = msw_cfg.handler_names()?;
 
     let mut imported_types: IndexSet<String> = IndexSet::new();
@@ -355,6 +364,16 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
         return Ok(String::new());
     }
 
+    let base_url = match (msw_cfg.base_url.as_str(), &spec.base_url) {
+        ("*", Some(server)) => server.as_str(),
+        (configured, _) => configured,
+    };
+    let base_url = without_default_port(base_url);
+    let json = if typing.bigint {
+        "bigintJson"
+    } else {
+        "HttpResponse.json"
+    };
     let mut out = String::new();
     for (index, names) in operation_types.iter().enumerate() {
         let op = names.operation();
@@ -362,7 +381,7 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
         handler_names.push(handler.clone());
         let method = op.method.to_ascii_lowercase();
         let http_method = msw_http_method(&method);
-        let url = HandlerUrl::new(&msw_cfg.base_url, &op.path);
+        let url = HandlerUrl::new(&base_url, &op.code_path());
         let runtime_url = url.runtime_template();
         let configured_url = url.configured_literal();
         let primary = names
@@ -375,6 +394,15 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
                 name.to_string()
             }
             _ => "unknown".to_string(),
+        };
+        let data_is_unknown = success_ty == "unknown"
+            || op.responses.iter().any(|(code, schema)| {
+                code.starts_with('2') && responses::types_as_unknown(schema, &spec.schemas)
+            });
+        let passed_data = if data_is_unknown && !typing.bigint {
+            "(normalized.data ?? null) as Parameters<typeof HttpResponse.json>[0]"
+        } else {
+            "normalized.data ?? null"
         };
         let status_lit = {
             let mut parts: Vec<&str> = op
@@ -509,14 +537,13 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
                     }
                 }
                 None => {
-                    let json =
-                        "HttpResponse.json(normalized.data ?? null, { status: Number(status) })";
+                    let json = format!("{json}({passed_data}, {{ status: Number(status) }})");
                     let reply = if primary_code.is_some_and(|code| names.may_be_blob(code)) {
                         format!(
                             "normalized.data instanceof Blob ? new HttpResponse(normalized.data, {{ status: Number(status) }}) : {json}"
                         )
                     } else {
-                        json.to_string()
+                        json
                     };
                     let _ = writeln!(out, "        return {reply};");
                 }
@@ -526,7 +553,7 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
         } else {
             let _ = writeln!(
                 out,
-                "    return HttpResponse.json(normalized.data ?? null, {{ status: normalized.status ?? 200 }});"
+                "    return {json}({passed_data}, {{ status: normalized.status ?? 200 }});"
             );
         }
 
@@ -637,6 +664,10 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
     header.push('\n');
     header.push_str(PRELUDE);
     header.push('\n');
+    if typing.bigint {
+        header.push_str(BIGINT_JSON);
+        header.push('\n');
+    }
     header.push_str(&out);
     Ok(header)
 }
@@ -703,6 +734,20 @@ fn write_literal_return(
         plan.send("body", status)
     );
 }
+
+const BIGINT_JSON: &str = r#"function bigintText(body: unknown): string {
+  const rawJSON = (JSON as { rawJSON?: (text: string) => unknown }).rawJSON;
+  return JSON.stringify(body, (_key, value: unknown) =>
+    typeof value === 'bigint' ? (rawJSON ? rawJSON(value.toString()) : value.toString()) : value,
+  );
+}
+
+function bigintJson(body: unknown, init: ResponseInit): Response {
+  const headers = new Headers(init.headers);
+  if (!headers.has('content-type')) headers.set('content-type', 'application/json');
+  return new HttpResponse(bigintText(body), { ...init, headers });
+}
+"#;
 
 const PRELUDE: &str = r#"type Resolver = (
   info: Parameters<Parameters<typeof http.get>[1]>[0],

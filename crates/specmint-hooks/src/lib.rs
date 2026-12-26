@@ -1,8 +1,8 @@
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use specmint::adapter::{OperationNode, ParameterLocation};
-use specmint::config::{AffixNamingRule, CaseStyle};
+use specmint::adapter::{OperationNode, ParameterLocation, SchemaMap, SchemaNode};
+use specmint::config::{AffixNamingRule, CaseStyle, Mapped, TypeMapping};
 use specmint::error::{Error, Result};
 use specmint::naming::{Declaration, Naming, Scope, Slot, apply_affix_rule_with_suffix, quote};
 use specmint::plugin::PluginContext;
@@ -29,6 +29,26 @@ const STREAMING_MEDIA_TYPES: [&str; 3] = [
 pub const CLIENT_TYPES: [&str; 3] = ["Options", "ResponseErrorOf", "UnwrappedResult"];
 
 const BARREL_NAME: &str = "index";
+
+const KEY_HELPER_NAMES: [&str; 2] = ["BigintsAsText", "bigintsAsText"];
+
+const KEY_HELPER: &str = r#"type BigintsAsText<T> = T extends bigint
+  ? string
+  : T extends Date | Blob
+    ? T
+    : T extends object
+      ? { [K in keyof T]: BigintsAsText<T[K]> }
+      : T;
+
+function bigintsAsText<T>(value: T): BigintsAsText<T>;
+function bigintsAsText(value: unknown): unknown {
+  if (typeof value === 'bigint') return value.toString();
+  if (Array.isArray(value)) return value.map(bigintsAsText);
+  if (typeof value !== 'object' || value === null || Object.getPrototypeOf(value) !== Object.prototype) return value;
+  return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, bigintsAsText(entry)]));
+}
+
+"#;
 
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -236,6 +256,7 @@ pub struct HookOperation<'t, 'a> {
     pub client_function: String,
     pub options_required: bool,
     pub names: HookNames,
+    key_holds_bigint: bool,
 }
 
 impl HookOperation<'_, '_> {
@@ -268,7 +289,7 @@ impl HookOperation<'_, '_> {
     }
 
     pub fn key_url(&self) -> String {
-        key_url(&self.operation().path)
+        key_url(&self.operation().code_path())
     }
 
     fn has_parameters(&self, location: ParameterLocation) -> bool {
@@ -287,25 +308,43 @@ impl HookOperation<'_, '_> {
 
     pub fn query_key_helper(&self) -> String {
         let url = quote(&self.key_url());
+        let keyed = |part: &str| {
+            if self.key_holds_bigint {
+                format!("bigintsAsText({part})")
+            } else {
+                part.to_string()
+            }
+        };
         let first = if self.has_parameters(ParameterLocation::Path) {
-            format!("{{ url: {url}, params: options.path }}")
+            format!("{{ url: {url}, params: {} }}", keyed("options.path"))
         } else {
             format!("{{ url: {url} }}")
         };
         let mut entries = vec![first];
         if self.has_parameters(ParameterLocation::Query) {
-            entries.push("...(options.query ? [options.query] : [])".to_string());
+            entries.push(format!(
+                "...(options.query ? [{}] : [])",
+                keyed("options.query")
+            ));
         }
         if sends_body(self.operation()) {
-            entries.push("...(options.body ? [options.body] : [])".to_string());
+            entries.push(format!(
+                "...(options.body ? [{}] : [])",
+                keyed("options.body")
+            ));
         }
         let parameters = if self.key_reads_options() {
             self.options_parameter("options", self.options_type())
         } else {
             String::new()
         };
+        let helper = if self.key_holds_bigint {
+            KEY_HELPER
+        } else {
+            ""
+        };
         format!(
-            "export const {} = ({parameters}) => [{}] as const;\n\nexport type {} = ReturnType<typeof {}>;\n",
+            "{helper}export const {} = ({parameters}) => [{}] as const;\n\nexport type {} = ReturnType<typeof {}>;\n",
             self.names.query_key,
             entries.join(", "),
             self.names.query_key_type,
@@ -406,6 +445,8 @@ pub struct HookCore<'a> {
     operation_types: OperationTypes<'a>,
     naming: &'a Naming,
     operations: &'a [OperationNode],
+    schemas: &'a SchemaMap,
+    mapping: TypeMapping,
 }
 
 impl<'a> HookCore<'a> {
@@ -418,6 +459,8 @@ impl<'a> HookCore<'a> {
             operation_types: OperationTypes::new(ctx.naming, ctx.spec),
             naming: ctx.naming,
             operations: &ctx.spec.operations,
+            schemas: &ctx.spec.schemas,
+            mapping: ctx.config.adapter.type_mapping(),
         })
     }
 
@@ -436,6 +479,7 @@ impl<'a> HookCore<'a> {
                 import_path: group.import_path.clone(),
                 client_function: functions.declared(self.naming, index, &operation.operation_id),
                 options_required: options_required(operation),
+                key_holds_bigint: kind == HookKind::Query && self.key_holds_bigint(operation),
                 names: HookNames::new(
                     &operation.operation_id,
                     &self.naming.dedupe(&self.settings.slot(index)),
@@ -443,6 +487,33 @@ impl<'a> HookCore<'a> {
             });
         }
         Ok(out)
+    }
+
+    fn key_holds_bigint(&self, operation: &OperationNode) -> bool {
+        let is_bigint = |node: &SchemaNode| self.mapping.of(node) == Some(Mapped::Bigint);
+        let parameters = operation
+            .parameters
+            .iter()
+            .filter(|parameter| {
+                matches!(
+                    parameter.location,
+                    ParameterLocation::Path | ParameterLocation::Query
+                )
+            })
+            .map(|parameter| &parameter.schema);
+        let bodies = operation
+            .request_body
+            .iter()
+            .chain(
+                operation
+                    .request_content
+                    .iter()
+                    .filter_map(|content| content.schema.as_ref()),
+            )
+            .filter(|_| sends_body(operation));
+        parameters
+            .chain(bodies)
+            .any(|schema| schema.reaches(self.schemas, &is_bigint))
     }
 
     pub fn warnings(&self) -> Vec<String> {
@@ -477,7 +548,7 @@ impl<'a> HookCore<'a> {
             let Ok((HookKind::Query, _)) = classify(&self.settings, operation) else {
                 continue;
             };
-            let url = key_url(&operation.path);
+            let url = key_url(&operation.code_path());
             match keys.iter_mut().find(|(seen, _)| *seen == url) {
                 Some((_, ids)) => ids.push(&operation.operation_id),
                 None => keys.push((url, vec![&operation.operation_id])),
@@ -518,6 +589,7 @@ impl<'a> HookCore<'a> {
                 reserved
                     .iter()
                     .chain(CLIENT_TYPES.iter())
+                    .chain(KEY_HELPER_NAMES.iter())
                     .map(|name| Declaration::new(file.clone(), *name, Slot::Reserved)),
             );
             declarations.push(Declaration::new(

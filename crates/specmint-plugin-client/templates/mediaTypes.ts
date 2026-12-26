@@ -13,7 +13,7 @@ export type MediaTypeContext = {
 
 export type MediaType = {
   encode?: (body: unknown, context: MediaTypeContext) => RequestBody | undefined;
-  decode?: (response: Response) => unknown;
+  decode?: (response: Response, parseJson?: (text: string) => unknown) => unknown;
 };
 
 export type MediaTypes = Record<string, MediaType>;
@@ -70,9 +70,9 @@ function encodedOnly(body: unknown, { contentType }: MediaTypeContext): RequestB
 
 export const json: MediaType = {
   encode: (body) => (isEncodedBody(body) && typeof body !== 'string' ? body : JSON.stringify(body, jsonReplacer)),
-  decode: async (response) => {
+  decode: async (response, parseJson = JSON.parse) => {
     const text = await response.text();
-    return text ? JSON.parse(text) : undefined;
+    return text ? parseJson(text) : undefined;
   },
 };
 
@@ -97,11 +97,11 @@ export const binary: MediaType = {
 
 export const catchAll: MediaType = {
   encode: encodedOnly,
-  decode: async (response) => {
+  decode: async (response, parseJson = JSON.parse) => {
     const body = await response.text();
     if (!body) return undefined;
     try {
-      return JSON.parse(body);
+      return parseJson(body);
     } catch {
       return body;
     }
