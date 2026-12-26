@@ -279,9 +279,12 @@ impl<'a> ComponentLookup<'a> {
         resolve_ref_or(entry, |r| self.schema(r))
     }
 
-    fn same_as(&self, schema: &ReferenceOr<Schema>) -> Vec<String> {
+    fn identical_components(&self, schema: &ReferenceOr<Schema>) -> Vec<String> {
         self.components
-            .map(|components| self.shapes.same_as(schema, &components.schemas))
+            .map(|components| {
+                self.shapes
+                    .identical_components(schema, &components.schemas)
+            })
             .unwrap_or_default()
     }
 
@@ -903,10 +906,10 @@ fn media_contents(
                     .schema
                     .as_ref()
                     .and_then(|schema| components.schema_example(schema)),
-                same_as: media
+                identical_components: media
                     .schema
                     .as_ref()
-                    .map(|schema| components.same_as(schema))
+                    .map(|schema| components.identical_components(schema))
                     .unwrap_or_default(),
             })
         })

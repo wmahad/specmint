@@ -232,7 +232,7 @@ pub struct MediaContent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schema_example: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub same_as: Vec<String>,
+    pub identical_components: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

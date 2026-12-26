@@ -34,7 +34,7 @@ impl ComponentShapes {
         Self(shapes)
     }
 
-    pub(super) fn same_as(
+    pub(super) fn identical_components(
         &self,
         schema: &ReferenceOr<Schema>,
         components: &Components,
@@ -235,7 +235,10 @@ impl Reuser<'_> {
             .iter()
             .filter_map(|name| self.owners.get(name))
             .find(|owner| {
-                content.same_as.iter().any(|same| same == *owner)
+                content
+                    .identical_components
+                    .iter()
+                    .any(|same| same == *owner)
                     && !matches!(schema, SchemaNode::Ref { name } if name == *owner)
                     && can_stand_in(owner, schema, self.schemas, direction)
             })
