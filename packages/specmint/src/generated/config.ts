@@ -5,6 +5,8 @@ export type Input =
     };
 export type DefaultBanner = "simple" | "full" | false;
 export type ImportExtension = "" | ".js" | ".ts";
+export type RootBarrel = false | RootBarrelOptions;
+export type BarrelType = "named" | "all";
 export type Validation = boolean | "strict";
 export type DiscriminatorMode = "preserve" | "propagate";
 export type DateType = "string" | "date";
@@ -16,6 +18,7 @@ export type CaseStyle = "PascalCase" | "CamelCase" | "SnakeCase";
 export type EnumMemberStrategy = "kubbCompat" | "case" | "preserve";
 export type OverrideKind = "schemaName" | "operationId";
 export type FilterType = "tag" | "operationId" | "path" | "method" | "contentType" | "schemaName";
+export type PluginBarrel = false | PluginBarrelOptions;
 export type EnumStyle = "enum" | "constEnum" | "literal" | "inlineLiteral" | "asConst";
 export type ConstCasing = "camelCase" | "pascalCase";
 export type KeyCasing = "screamingSnakeCase" | "snakeCase" | "pascalCase" | "camelCase" | "none";
@@ -146,9 +149,13 @@ export interface OutputConfig {
   footer?: string;
   defaultBanner?: DefaultBanner;
   extension?: ExtensionMap;
+  barrel?: RootBarrel;
 }
 export interface ExtensionMap {
   ".ts"?: ImportExtension;
+}
+export interface RootBarrelOptions {
+  type: BarrelType;
 }
 export interface AdapterConfig {
   validate?: Validation;
@@ -230,6 +237,12 @@ export interface PluginOutput {
   path: string;
   banner?: string;
   footer?: string;
+  barrel?: PluginBarrel;
+}
+export interface PluginBarrelOptions {
+  type: BarrelType;
+  nested?: boolean;
+  namespace?: boolean;
 }
 export interface EnumOptions {
   type?: EnumStyle;

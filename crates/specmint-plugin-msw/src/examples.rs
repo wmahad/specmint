@@ -2,7 +2,8 @@ use indexmap::{IndexMap, IndexSet};
 use regex::Regex;
 use serde_json::Value;
 use specmint::adapter::{
-    Constraints, EnumValue, LengthBounds, NumberBounds, PrimitiveKind, SchemaMap, SchemaNode,
+    Constraints, EnumValue, LengthBounds, MemberTag, NumberBounds, PrimitiveKind, SchemaMap,
+    SchemaNode,
 };
 use specmint::config::{Mapped, TypeMapping};
 
@@ -152,6 +153,7 @@ struct Members<'a> {
     objects: Vec<(&'a IndexMap<String, SchemaNode>, Option<&'a SchemaNode>)>,
     items: Option<&'a SchemaNode>,
     tags: Vec<&'a str>,
+    fallbacks: Vec<(&'a IndexMap<String, SchemaNode>, Option<&'a SchemaNode>)>,
     open: bool,
     mapped: Option<Mapped>,
 }
@@ -192,6 +194,7 @@ impl<'a> Writer<'a> {
             && members
                 .objects
                 .iter()
+                .chain(&members.fallbacks)
                 .any(|(properties, _)| !properties.is_empty());
         let mut entries = Vec::new();
         let mut undeclared = Vec::new();
@@ -200,6 +203,7 @@ impl<'a> Writer<'a> {
             let schema = members
                 .objects
                 .iter()
+                .chain(&members.fallbacks)
                 .find_map(|(properties, additional)| properties.get(name).or(*additional));
             match schema {
                 Some(schema) => {
@@ -284,14 +288,63 @@ impl<'a> Writer<'a> {
                     self.asserted = true;
                     members.tags.push(&discriminator.property_name);
                 }
-                let fitting = items
+                let fitting: Vec<&SchemaNode> = items
                     .iter()
-                    .find(|item| check(value, item, self.schemas, "$", depth + 1).is_none());
-                if let Some(item) = fitting {
-                    self.gather(value, item, members, depth + 1);
+                    .filter(|item| check(value, item, self.schemas, "$", depth + 1).is_none())
+                    .collect();
+                let tagged = discriminator.as_ref().and_then(|discriminator| {
+                    let tag = value.get(&discriminator.property_name)?;
+                    items.iter().find(|item| {
+                        match MemberTag::of(Some(discriminator), item, self.schemas) {
+                            MemberTag::Narrow(values) | MemberTag::Conflict(values) => {
+                                values.iter().any(|allowed| enum_matches(allowed, tag))
+                            }
+                            MemberTag::Free => false,
+                        }
+                    })
+                });
+                let chosen = tagged.or_else(|| {
+                    fitting
+                        .iter()
+                        .rev()
+                        .max_by_key(|item| self.declared_keys(value, item, depth))
+                        .copied()
+                });
+                let Some(chosen) = chosen else {
+                    return;
+                };
+                self.gather(value, chosen, members, depth + 1);
+                if discriminator.is_some() {
+                    return;
+                }
+                for other in fitting {
+                    if std::ptr::eq(other, chosen) {
+                        continue;
+                    }
+                    let mut declared = Members::default();
+                    self.gather(value, other, &mut declared, depth + 1);
+                    members.fallbacks.extend(declared.objects);
+                    members.fallbacks.extend(declared.fallbacks);
                 }
             }
         }
+    }
+
+    fn declared_keys(&mut self, value: &Value, schema: &'a SchemaNode, depth: usize) -> usize {
+        let Some(fields) = value.as_object() else {
+            return 0;
+        };
+        let mut members = Members::default();
+        self.gather(value, schema, &mut members, depth + 1);
+        fields
+            .keys()
+            .filter(|name| {
+                members
+                    .objects
+                    .iter()
+                    .any(|(properties, _)| properties.contains_key(*name))
+            })
+            .count()
     }
 }
 
