@@ -23,7 +23,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  MACOSX_DEPLOYMENT_TARGET: "10.13"
+  MACOSX_DEPLOYMENT_TARGET: "11.0"
 
 jobs:
   plan:
@@ -90,7 +90,7 @@ jobs:
       fail-fast: false
       matrix:
         settings:
-          - host: macos-15
+          - host: macos-26
             target: aarch64-apple-darwin
             flags: ""
             extra_target: x86_64-apple-darwin
@@ -206,7 +206,7 @@ jobs:
       fail-fast: false
       matrix:
         settings:
-          - host: macos-15
+          - host: macos-26
             platform: darwin-arm64
             arch: arm64
             extra_platform: darwin-x64
