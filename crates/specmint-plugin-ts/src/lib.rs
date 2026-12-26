@@ -1024,7 +1024,9 @@ fn write_content_variants(
 ) -> Result<()> {
     for variant in variants {
         let ts = match variant.shape {
-            BodyShape::Schema(schema) if strip_readonly => schema_to_ts(schema, schema_types, true)?,
+            BodyShape::Schema(schema) if strip_readonly => {
+                schema_to_ts(schema, schema_types, true)?
+            }
             BodyShape::Schema(schema) => {
                 schema_to_ts(&schema.without_write_only(), schema_types, false)?
             }

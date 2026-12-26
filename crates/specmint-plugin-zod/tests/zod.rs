@@ -1034,7 +1034,9 @@ components:
 fn zod_mini_writes_optional_nullable_and_checks_in_their_functional_form() {
     let zod = zod_with(MINI_PROPERTIES, json!({ "importPath": "zod/mini" }));
     assert!(
-        zod.contains("  code: z.string().check(z.minLength(2), z.maxLength(4), z.regex(/^[A-Z]+$/)),"),
+        zod.contains(
+            "  code: z.string().check(z.minLength(2), z.maxLength(4), z.regex(/^[A-Z]+$/)),"
+        ),
         "{zod}"
     );
     assert!(

@@ -584,11 +584,7 @@ fn schema_to_zod(schema: &SchemaNode, ctx: ZodCtx<'_>) -> Result<String> {
             ..
         } => {
             let inner = schema_to_zod(items, ctx.alone())?;
-            let mut expr = with_checks(
-                format!("z.array({inner})"),
-                length_checks(*length),
-                &ctx,
-            );
+            let mut expr = with_checks(format!("z.array({inner})"), length_checks(*length), &ctx);
             if *nullable {
                 expr = nullable_expr(expr, &ctx);
             }
