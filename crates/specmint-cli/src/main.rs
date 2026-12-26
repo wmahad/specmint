@@ -239,7 +239,7 @@ fn generate_once(args: &GenerateArgs, force: bool) -> anyhow::Result<()> {
 
     let report = match result {
         Ok(report) => report,
-        Err(specmint::Error::Pass(report)) => *report,
+        Err(specmint::Error::Pass { report, .. }) => *report,
         Err(err) => {
             if args.reporter == Reporter::Json {
                 println!("{}", error_json(&err.to_string(), args.dry_run));
@@ -253,8 +253,12 @@ fn generate_once(args: &GenerateArgs, force: bool) -> anyhow::Result<()> {
     } else {
         print_report(args, &report, loud);
     }
-    match report.error {
-        Some(_) => Err(specmint::Error::Pass(Box::new(report)).into()),
+    match report.error.clone() {
+        Some(message) => Err(specmint::Error::Pass {
+            message,
+            report: Box::new(report),
+        }
+        .into()),
         None => Ok(()),
     }
 }

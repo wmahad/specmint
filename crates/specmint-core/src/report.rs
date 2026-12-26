@@ -156,7 +156,7 @@ impl GenerateReport {
     pub fn pass_lines(&self) -> Vec<String> {
         self.passes
             .iter()
-            .map(|pass| pass.line(self.dry_run))
+            .flat_map(|pass| std::iter::once(pass.line(self.dry_run)).chain(pass.output.clone()))
             .collect()
     }
 

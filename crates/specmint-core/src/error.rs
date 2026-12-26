@@ -22,8 +22,11 @@ pub enum Error {
     #[error("watch: {0}")]
     Watch(String),
 
-    #[error("{}", .0.error.as_deref().unwrap_or_default())]
-    Pass(Box<GenerateReport>),
+    #[error("{message}")]
+    Pass {
+        message: String,
+        report: Box<GenerateReport>,
+    },
 
     #[error("plugin[{plugin}]: {message}")]
     Plugin {

@@ -136,6 +136,12 @@
         },
         "status": {
           "$ref": "#/$defs/PassStatus"
+        },
+        "output": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -143,7 +149,8 @@
         "name",
         "command",
         "detected",
-        "status"
+        "status",
+        "output"
       ],
       "additionalProperties": false
     },

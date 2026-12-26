@@ -5,7 +5,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use schemars::JsonSchema;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tracing::debug;
 
 use crate::config::{OutputConfig, PostGenerateCommand, ToolSetting};
@@ -197,7 +197,11 @@ impl PassTool for Linter {
 
     fn args(self, target: &str) -> Vec<String> {
         match self {
-            Self::Eslint => vec![target.to_string(), "--fix".to_string()],
+            Self::Eslint => vec![
+                target.to_string(),
+                "--fix".to_string(),
+                "--no-error-on-unmatched-pattern".to_string(),
+            ],
             Self::Biome => with_target(
                 &[
                     "lint",
@@ -215,7 +219,8 @@ impl PassTool for Linter {
     fn check_args(self) -> Option<&'static [&'static str]> {
         match self {
             Self::Biome => Some(&["lint", "--vcs-enabled=false", "--no-errors-on-unmatched"]),
-            Self::Eslint | Self::Oxlint | Self::Bun => None,
+            Self::Eslint => Some(&["--format", "json"]),
+            Self::Oxlint | Self::Bun => None,
         }
     }
 }
@@ -270,6 +275,7 @@ pub struct OutputPass {
     pub command: Option<String>,
     pub detected: bool,
     pub status: PassStatus,
+    pub output: Option<String>,
 }
 
 impl OutputPass {
@@ -348,6 +354,15 @@ impl Project {
             Ok(relative) if relative.as_os_str().is_empty() => ".".to_string(),
             Ok(relative) => relative.display().to_string(),
             Err(_) => path.display().to_string(),
+        }
+    }
+
+    fn target_of_real(&self, path: &Path) -> String {
+        let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let file = real(path);
+        match file.strip_prefix(real(&self.root)) {
+            Ok(relative) => relative.display().to_string(),
+            Err(_) => file.display().to_string(),
         }
     }
 
@@ -534,6 +549,7 @@ impl ToolPass {
             command: None,
             detected,
             status,
+            output: None,
         }
     }
 }
@@ -545,6 +561,7 @@ fn command_pass(entry: &PostGenerateCommand, status: PassStatus) -> OutputPass {
         command: Some(entry.command().to_string()),
         detected: false,
         status,
+        output: None,
     }
 }
 
@@ -622,9 +639,7 @@ impl OutputPasses {
         let mut outcome = PassOutcome::default();
         for pass in &self.tools {
             if outcome.failure.is_some() {
-                if !matches!(pass.choice, Choice::Undetected) {
-                    outcome.passes.push(pass.unrun(PassStatus::Skipped));
-                }
+                outcome.passes.push(pass.unrun(PassStatus::Skipped));
                 continue;
             }
             self.run_tool(pass, generated, warnings, &mut outcome);
@@ -636,25 +651,47 @@ impl OutputPasses {
                     .push(command_pass(entry, PassStatus::Skipped));
                 continue;
             }
-            let status = match self.run_command(entry) {
-                Ok(()) => PassStatus::Ran,
+            let done = match self.run_command(entry) {
+                Ok(output) => OutputPass {
+                    output: printed(PassKind::PostGenerate, &output),
+                    ..command_pass(entry, PassStatus::Ran)
+                },
                 Err(message) => {
                     outcome.failure =
                         Some(format!("{}: {message}", PassKind::PostGenerate.option()));
-                    PassStatus::Failed
+                    command_pass(entry, PassStatus::Failed)
                 }
             };
-            outcome.passes.push(command_pass(entry, status));
+            outcome.passes.push(done);
         }
+        self.warn_undetectable(&outcome.passes, warnings);
         outcome
     }
 
-    fn run_command(&self, entry: &PostGenerateCommand) -> Result<(), String> {
+    fn warn_undetectable(&self, passes: &[OutputPass], warnings: &mut Vec<String>) {
+        let bun: Vec<&str> = passes
+            .iter()
+            .filter(|pass| {
+                pass.kind != PassKind::PostGenerate
+                    && pass.status == PassStatus::Ran
+                    && pass.name == Tool::Bun.name()
+            })
+            .map(|pass| pass.kind.option())
+            .collect();
+        if !bun.is_empty() {
+            warnings.push(format!(
+                "specmint cannot detect which generated files bun skips, so {} may have left some as written",
+                bun.join(" and ")
+            ));
+        }
+    }
+
+    fn run_command(&self, entry: &PostGenerateCommand) -> Result<Output, String> {
         let command = entry.command();
         if command.trim().is_empty() {
             return Err("a command is empty".to_string());
         }
-        self.project.run(shell(command), command).map(drop)
+        self.project.run(shell(command), command)
     }
 
     fn run_tool(
@@ -676,7 +713,10 @@ impl OutputPasses {
                 outcome.passes.push(pass.unrun(PassStatus::Failed));
                 return;
             }
-            Choice::Undetected => return,
+            Choice::Undetected => {
+                outcome.passes.push(pass.unrun(PassStatus::Skipped));
+                return;
+            }
         };
         let args = tool.args(&self.project.target(&self.output));
         let shown = std::iter::once(tool.name())
@@ -691,7 +731,9 @@ impl OutputPasses {
         };
         done.detected = detected;
         match self.project.run(command, &shown) {
-            Ok(output) => match self.coverage(tool, program, &output, generated) {
+            Ok(output) => {
+                done.output = printed(pass.kind, &output);
+                match self.coverage(tool, program, &output, generated) {
                 Coverage::Full => {}
                 Coverage::Unknown => warnings.push(format!(
                     "{option}: could not tell from the output of {} whether it processed every generated file",
@@ -713,7 +755,8 @@ impl OutputPasses {
                         generated.len()
                     ));
                 }
-            },
+                }
+            }
             Err(message) => {
                 outcome.failure = Some(format!("{option}: {message}"));
                 done.status = PassStatus::Failed;
@@ -740,19 +783,29 @@ impl OutputPasses {
             .map(|file| self.project.target(file))
             .collect();
         let mut processed = 0;
+        let mut ignored = Vec::new();
         for chunk in chunks(&targets, COMMAND_LINE_BUDGET) {
             let mut command = Command::new(program);
             command.args(check).args(chunk);
             let shown = format!("{} {}", tool.name(), check.join(" "));
-            let Some(count) = self
-                .project
-                .capture(command, &shown)
-                .ok()
-                .and_then(|output| processed_count(&text_of(&output)))
-            else {
+            let Ok(output) = self.project.capture(command, &shown) else {
                 return Coverage::Unknown;
             };
-            processed += count.min(chunk.len());
+            if matches!(tool, AnyTool::Linter(Linter::Eslint)) {
+                let Some(files) = eslint_ignored(&self.project, &output) else {
+                    return Coverage::Unknown;
+                };
+                ignored.extend(files);
+            } else {
+                let Some(count) = processed_count(&text_of(&output)) else {
+                    return Coverage::Unknown;
+                };
+                processed += count.min(chunk.len());
+            }
+        }
+        if matches!(tool, AnyTool::Linter(Linter::Eslint)) {
+            ignored.sort_by_key(|file| targets.iter().position(|target| target == file));
+            return named_coverage(ignored);
         }
         match targets.len().saturating_sub(processed) {
             0 => Coverage::Full,
@@ -791,6 +844,10 @@ fn prettier_coverage(project: &Project, output: &Output, generated: &[PathBuf]) 
         .filter(|file| !listed.contains(&absolute(file)))
         .map(|file| project.target(file))
         .collect();
+    named_coverage(files)
+}
+
+fn named_coverage(files: Vec<String>) -> Coverage {
     if files.is_empty() {
         Coverage::Full
     } else {
@@ -799,6 +856,44 @@ fn prettier_coverage(project: &Project, output: &Output, generated: &[PathBuf]) 
             files,
         }
     }
+}
+
+fn eslint_ignored(project: &Project, output: &Output) -> Option<Vec<String>> {
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let results: Vec<EslintResult> = serde_json::from_str(stdout.trim()).ok()?;
+    Some(
+        results
+            .into_iter()
+            .filter(|result| {
+                result
+                    .messages
+                    .iter()
+                    .any(|message| message.message.starts_with("File ignored"))
+            })
+            .map(|result| project.target_of_real(&result.file_path))
+            .collect(),
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EslintResult {
+    file_path: PathBuf,
+    messages: Vec<EslintMessage>,
+}
+
+#[derive(Deserialize)]
+struct EslintMessage {
+    message: String,
+}
+
+fn printed(kind: PassKind, output: &Output) -> Option<String> {
+    let text = match kind {
+        PassKind::Format => strip_ansi(&String::from_utf8_lossy(&output.stderr)),
+        PassKind::Lint | PassKind::PostGenerate => text_of(output),
+    };
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_string())
 }
 
 fn chunks(targets: &[String], budget: usize) -> Vec<&[String]> {
@@ -820,11 +915,15 @@ fn chunks(targets: &[String], budget: usize) -> Vec<&[String]> {
 }
 
 fn text_of(output: &Output) -> String {
-    strip_ansi(&format!(
-        "{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    ))
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    strip_ansi(
+        &[stdout.trim_end(), stderr.trim_end()]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
 }
 
 fn strip_ansi(text: &str) -> String {
@@ -892,18 +991,27 @@ fn resolve_tool<T: PassTool>(
 }
 
 fn detect<T: PassTool>(project: &Project, warnings: &mut Vec<String>) -> Option<(T, PathBuf)> {
+    let option = T::KIND.option();
     let mut missing = Vec::new();
     for tool in T::PREFERENCE {
         if !project.uses(tool.tool()) {
             continue;
         }
         match project.find_program(tool.name()) {
-            Some(program) => return Some((*tool, program)),
+            Some(program) => {
+                if !missing.is_empty() {
+                    warnings.push(format!(
+                        "{option} is \"auto\" and the project uses {}, but no node_modules/.bin or PATH has it, so {} is used instead",
+                        missing.join(", "),
+                        tool.name()
+                    ));
+                }
+                return Some((*tool, program));
+            }
             None => missing.push(tool.name()),
         }
     }
     let names: Vec<&str> = T::PREFERENCE.iter().map(|tool| tool.name()).collect();
-    let option = T::KIND.option();
     let past = T::KIND.past();
     let warning = if missing.is_empty() {
         format!(
@@ -954,7 +1062,10 @@ mod tests {
             Formatter::Bun.args("gen"),
             ["fmt", "--no-script", "--ignore-path=.prettierignore", "gen"]
         );
-        assert_eq!(Linter::Eslint.args("gen"), ["gen", "--fix"]);
+        assert_eq!(
+            Linter::Eslint.args("gen"),
+            ["gen", "--fix", "--no-error-on-unmatched-pattern"]
+        );
         assert_eq!(
             Linter::Biome.args("gen"),
             [

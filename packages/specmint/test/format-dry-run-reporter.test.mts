@@ -19,7 +19,7 @@ const fixtures = path.join(packageDir, "..", "..", "crates", "specmint-core", "t
 const reportSchema = JSON.parse(readFileSync(path.join(packageDir, "src", "generated", "report.schema.json"), "utf8")) as object;
 const validateReport = new Ajv2020({ strict: true, allErrors: true }).compile(reportSchema);
 
-const TOOLS = ["prettier", "biome", "oxfmt", "oxlint"];
+const TOOLS = ["prettier", "biome", "oxfmt", "oxlint", "eslint"];
 
 function project(output: Record<string, unknown> = {}, files: Record<string, string> = {}) {
   const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "specmint-format-")));
@@ -243,7 +243,10 @@ test("--reporter json prints one report that matches the checked-in schema, with
   assert.ok(report.warnings.some((warning) => warning.startsWith('output.format is "auto"')));
   assert.deepEqual(
     report.passes.map((pass) => [pass.kind, pass.name, pass.status]),
-    [["lint", "oxlint", "ran"]],
+    [
+      ["format", "auto", "skipped"],
+      ["lint", "oxlint", "ran"],
+    ],
   );
 });
 
@@ -316,7 +319,7 @@ test("a failed output pass keeps the files, findings and passes gathered before 
   for (const list of [report.files, report.problems, report.warnings, report.notes]) assert.ok(list.length > 0);
   assert.deepEqual(
     report.passes.map((pass) => pass.status),
-    ["failed"],
+    ["skipped", "failed"],
   );
 });
 
@@ -360,4 +363,49 @@ test("the report schema is exported and published", () => {
   assert.equal(packed.status, 0, packed.stderr);
   const [{ files }] = JSON.parse(packed.stdout) as [{ files: { path: string }[] }];
   assert.ok(files.some((file) => file.path === "src/generated/report.schema.json"));
+});
+
+const eslintConfig = (ignores: string[]) => `
+const parser = {
+  parse: (code) => ({ type: "Program", body: [], comments: [], tokens: [], range: [0, code.length], loc: { start: { line: 1, column: 0 }, end: { line: 1, column: 0 } } }),
+};
+const local = { rules: { note: { create: (context) => ({ Program: (node) => context.report({ node, message: "generated file seen" }) }) } } };
+export default [
+  { ignores: ${JSON.stringify(ignores)} },
+  { files: ["**/*.ts"], languageOptions: { parser }, plugins: { local }, rules: { "local/note": "warn" } },
+];
+`;
+
+type LintReport = { warnings: string[]; passes: { status: string; output: string | null }[] };
+
+test("eslint's warnings on a successful run reach the text and json reports", () => {
+  const dir = project({ lint: "eslint" }, { "eslint.config.mjs": eslintConfig([]) });
+  const text = run(dir);
+  assert.equal(text.code, 0, text.stderr);
+  assert.match(text.stderr, /^specmint: linted with eslint$/m);
+  assert.match(text.stderr, /generated file seen/);
+  assert.doesNotMatch(text.stderr, /^warning:/m);
+
+  const report = JSON.parse(run(dir, "--force", "--reporter", "json").stdout) as LintReport;
+  assert.ok(validateReport(report), JSON.stringify(validateReport.errors));
+  assert.match(report.passes[0].output ?? "", /generated file seen/);
+});
+
+test("generated files eslint ignores are warned about and the run is not recorded as done", () => {
+  for (const [ignores, skipped, status] of [
+    [["gen/types.ts"], ["gen/types.ts"], "ran"],
+    [["gen/**"], ["gen/types.ts", "gen/factories.ts"], "ignored"],
+  ] as const) {
+    const dir = project({ lint: "eslint" }, { "eslint.config.mjs": eslintConfig([...ignores]) });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const { code, stdout, stderr } = run(dir, "--reporter", "json");
+      assert.equal(code, 0, stderr);
+      const report = JSON.parse(stdout) as LintReport & { skipped: boolean };
+      assert.equal(report.skipped, false);
+      assert.equal(report.passes[0].status, status);
+      assert.deepEqual(report.warnings, [
+        `output.lint: eslint skipped ${skipped.length} of 2 generated files, which are left as written (check its ignore settings): ${skipped.join(", ")}`,
+      ]);
+    }
+  }
 });

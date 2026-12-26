@@ -185,7 +185,7 @@ pub fn generate(options: GenerateOptionsJs) -> napi::Result<GenerateReportJs> {
     });
     match result {
         Ok(report) => Ok(report_js(report)),
-        Err(specmint::Error::Pass(report)) if report_failures => Ok(report_js(*report)),
+        Err(specmint::Error::Pass { report, .. }) if report_failures => Ok(report_js(*report)),
         Err(err) => Err(to_napi_err(err)),
     }
 }

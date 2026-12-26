@@ -89,15 +89,16 @@ function loadBinding(): typeof Binding {
   }
 }
 
-type FoundConfig = { configPath?: string; error?: string };
+type FoundConfig = { kind: "found"; configPath: string } | { kind: "none" } | { kind: "missing"; error: string };
 
 function findConfig(cwd: string, flag: string | undefined): FoundConfig {
   if (flag) {
     const configPath = path.resolve(cwd, flag);
-    if (!existsSync(configPath)) return { error: `config file ${configPath} does not exist` };
-    return { configPath };
+    if (!existsSync(configPath)) return { kind: "missing", error: `config file ${configPath} does not exist` };
+    return { kind: "found", configPath };
   }
-  return { configPath: CONFIG_NAMES.map((name) => path.join(cwd, name)).find((candidate) => existsSync(candidate)) };
+  const configPath = CONFIG_NAMES.map((name) => path.join(cwd, name)).find((candidate) => existsSync(candidate));
+  return configPath ? { kind: "found", configPath } : { kind: "none" };
 }
 
 function explainImportError(err: NodeJS.ErrnoException, configPath: string): string {
@@ -276,9 +277,9 @@ async function main(): Promise<void> {
   if (inputs.length > 1) fail(`expected at most one input, got ${inputs.length}`, 2);
 
   const found = findConfig(process.cwd(), values.config);
-  const { configPath } = found;
+  const configPath = found.kind === "found" ? found.configPath : undefined;
   if (isValidate) {
-    if (found.error) fail(found.error);
+    if (found.kind === "missing") fail(found.error);
     for (const flag of ["mode", "plugins", "force", "timings", "watch", "dry-run", "reporter"] as const) {
       if (values[flag] !== undefined) fail(`--${flag} is not a validate option`, 2);
     }
@@ -294,7 +295,7 @@ async function main(): Promise<void> {
   }
   const output: Output = { silent: values["log-level"] === "silent", timings: values.timings, json: isJsonReporter(values.reporter) };
   if (!configPath) {
-    const message = found.error ?? `no ${CONFIG_NAMES.join(", ")} found in ${process.cwd()}`;
+    const message = found.kind === "missing" ? found.error : `no ${CONFIG_NAMES.join(", ")} found in ${process.cwd()}`;
     if (output.json) console.log(loadBinding().errorReport(message, values["dry-run"] ?? false));
     fail(message);
   }

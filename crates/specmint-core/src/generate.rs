@@ -13,7 +13,7 @@ use crate::config::{Config, DiscriminatorMode, GenerateMode, Validation};
 use crate::error::{Error, Result};
 use crate::input::Input;
 use crate::passes::{OutputPass, OutputPasses, absolute};
-use crate::plugin::{Plugin, PluginContext, PluginRegistry, Selection};
+use crate::plugin::{OutputFile, Plugin, PluginContext, PluginRegistry, Selection};
 use crate::source::{FileHashes, GenerateFingerprint, LoadedSchema, SourceLoader, hex_encode};
 use crate::write::{
     FileChange, FileStatus, compare_outputs, manifest_key, outputs_exist, write_outputs,
@@ -173,29 +173,21 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
     }
     let run_hash = run_hash(&spec_hash, &config, &selection, &passes);
     let expected_files = selection.output_files(&config)?;
-    let report = |files: Vec<FileChange>,
-                  written: Vec<PathBuf>,
-                  skipped: bool,
-                  ran: Vec<OutputPass>,
-                  timings: StageTimings,
-                  warnings: Vec<String>| GenerateReport {
-        written,
-        skipped,
-        spec_hash: spec_hash.clone(),
-        timings: StageTimings {
-            total: started.elapsed(),
-            ..timings
-        },
+    let mut report = GenerateReport {
+        written: Vec::new(),
+        skipped: false,
+        spec_hash,
+        timings,
         from_cache: schema.from_cache,
         source_is_remote,
         schema_bytes: schema.bytes.len(),
-        problems: findings.problems.clone(),
-        notes: findings.notes.clone(),
+        problems: findings.problems,
+        notes: findings.notes,
         warnings,
         dry_run: opts.dry_run,
-        files,
-        passes: ran,
-        root: root.clone(),
+        files: Vec::new(),
+        passes: Vec::new(),
+        root,
         error: None,
     };
     if !opts.force
@@ -208,63 +200,89 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
             .into_iter()
             .map(|f| config.output.path.join(f))
             .collect();
-        let files = paths
+        report.skipped = true;
+        report.files = paths
             .iter()
             .map(|path| FileChange {
                 path: path.clone(),
                 status: FileStatus::Unchanged,
             })
             .collect();
-        let written = if opts.dry_run { Vec::new() } else { paths };
-        let unrun = if opts.dry_run {
-            passes.unrun()
+        if opts.dry_run {
+            report.passes = passes.unrun();
         } else {
-            Vec::new()
-        };
-        return Ok(report(files, written, true, unrun, timings, warnings));
+            report.written = paths;
+        }
+        report.timings.total = started.elapsed();
+        return Ok(report);
     }
 
     let t2 = Instant::now();
     let files = selection.run(&ctx)?;
-    timings.emit = t2.elapsed();
+    report.timings.emit = t2.elapsed();
 
     let clean = config.output.clean && opts.mode != Some(GenerateMode::Types);
-    let changes = compare_outputs(&config.output.path, clean, &files, &recorded.files)?;
+    report.files = compare_outputs(&config.output.path, clean, &files, &recorded.files)?;
 
     if opts.dry_run {
         if !passes.is_empty()
             && recorded.files.is_empty()
-            && changes
+            && report
+                .files
                 .iter()
                 .any(|change| change.status == FileStatus::Changed)
         {
-            warnings.push(format!(
+            report.warnings.push(format!(
                 "there is no record of an earlier run in {}, so the dry run compares the files on disk with what the plugins produce, before any output pass; files that only an output pass changed are listed as changed",
                 config.cache.dir.display()
             ));
         }
-        let unrun = passes.unrun();
-        return Ok(report(changes, Vec::new(), false, unrun, timings, warnings));
+        report.passes = passes.unrun();
+        report.timings.total = started.elapsed();
+        return Ok(report);
     }
 
     fingerprint.remove()?;
     let t3 = Instant::now();
-    let written = write_outputs(&config.output.path, clean, &files)?;
-    timings.write = t3.elapsed();
+    report.written = write_outputs(&config.output.path, clean, &files)?;
+    report.timings.write = t3.elapsed();
 
     let generated: Vec<PathBuf> = files
         .iter()
         .map(|file| config.output.path.join(&file.relative_path))
         .collect();
-    let outcome = passes.run(&generated, &mut warnings);
-    if let Some(failure) = outcome.failure {
-        let mut failed = report(changes, written, false, outcome.passes, timings, warnings);
-        failed.error = Some(failure);
-        return Err(Error::Pass(Box::new(failed)));
+    let outcome = passes.run(&generated, &mut report.warnings);
+    report.passes = outcome.passes;
+    let done_hash = if outcome.ignored_files || outcome.failure.is_some() {
+        ""
+    } else {
+        &run_hash
+    };
+    let recording =
+        written_hashes(&files, &generated).and_then(|hashes| fingerprint.write(done_hash, &hashes));
+    report.timings.total = started.elapsed();
+    if let Some(message) = outcome.failure {
+        if let Err(e) = recording {
+            report
+                .warnings
+                .push(format!("could not record what this run wrote: {e}"));
+        }
+        report.error = Some(message.clone());
+        return Err(Error::Pass {
+            message,
+            report: Box::new(report),
+        });
     }
+    recording?;
+    Ok(report)
+}
 
+fn written_hashes(
+    files: &[OutputFile],
+    generated: &[PathBuf],
+) -> Result<BTreeMap<String, FileHashes>> {
     let mut hashes = BTreeMap::new();
-    for (file, path) in files.iter().zip(&generated) {
+    for (file, path) in files.iter().zip(generated) {
         let on_disk = match std::fs::read(path) {
             Ok(on_disk) => on_disk,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
@@ -278,17 +296,7 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
             },
         );
     }
-    let done_hash = if outcome.ignored_files { "" } else { &run_hash };
-    fingerprint.write(done_hash, &hashes)?;
-
-    Ok(report(
-        changes,
-        written,
-        false,
-        outcome.passes,
-        timings,
-        warnings,
-    ))
+    Ok(hashes)
 }
 
 fn outputs_match(

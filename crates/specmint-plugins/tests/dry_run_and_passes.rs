@@ -95,13 +95,13 @@ fn a_dry_run_on_a_fresh_folder_lists_every_file_as_created_and_writes_nothing() 
             ("gen/factories.ts".to_string(), FileStatus::Created),
         ]
     );
-    let steps: Vec<(PassKind, &str, PassStatus)> = report
+    let passes: Vec<(PassKind, &str, PassStatus)> = report
         .passes
         .iter()
         .map(|step| (step.kind, step.name.as_str(), step.status))
         .collect();
     assert_eq!(
-        steps,
+        passes,
         [
             (PassKind::Format, "prettier", PassStatus::Skipped),
             (PassKind::PostGenerate, "tsc", PassStatus::Skipped),
@@ -203,7 +203,7 @@ fn a_hand_edited_output_is_generated_again_instead_of_skipped() {
 }
 
 #[test]
-fn the_json_report_carries_files_findings_and_steps_with_a_version() {
+fn the_json_report_carries_files_findings_and_passes_with_a_version() {
     let dir = project(serde_json::json!({}));
     let report = run(dir.path(), true, false).unwrap();
 
@@ -283,10 +283,14 @@ mod tools {
             "prettier" => "for f in gen/*.ts; do echo \"$f 1ms\"; done",
             _ => "true",
         };
+        let check = match name {
+            "eslint" => "*--format\\ json*) echo '[]'; exit 0;;",
+            _ => "*gen/types.ts*) echo 'Checked 2 files on 2 files'; exit 0;;",
+        };
         std::fs::write(
             &script,
             format!(
-                "#!/bin/sh\ncase \"$*\" in *gen/types.ts*) echo 'Checked 2 files on 2 files'; exit 0;; esac\necho \"{name} $*\" >> tools.log\n{report}\n"
+                "#!/bin/sh\ncase \"$*\" in {check} esac\necho \"{name} $*\" >> tools.log\n{report}\n"
             ),
         )
         .unwrap();
@@ -313,7 +317,7 @@ mod tools {
 
         assert_eq!(
             log(dir.path()),
-            "prettier --ignore-unknown --write --ignore-path=.prettierignore gen\neslint gen --fix\n"
+            "prettier --ignore-unknown --write --ignore-path=.prettierignore gen\neslint gen --fix --no-error-on-unmatched-pattern\n"
         );
         assert_eq!(
             report.pass_lines(),
@@ -357,13 +361,18 @@ mod tools {
             ("biome.jsonc", "{}", BIOME_FORMAT, BIOME_LINT),
             ("prettier.config.mjs", "", PRETTIER, ""),
             (".oxlintrc.json", "{}", "", "oxlint --fix --no-ignore gen\n"),
-            ("eslint.config.js", "", "", "eslint gen --fix\n"),
+            (
+                "eslint.config.js",
+                "",
+                "",
+                "eslint gen --fix --no-error-on-unmatched-pattern\n",
+            ),
             ("package.json", r#"{"prettier":{}}"#, PRETTIER, ""),
             (
                 "package.json",
                 r#"{"eslintConfig":{}}"#,
                 "",
-                "eslint gen --fix\n",
+                "eslint gen --fix --no-error-on-unmatched-pattern\n",
             ),
         ] {
             let dir = project(serde_json::json!({ "format": "auto", "lint": "auto" }));
@@ -386,7 +395,7 @@ mod tools {
     fn auto_warns_when_the_project_uses_no_tool_or_has_not_installed_it() {
         let dir = project(serde_json::json!({ "format": "auto" }));
         let report = run(dir.path(), false, false).unwrap();
-        assert!(report.passes.is_empty());
+        assert_eq!(report.pass_lines(), ["specmint: output.format not run"]);
         assert_eq!(report.warnings.len(), 1);
         assert!(
             report.warnings[0].starts_with(
@@ -518,7 +527,11 @@ mod tools {
         let dir = project(serde_json::json!({ "format": "auto" }));
         std::fs::write(dir.path().join(".prettierrc"), "{}").unwrap();
         let first = run(dir.path(), false, false).unwrap();
-        assert!(first.passes.is_empty());
+        assert_eq!(first.pass_lines(), ["specmint: output.format not run"]);
+        assert_eq!(
+            run(dir.path(), true, true).unwrap().pass_lines(),
+            ["specmint: dry run, output.format not run"]
+        );
         let again = run(dir.path(), false, false).unwrap();
         assert!(again.skipped);
         assert_eq!(again.warnings, first.warnings);
@@ -563,7 +576,7 @@ mod tools {
             "postGenerate": ["true", "false", "true"]
         }));
 
-        let Err(specmint::Error::Pass(report)) = run(dir.path(), false, false) else {
+        let Err(specmint::Error::Pass { report, .. }) = run(dir.path(), false, false) else {
             panic!("the run fails in an output pass");
         };
 
@@ -576,13 +589,111 @@ mod tools {
                 .iter()
                 .map(|pass| pass.status)
                 .collect::<Vec<_>>(),
-            [PassStatus::Ran, PassStatus::Failed, PassStatus::Skipped]
+            [
+                PassStatus::Skipped,
+                PassStatus::Ran,
+                PassStatus::Failed,
+                PassStatus::Skipped
+            ]
         );
         let json: serde_json::Value = serde_json::from_str(&report.json()).unwrap();
         assert_eq!(json["status"], "error");
         assert_eq!(json["files"][0]["path"], "gen/types.ts");
         assert_eq!(json["warnings"].as_array().unwrap().len(), 1);
-        assert_eq!(json["passes"][1]["status"], "failed");
+        assert_eq!(json["passes"][2]["status"], "failed");
+    }
+
+    #[test]
+    fn auto_warns_about_a_preferred_tool_it_passes_over_because_it_is_not_installed() {
+        let dir = project(serde_json::json!({ "format": "auto" }));
+        fake_bin(dir.path(), "prettier");
+        std::fs::write(
+            dir.path().join("package.json"),
+            r#"{"devDependencies":{"oxfmt":"0.1.0","prettier":"3.0.0"}}"#,
+        )
+        .unwrap();
+        if which_in(std::env::var_os("PATH"), "oxfmt") {
+            return;
+        }
+
+        let report = run(dir.path(), false, false).unwrap();
+
+        assert_eq!(
+            report.warnings,
+            [
+                "output.format is \"auto\" and the project uses oxfmt, but no node_modules/.bin or PATH has it, so prettier is used instead"
+            ]
+        );
+        assert_eq!(
+            report.pass_lines(),
+            ["specmint: formatted with prettier (auto)"]
+        );
+    }
+
+    #[test]
+    fn bun_passes_warn_once_that_skipped_files_cannot_be_detected() {
+        let dir = project(serde_json::json!({ "format": "bun", "lint": "bun" }));
+        fake_bin(dir.path(), "bun");
+
+        let report = run(dir.path(), false, false).unwrap();
+
+        assert_eq!(
+            report.warnings,
+            [
+                "specmint cannot detect which generated files bun skips, so output.format and output.lint may have left some as written"
+            ]
+        );
+    }
+
+    #[test]
+    fn what_a_successful_pass_prints_is_reported() {
+        let dir = project(serde_json::json!({
+            "lint": "eslint",
+            "postGenerate": ["echo checked; echo careful >&2"]
+        }));
+        fake_bin(dir.path(), "eslint");
+        let script = dir.path().join("node_modules/.bin/eslint");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\ncase \"$*\" in *json*) echo '[]';; *) echo '1 warning';; esac\n",
+        )
+        .unwrap();
+
+        let report = run(dir.path(), false, false).unwrap();
+
+        assert_eq!(
+            report.pass_lines(),
+            [
+                "specmint: linted with eslint",
+                "1 warning",
+                "specmint: ran echo checked; echo careful >&2",
+                "checked\ncareful"
+            ]
+        );
+        let json: serde_json::Value = serde_json::from_str(&report.json()).unwrap();
+        assert_eq!(json["passes"][0]["output"], "1 warning");
+        assert_eq!(json["passes"][1]["output"], "checked\ncareful");
+    }
+
+    #[test]
+    fn a_dry_run_after_a_failed_pass_still_compares_with_what_the_run_wrote() {
+        let dir = project(serde_json::json!({ "postGenerate": ["false"] }));
+        run(dir.path(), false, false).unwrap_err();
+
+        let report = run(dir.path(), true, false).unwrap();
+
+        assert!(!report.skipped);
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+        assert!(
+            report
+                .files
+                .iter()
+                .all(|change| change.status == FileStatus::Unchanged)
+        );
+        let types = dir.path().join("gen/types.ts");
+        std::fs::write(&types, "export {};\n").unwrap();
+        let report = run(dir.path(), true, false).unwrap();
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
     }
 
     #[test]
