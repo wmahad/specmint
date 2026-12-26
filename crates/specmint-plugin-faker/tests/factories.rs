@@ -401,13 +401,13 @@ paths:
         );
         assert!(
             factories.contains(
-                "error_code: faker.helpers.arrayElement(['invalid_input', 'not_found'] as Array<NonNullable<ListPetsStatus400>['error_code']>)"
+                "error_code: faker.helpers.arrayElement(['invalid_input', 'not_found'] as Array<Extract<NonNullable<ListPetsStatus400>['error_code'], 'invalid_input' | 'not_found'>>)"
             ),
             "{style}:\n{factories}"
         );
         assert!(
             factories.contains(
-                "arrayOf(() => (faker.helpers.arrayElement(['small', 'large'] as Array<NonNullable<NonNullable<ListPetsStatus400>['tags']>[number]>)))"
+                "arrayOf(() => (faker.helpers.arrayElement(['small', 'large'] as Array<Extract<NonNullable<NonNullable<ListPetsStatus400>['tags']>[number], 'small' | 'large'>>)))"
             ),
             "{style}:\n{factories}"
         );
@@ -741,7 +741,7 @@ fn a_tag_on_a_typescript_enum_property_is_cast_to_the_enum_member() {
     let factories =
         discriminator_factories(&spec(DISCRIMINATORS), json!({ "enum": { "type": "enum" } }));
     assert!(
-        factories.contains("() => ({ ...createTriangle(), shape: 'tri' as ShapeKind.Tri })"),
+        factories.contains("() => ({ ...createTriangle(), shape: 'tri' as ShapeKind.tri })"),
         "{factories}"
     );
 }

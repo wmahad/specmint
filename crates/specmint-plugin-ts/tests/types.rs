@@ -26,8 +26,8 @@ fn writes_enums_schemas_and_operation_types() {
     );
 
     assert!(types.contains("export enum AccountTypeEnum"));
-    assert!(types.contains("Free = 'free'"));
-    assert!(types.contains("NoAdditives = 'no_additives'"));
+    assert!(types.contains("free = 'free'"));
+    assert!(types.contains("no_additives = 'no_additives'"));
     assert!(types.contains("export type CardTypeDocumentDiscriminator = 'document'"));
     assert!(types.contains("export type Pet = {"));
     assert!(types.contains("export type ListPetsQuery"));
@@ -139,9 +139,9 @@ fn parity_fixture_covers_kubb_critical_behaviors() {
         "NullEnum should be null, not never:\n{types}"
     );
     assert!(
-        types.contains("Open = 'open'")
-            && types.contains("Closed = 'closed'")
-            && !types.contains("Null = null"),
+        types.contains("open = 'open'")
+            && types.contains("closed = 'closed'")
+            && !types.contains("null = null"),
         "enum-with-null should strip null members:\n{types}"
     );
     assert!(
@@ -367,16 +367,47 @@ fn inline_parameter_and_error_code_enums_are_as_const_objects_by_default() {
 }
 
 #[test]
-fn inline_enums_stay_typescript_enums_for_the_enum_and_literal_styles() {
-    for style in ["enum", "literal"] {
-        let types = inline_enum_types(json!({ "enum": { "type": style } }));
-        assert!(
-            types.contains("export enum FindPetsQueryStatus {")
-                && types.contains("  status?: FindPetsQueryStatus;")
-                && types.contains("export enum FindPetsStatus400ErrorCode {"),
-            "{style}: {types}"
-        );
-    }
+fn inline_enums_follow_the_enum_const_enum_and_literal_styles() {
+    let enums = inline_enum_types(json!({ "enum": { "type": "enum" } }));
+    assert!(
+        enums.contains("export enum FindPetsQueryStatus {")
+            && enums.contains("  status?: FindPetsQueryStatus;")
+            && enums.contains("export enum FindPetsStatus400ErrorCode {"),
+        "{enums}"
+    );
+    let const_enums = inline_enum_types(json!({ "enum": { "type": "constEnum" } }));
+    assert!(
+        const_enums.contains("export const enum FindPetsQueryStatus {")
+            && const_enums.contains("export const enum FindPetsStatus400ErrorCode {"),
+        "{const_enums}"
+    );
+    let literals = inline_enum_types(json!({ "enum": { "type": "literal" } }));
+    assert!(
+        literals.contains("export type FindPetsQueryStatus = 'available' | 'sold';")
+            && literals.contains("  status?: FindPetsQueryStatus;")
+            && literals.contains("export type FindPetsStatus400ErrorCode = 'invalid' | 'missing';")
+            && literals.contains("  error_code: FindPetsStatus400ErrorCode;"),
+        "{literals}"
+    );
+}
+
+#[test]
+fn inline_literal_writes_inline_enums_as_unions_where_they_are_used() {
+    let types = inline_enum_types(json!({ "enum": { "type": "inlineLiteral" } }));
+    assert!(
+        types.contains("  status?: 'available' | 'sold';")
+            && types.contains("  error_code: 'invalid' | 'missing';"),
+        "{types}"
+    );
+    assert!(
+        !types.contains("FindPetsQueryStatus") && !types.contains("ErrorCode"),
+        "{types}"
+    );
+    assert!(
+        types.contains("export type NullableKind = 'a' | 'b' | null;")
+            && types.contains("  kind: NullableKind;"),
+        "a named enum schema stays a named literal type:\n{types}"
+    );
 }
 
 #[test]
@@ -616,7 +647,10 @@ fn awkward_names_give_valid_type_names_and_enum_members() {
     let types = one_file(
         &TsPlugin,
         &spec(AWKWARD_NAMES),
-        &config(json!({ "plugins": { "ts": { "enum": { "type": "enum" } } } })),
+        &config(json!({
+            "naming": { "enumMember": {} },
+            "plugins": { "ts": { "enum": { "type": "enum" } } }
+        })),
     );
     for line in [
         "export type _409 = string;",
@@ -704,8 +738,8 @@ fn an_enum_with_a_boolean_value_is_an_as_const_object_under_the_enum_style() {
 }
 
 #[test]
-fn an_inline_enum_with_a_boolean_value_is_an_as_const_object_under_every_style() {
-    for style in ["enum", "literal", "asConst"] {
+fn an_inline_enum_with_a_boolean_value_is_an_as_const_object_under_the_enum_and_as_const_styles() {
+    for style in ["enum", "constEnum", "asConst"] {
         let types = boolean_enum_types(style);
         assert!(
             types.contains(
@@ -715,6 +749,12 @@ fn an_inline_enum_with_a_boolean_value_is_an_as_const_object_under_every_style()
         );
         assert!(!types.contains("True = true"), "{style}: {types}");
     }
+    let literals = boolean_enum_types("literal");
+    assert!(
+        literals.contains("export type FindThingsQueryOn = true | false;")
+            && literals.contains("  on?: FindThingsQueryOn;"),
+        "{literals}"
+    );
 }
 
 fn discriminator_types(spec: &specmint::adapter::ParsedSpec, ts: serde_json::Value) -> String {
@@ -753,7 +793,7 @@ fn a_tag_on_a_typescript_enum_property_names_the_enum_member() {
     let types = discriminator_types(&spec(DISCRIMINATORS), json!({ "enum": { "type": "enum" } }));
     assert!(
         types.contains(
-            "export type Shape = Circle | Square | (Triangle & { shape: ShapeKind.Tri });"
+            "export type Shape = Circle | Square | (Triangle & { shape: ShapeKind.tri });"
         ),
         "{types}"
     );

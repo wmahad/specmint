@@ -20,15 +20,17 @@ export default defineConfig({
 
   naming: {
     schema: { case: "PascalCase", preserveValidIdentifier: true },
-    enumMember: { strategy: "kubbCompat", digitPrefix: true },
     operation: { case: "PascalCase" },
   },
 
   plugins: {
     ts: {
       output: { path: "types.ts", banner: "/* oxlint-disable */" },
-      enum: { type: "enum" },
+      enum: { type: "enum", keyCasing: "pascalCase" },
       syntaxType: "type",
+      optionalType: "questionToken",
+      arrayType: "array",
+      operations: "export",
       overrides: [{ match: { kind: "schemaName", pattern: "Discriminator$" }, enum: { type: "literal" } }],
     },
     faker: { seed: 2, locale: "de" },

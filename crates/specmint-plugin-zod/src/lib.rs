@@ -16,7 +16,7 @@ use specmint::config::{
 use specmint::cycles::{CycleKind, Cycles, collect_refs};
 use specmint::error::Result;
 use specmint::naming::{
-    Declaration, Naming, Scope, Slot, apply_affix_rule, apply_affix_rule_with_suffix, property_key,
+    Declaration, Naming, Scope, Slot, apply_affix_rule, apply_affix_rule_with_suffix, object_key,
     quote, regex_literal,
 };
 use specmint::plugin::{OutputFile, Plugin, PluginContext};
@@ -248,6 +248,17 @@ impl Plugin for ZodPlugin {
                 ),
             })
             .collect();
+        warnings.extend(
+            ctx.spec
+                .schemas
+                .iter()
+                .filter(|(_, schema)| has_proto_property(schema))
+                .map(|(name, _)| {
+                    format!(
+                        "{name} has a property named `__proto__`, which zod drops, so {path} neither checks it nor returns it from parse"
+                    )
+                }),
+        );
         let ts_name = TsPlugin.name();
         if !ctx.config.plugins.is_on(ts_name) || selected.contains(&ts_name) {
             return Ok(warnings);
@@ -276,6 +287,27 @@ impl Plugin for ZodPlugin {
             relative_path: PathBuf::from(options.output.path),
             contents: body,
         }])
+    }
+}
+
+fn has_proto_property(schema: &SchemaNode) -> bool {
+    match schema {
+        SchemaNode::Object {
+            properties,
+            additional_properties,
+            ..
+        } => {
+            properties.contains_key("__proto__")
+                || properties.values().any(has_proto_property)
+                || additional_properties
+                    .as_deref()
+                    .is_some_and(has_proto_property)
+        }
+        SchemaNode::Array { items, .. } => has_proto_property(items),
+        SchemaNode::AllOf { items, .. }
+        | SchemaNode::OneOf { items, .. }
+        | SchemaNode::AnyOf { items, .. } => items.iter().any(has_proto_property),
+        _ => false,
     }
 }
 
@@ -840,7 +872,7 @@ fn object_to_zod(
             checks.push(field);
             field = all_checks(checks, is_required || required_elsewhere, ctx);
         }
-        let key = property_key(prop);
+        let key = object_key(prop);
         if in_cycle {
             fields.push(format!("  get {key}() {{ return {field}; }}"));
         } else {
@@ -958,7 +990,7 @@ fn colliding_fields(spreads: &[Spread<'_>], overridden: &[&str], ctx: ZodCtx<'_>
         if checks.len() > 1 {
             fields.push(format!(
                 "{}: {}",
-                property_key(key),
+                object_key(key),
                 all_checks(checks, required, ctx)
             ));
         }
@@ -1042,7 +1074,7 @@ fn chained_strict_ref(name: &str, shape: Option<&str>, ctx: ZodCtx<'_>) -> Optio
 }
 
 fn tag_shape(property: &str, literal: &str) -> String {
-    format!("{{ {}: {literal} }}", property_key(property))
+    format!("{{ {}: {literal} }}", object_key(property))
 }
 
 fn length_checks(length: LengthBounds) -> Vec<Check> {
@@ -1210,7 +1242,7 @@ fn strict_spreads(
         checks.push(literal.to_string());
         format!(
             "{}: {}",
-            property_key(property),
+            object_key(property),
             all_checks(checks, true, ctx)
         )
     });

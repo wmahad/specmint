@@ -1235,3 +1235,35 @@ fn a_spec_without_component_schemas_writes_an_empty_file() {
     );
     assert_eq!(zod, "");
 }
+
+#[test]
+fn a_proto_property_that_zod_drops_is_reported() {
+    let spec = spec(
+        r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:
+    Holder:
+      type: object
+      properties:
+        nested: { type: array, items: { type: object, properties: { __proto__: { type: string } } } }
+    Plain: { type: string, enum: [__proto__] }
+    Alias: { $ref: "#/components/schemas/Holder" }
+"##,
+    );
+    let cfg = config(json!({ "plugins": { "ts": true, "zod": true } }));
+    let naming = specmint::naming::Naming::new(cfg.naming.clone()).unwrap();
+    let context = specmint::plugin::PluginContext {
+        config: &cfg,
+        naming: &naming,
+        spec: &spec,
+    };
+    assert_eq!(
+        specmint::plugin::Plugin::warnings(&ZodPlugin, &context, &["ts", "zod"]).unwrap(),
+        [
+            "Holder has a property named `__proto__`, which zod drops, so zod.ts neither checks it nor returns it from parse"
+        ]
+    );
+}

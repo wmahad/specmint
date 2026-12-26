@@ -2,7 +2,7 @@ use serde_json::json;
 use specmint::adapter::SpecFilter;
 use specmint::config::Filter;
 use specmint::testing::{FILTERS, PARITY, TINY, assert_imports_resolve, config, files, spec};
-use specmint_plugins::{FakerPlugin, MswPlugin, TsPlugin, ZodPlugin};
+use specmint_plugins::{ClientPlugin, FakerPlugin, MswPlugin, TsPlugin, ZodPlugin};
 
 #[test]
 fn an_include_by_tag_leaves_every_plugins_files_without_the_filtered_types() {
@@ -236,6 +236,63 @@ components:
     assert!(
         handlers.contains("HandlerInput<GetThingStatus200, 200>"),
         "{handlers}"
+    );
+    assert_imports_resolve(&files, &["factories.ts", "handlers.ts"]);
+}
+
+#[test]
+fn factories_handlers_and_zod_follow_every_enum_style() {
+    for style in ["enum", "constEnum", "literal", "inlineLiteral", "asConst"] {
+        let cfg = config(json!({
+            "plugins": {
+                "ts": { "enum": { "type": style, "constCasing": "pascalCase", "typeSuffix": "Value" } },
+                "faker": true, "msw": { "parser": "faker" }, "zod": true
+            }
+        }));
+        let files = files(
+            &[&TsPlugin, &FakerPlugin, &MswPlugin, &ZodPlugin],
+            &spec(TINY),
+            &cfg,
+        );
+        assert_imports_resolve(&files, &["factories.ts", "handlers.ts", "zod.ts"]);
+    }
+}
+
+#[test]
+fn inline_operation_types_are_written_where_factories_handlers_and_the_client_use_them() {
+    let cfg = config(json!({
+        "plugins": {
+            "ts": { "operations": "inline" },
+            "faker": true, "msw": { "parser": "faker" }, "client": true
+        }
+    }));
+    let files = files(
+        &[&TsPlugin, &FakerPlugin, &MswPlugin, &ClientPlugin],
+        &spec(TINY),
+        &cfg,
+    );
+    let (types, factories, handlers, client) = (
+        &files["types.ts"],
+        &files["factories.ts"],
+        &files["handlers.ts"],
+        &files["clients/createPet.ts"],
+    );
+    assert!(!types.contains("CreatePet"), "{types}");
+    assert!(
+        factories.contains("\ntype CreatePetStatus201 = Pet;")
+            && factories.contains("\ntype CreatePetBody = {"),
+        "{factories}"
+    );
+    assert!(
+        handlers.contains("\ntype CreatePetStatus201 = Pet;") && handlers.contains("  Pet,\n"),
+        "{handlers}"
+    );
+    assert!(
+        client
+            .contains("import type { Pet, AccountTypeEnumKey, AdditivesEnumKey } from '../types';")
+            && client.contains("\ntype CreatePetOptions = {")
+            && client.contains("\ntype CreatePetResponses = {"),
+        "{client}"
     );
     assert_imports_resolve(&files, &["factories.ts", "handlers.ts"]);
 }

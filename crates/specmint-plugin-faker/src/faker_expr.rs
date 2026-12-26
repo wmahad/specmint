@@ -6,7 +6,7 @@ use specmint::adapter::{
     SchemaNode, fixed_values,
 };
 use specmint::cycles::{CycleKind, Cycles, resolve_ref_name, schema_is_array};
-use specmint::naming::{Naming, property_key, quote, regex_literal};
+use specmint::naming::{Naming, object_key, property_key, quote, regex_literal};
 use specmint_plugin_ts::{SchemaTypeNames, TagType};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -132,7 +132,14 @@ pub fn faker_expr(
                 _ if literals.is_empty() => "undefined as never".into(),
                 Some(path) => {
                     let type_name = path.as_str();
-                    format!("faker.helpers.arrayElement([{literals}] as Array<{type_name}>)")
+                    let union = values
+                        .iter()
+                        .map(EnumValue::literal)
+                        .collect::<Vec<_>>()
+                        .join(" | ");
+                    format!(
+                        "faker.helpers.arrayElement([{literals}] as Array<Extract<{type_name}, {union}>>)"
+                    )
                 }
                 None => format!("faker.helpers.arrayElement([{literals}])"),
             }
@@ -211,7 +218,7 @@ fn object_property_entry(
     schemas: &SchemaMap,
     ctx: FakerCtx<'_>,
 ) -> String {
-    let key = property_key(prop);
+    let key = object_key(prop);
     let prop_path = ctx.type_path.map(|p| p.property(prop));
     let ctx = ctx.with_type(prop_path.as_ref());
     let kind = match ctx.root_schema {
@@ -350,7 +357,7 @@ fn tag_entry(
     };
     Some(TagEntry::Set(format!(
         "{}: {} as {cast}",
-        property_key(property),
+        object_key(property),
         value.literal()
     )))
 }

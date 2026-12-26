@@ -1,6 +1,7 @@
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
+use indexmap::IndexSet;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -15,12 +16,13 @@ use specmint::config::{
 use specmint::error::{Error, Result};
 use specmint::naming::{
     AffixNames, AffixOverride, Declaration, Naming, Scope, Slot, apply_affix_rule_with_suffix,
-    property_key, quote,
+    object_key, property_key, quote,
 };
 use specmint::plugin::{OutputFile, Plugin, PluginContext};
 use specmint::write::{import_between, import_specifier};
 use specmint_plugin_ts::{
-    OperationTypeNames, OperationTypes, TsOptions, blob_schema_names, shared_binary_types,
+    LocalOperationTypes, OperationTypeNames, OperationTypes, TsOptions, blob_schema_names,
+    shared_binary_types,
 };
 
 pub struct ClientPlugin;
@@ -217,6 +219,18 @@ fn generated_operations<'t, 'a>(
         .filter(|(_, types)| !cannot_be_fetched(types.operation()))
 }
 
+fn file_types<'t>(types: &'t OperationTypeNames<'_>) -> Vec<(&'t str, Slot)> {
+    let own = [types.options_name(), types.responses_name()]
+        .map(|type_name| (type_name.name.as_str(), type_name.slot.clone()));
+    let headers = types
+        .operation()
+        .responses
+        .keys()
+        .filter_map(|code| types.response_headers(code))
+        .map(|name| (name, Slot::Reserved));
+    own.into_iter().chain(headers).collect()
+}
+
 impl ClientOptions {
     pub fn from_config(config: &Config) -> Result<Self> {
         let options: Self = config.plugins.section_or_default(ClientPlugin.name())?;
@@ -395,6 +409,7 @@ impl Plugin for ClientPlugin {
                 .map(|name| Declaration::new(barrel.clone(), name, Slot::Reserved)),
         );
         let operation_types = OperationTypes::new(ctx.naming, ctx.spec);
+        let ts = TsOptions::from_config(ctx.config)?;
         for (index, types) in generated_operations(&operation_types) {
             let name = names.declared(ctx.naming, index, &types.operation().operation_id);
             let slot = function_slot(index);
@@ -402,20 +417,19 @@ impl Plugin for ClientPlugin {
             declarations.push(Declaration::new(barrel.clone(), &name, slot.clone()));
             declarations.push(Declaration::new(file_names.clone(), &name, slot.clone()));
             declarations.push(Declaration::new(file.clone(), &name, slot));
-            declarations.extend(
-                types
-                    .operation()
-                    .responses
-                    .keys()
-                    .filter_map(|code| types.response_headers(code))
-                    .map(|headers| Declaration::new(file.clone(), headers, Slot::Reserved)),
-            );
-            for type_name in [types.options_name(), types.responses_name()] {
-                declarations.push(Declaration::new(
-                    file.clone(),
-                    &type_name.name,
-                    type_name.slot.clone(),
-                ));
+            let used = file_types(types);
+            let local = ts.local_operation_types(
+                ctx.naming,
+                ctx.spec,
+                &operation_types,
+                used.iter().map(|(name, _)| *name),
+            )?;
+            let declared = local
+                .declared
+                .iter()
+                .map(|type_name| (type_name.name.clone(), type_name.slot.clone()));
+            for (type_name, type_slot) in local.imports(used).chain(declared) {
+                declarations.push(Declaration::new(file.clone(), type_name, type_slot));
             }
         }
         Ok(declarations)
@@ -505,7 +519,8 @@ impl Plugin for ClientPlugin {
             contents: render_config(output, &options, &forms),
         });
 
-        let ts_file = TsOptions::from_config(ctx.config)?.output.path;
+        let ts = TsOptions::from_config(ctx.config)?;
+        let ts_file = ts.output.path.clone();
         let names = options.function_names()?;
         let operation_types = OperationTypes::new(ctx.naming, ctx.spec);
         let mut barrel = String::new();
@@ -518,6 +533,12 @@ impl Plugin for ClientPlugin {
                 "export {{ {name} }} from {};",
                 quote(&import_between(output, &index, &file))
             );
+            let local = ts.local_operation_types(
+                ctx.naming,
+                ctx.spec,
+                &operation_types,
+                file_types(types).iter().map(|(name, _)| *name),
+            )?;
             let contents = render_operation(
                 types,
                 &OperationRender {
@@ -527,6 +548,7 @@ impl Plugin for ClientPlugin {
                     return_type: options.return_type,
                     throw_on_error_default: options.throw_on_error_default,
                     schemes: &ctx.spec.security_schemes,
+                    local: &local,
                 },
             );
             files.push(OutputFile {
@@ -890,6 +912,7 @@ struct OperationRender<'a> {
     return_type: ClientReturnType,
     throw_on_error_default: bool,
     schemes: &'a SecuritySchemes,
+    local: &'a LocalOperationTypes,
 }
 
 fn render_operation(types: &OperationTypeNames<'_>, render: &OperationRender<'_>) -> String {
@@ -916,12 +939,6 @@ fn render_operation(types: &OperationTypeNames<'_>, render: &OperationRender<'_>
             .map(|(code, name)| format!("{}: {name}", property_key(&code.to_ascii_lowercase())))
             .collect();
         let _ = write!(type_arguments, ", {{ {} }}", entries.join("; "));
-    }
-    let mut type_imports = vec![options_type, responses];
-    for (_, name) in &headers {
-        if !type_imports.contains(name) {
-            type_imports.push(name);
-        }
     }
     let result = format!("RequestResult<{type_arguments}>");
     let call = format!("apiClient<{type_arguments}>({{");
@@ -965,12 +982,19 @@ fn render_operation(types: &OperationTypeNames<'_>, render: &OperationRender<'_>
         variant.type_imports.join(", "),
         quote(render.runtime)
     );
-    let _ = writeln!(
-        out,
-        "import type {{ {} }} from {};",
-        type_imports.join(", "),
-        quote(render.ts_file)
-    );
+    let type_imports: IndexSet<String> = render
+        .local
+        .imports(file_types(types))
+        .map(|(name, _)| name)
+        .collect();
+    if !type_imports.is_empty() {
+        let _ = writeln!(
+            out,
+            "import type {{ {} }} from {};",
+            Vec::from_iter(type_imports).join(", "),
+            quote(render.ts_file)
+        );
+    }
     let _ = writeln!(
         out,
         "import {{ {} }} from {};",
@@ -978,6 +1002,7 @@ fn render_operation(types: &OperationTypeNames<'_>, render: &OperationRender<'_>
         quote(render.runtime)
     );
     out.push('\n');
+    out.push_str(&render.local.source);
     let _ = writeln!(
         out,
         "export function {name}<ThrowOnError extends boolean = {fallback}>("
@@ -1048,7 +1073,7 @@ fn encoding_entry(property: &str, encoding: &BodyEncoding) -> Option<String> {
     .into_iter()
     .flatten()
     .collect();
-    (!parts.is_empty()).then(|| format!("{}: {{ {} }}", property_key(property), parts.join(", ")))
+    (!parts.is_empty()).then(|| format!("{}: {{ {} }}", object_key(property), parts.join(", ")))
 }
 
 fn encodings(operation: &OperationNode) -> Vec<String> {
@@ -1099,7 +1124,7 @@ fn styles(parameters: &[ParameterNode], encodings: &[String]) -> Option<String> 
                         .collect(),
                     };
                     (!parts.is_empty())
-                        .then(|| format!("{}: {{ {} }}", property_key(&p.name), parts.join(", ")))
+                        .then(|| format!("{}: {{ {} }}", object_key(&p.name), parts.join(", ")))
                 })
                 .collect();
             (!items.is_empty())

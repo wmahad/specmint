@@ -140,11 +140,11 @@ fn ts_names_each_enum_it_writes_as_an_as_const_object_because_a_typescript_enum_
         ]
     );
     assert_eq!(
-        enum_warnings("literal", None),
-        [format!(
-            "inline enum on operation `findThings` parameter `on` {because}"
-        )]
+        enum_warnings("constEnum", None),
+        enum_warnings("enum", None)
     );
+    assert!(enum_warnings("literal", None).is_empty());
+    assert!(enum_warnings("inlineLiteral", None).is_empty());
     assert!(enum_warnings("asConst", None).is_empty());
     assert!(enum_warnings("enum", Some(&["zod"])).is_empty());
 }
