@@ -98,13 +98,13 @@ fn reference(schema: &SchemaNode) -> &str {
 }
 
 #[test]
-fn defaults_follow_kubb_except_integer_and_unknown_types() {
+fn defaults_follow_kubb_except_integer_type() {
     let options = AdapterConfig::default();
     let mapping = options.type_mapping();
     assert_eq!(mapping.date, DateType::String);
     assert_eq!(mapping.integer, IntegerType::Number);
-    assert_eq!(mapping.unknown, UnknownType::Any);
-    assert_eq!(mapping.empty_schema, UnknownType::Any);
+    assert_eq!(mapping.unknown, UnknownType::Unknown);
+    assert_eq!(mapping.empty_schema, UnknownType::Unknown);
 }
 
 #[test]

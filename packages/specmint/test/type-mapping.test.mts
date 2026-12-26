@@ -546,3 +546,24 @@ paths:
   assert.match(output, /a_b/);
   assert.match(output, /adapter\.contentType/);
 });
+
+test("client validation checks revived values, large integers included", async () => {
+  const { server, port } = await listen(() => ({ status: 200, body: `{"at":"2024-01-02T03:04:05Z","id":9007199254740993,"count":3}` }));
+  try {
+    const project = specProject(
+      "validated",
+      strictSpec
+        .replace("info:", `servers: [{ url: "http://127.0.0.1:${port}" }]\ninfo:`)
+        .replace("maybe: {", "count: { type: integer }\n        maybe: {"),
+    );
+    generate(project, { dateType: "date", integerType: "bigint", server: {} }, { ts: true, zod: true, client: { validator: "zod" } });
+    typecheck(tsFiles(path.join(project, "gen")));
+    const clients = await load(project, "clients/index.ts");
+    const { data } = await clients.getA();
+    assert.ok(data.at instanceof Date);
+    assert.equal(data.id, hasSource ? 9007199254740993n : 9007199254740992n);
+    assert.equal(data.count, 3);
+  } finally {
+    server.close();
+  }
+});

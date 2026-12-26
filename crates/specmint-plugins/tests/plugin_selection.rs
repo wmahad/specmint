@@ -247,3 +247,28 @@ fn a_plugin_value_that_is_not_a_switch_or_options_says_what_is_accepted() {
         "config: plugins.ts: expected true, false or an options object, got \"yes\""
     );
 }
+
+#[test]
+fn a_client_validator_with_zod_off_names_both_fixes() {
+    assert_eq!(
+        error(json!({ "plugins": { "ts": true, "client": { "validator": "zod" } } })),
+        "plugin[client]: needs the `zod` plugin, which is off. \
+         Switch on `zod`, or set plugins.client.validator to false."
+    );
+}
+
+#[test]
+fn a_client_validator_runs_the_client_after_zod() {
+    let cfg = config(json!({ "plugins": {
+        "client": { "validator": { "response": "zod" } },
+        "zod": true,
+        "ts": true
+    } }));
+    assert_eq!(select(&cfg, None, None).unwrap(), ["ts", "zod", "client"]);
+}
+
+#[test]
+fn a_client_without_a_validator_runs_without_zod() {
+    let cfg = config(json!({ "plugins": { "ts": true, "client": { "validator": false } } }));
+    assert_eq!(select(&cfg, None, None).unwrap(), ["ts", "client"]);
+}
