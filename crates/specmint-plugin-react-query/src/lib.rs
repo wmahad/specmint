@@ -9,17 +9,20 @@ use specmint::error::Result;
 use specmint::naming::{Declaration, quote};
 use specmint::plugin::{OutputFile, Plugin, PluginContext};
 use specmint::write::import_between;
-use specmint_hooks::{HookCore, HookKind, HookOperation, HookSettings, MethodGroupSetting};
+use specmint_hooks::{
+    CLIENT_TYPES, HookCore, HookKind, HookOperation, HookSettings, MethodGroupSetting,
+};
 use specmint_plugin_client::ClientReturnType;
 
 pub struct ReactQueryPlugin;
 
 const IMPORT_PATH: &str = "@tanstack/react-query";
 
-const QUERY_IMPORTS: [&str; 5] = [
+const QUERY_IMPORTS: [&str; 6] = [
     "queryOptions",
     "useQuery",
     "QueryClient",
+    "QueryKey",
     "UseQueryOptions",
     "UseQueryResult",
 ];
@@ -32,6 +35,8 @@ const MUTATION_IMPORTS: [&str; 5] = [
     "UseMutationResult",
 ];
 
+const GLOBALS: [&str; 1] = ["Error"];
+
 const LOCALS: [&str; 10] = [
     "options",
     "hookOptions",
@@ -42,10 +47,10 @@ const LOCALS: [&str; 10] = [
     "queryConfig",
     "mutationConfig",
     "factory",
-    "Error",
+    "queryKey",
 ];
 
-const TYPE_PARAMETERS: [&str; 2] = ["TData", "TContext"];
+const TYPE_PARAMETERS: [&str; 3] = ["TData", "TQueryKey", "TContext"];
 
 const CLIENT_CONFIG: &str = "Omit<Options<Record<never, never>>, 'throwOnError' | 'contentType'>";
 
@@ -98,6 +103,7 @@ fn reserved() -> Vec<&'static str> {
         .iter()
         .chain(&MUTATION_IMPORTS)
         .chain(&LOCALS)
+        .chain(&GLOBALS)
         .chain(&TYPE_PARAMETERS)
         .copied()
         .collect()
@@ -167,7 +173,6 @@ impl Plugin for ReactQueryPlugin {
                 operation: &operation,
                 hooks: options.hooks,
                 return_type: core.client.return_type,
-                import_path: import_path(&core, operation.kind),
                 client: import_between(output, &file, &core.client_barrel),
                 ts_file: import_between(output, &file, &core.ts_file),
             };
@@ -184,22 +189,10 @@ impl Plugin for ReactQueryPlugin {
     }
 }
 
-fn import_path(core: &HookCore<'_>, kind: HookKind) -> String {
-    let group = match kind {
-        HookKind::Query => &core.settings.query,
-        HookKind::Mutation => &core.settings.mutation,
-    };
-    group
-        .as_ref()
-        .map(|group| group.import_path.clone())
-        .unwrap_or_else(|| IMPORT_PATH.to_string())
-}
-
 struct Render<'r, 't, 'a> {
     operation: &'r HookOperation<'t, 'a>,
     hooks: bool,
     return_type: ClientReturnType,
-    import_path: String,
     client: String,
     ts_file: String,
 }
@@ -209,7 +202,12 @@ impl Render<'_, '_, '_> {
         let kind = self.operation.kind;
         let (types, values): (&[&str], &[&str]) = match (kind, self.hooks) {
             (HookKind::Query, true) => (
-                &["QueryClient", "UseQueryOptions", "UseQueryResult"],
+                &[
+                    "QueryClient",
+                    "QueryKey",
+                    "UseQueryOptions",
+                    "UseQueryResult",
+                ],
                 &["queryOptions", "useQuery"],
             ),
             (HookKind::Query, false) => (&[], &["queryOptions"]),
@@ -219,7 +217,7 @@ impl Render<'_, '_, '_> {
             ),
             (HookKind::Mutation, false) => (&[], &["mutationOptions"]),
         };
-        let library = quote(&self.import_path);
+        let library = quote(&self.operation.import_path);
         let client = quote(&self.client);
         let mut out = String::new();
         if !types.is_empty() {
@@ -231,7 +229,8 @@ impl Render<'_, '_, '_> {
         }
         let _ = writeln!(
             out,
-            "import type {{ Options, ResponseErrorOf, UnwrappedResult }} from {client};"
+            "import type {{ {} }} from {client};",
+            CLIENT_TYPES.join(", ")
         );
         let _ = writeln!(
             out,
@@ -292,7 +291,7 @@ impl Render<'_, '_, '_> {
         }
         let _ = write!(
             out,
-            "\nexport function {}<TData = {data}>(\n  {},\n  hookOptions: {{\n    query?: Partial<Omit<UseQueryOptions<{data}, {error}, TData, {key}>, 'queryKey' | 'queryFn'>> & {{ client?: QueryClient }};\n    client?: {CLIENT_CONFIG};\n  }} = {{}},\n): UseQueryResult<TData, {error}> & {{ queryKey: {key} }} {{\n",
+            "\nexport function {}<TData = {data}, TQueryKey extends QueryKey = {key}>(\n  {},\n  hookOptions: {{\n    query?: Partial<Omit<UseQueryOptions<{data}, {error}, TData, TQueryKey>, 'queryFn'>> & {{ client?: QueryClient }};\n    client?: {CLIENT_CONFIG};\n  }} = {{}},\n): UseQueryResult<TData, {error}> & {{ queryKey: TQueryKey }} {{\n",
             names.hook,
             operation.options_parameter("options", &options)
         );
@@ -305,7 +304,11 @@ impl Render<'_, '_, '_> {
             names.query_options
         );
         out.push_str(
-            "  return Object.assign(useQuery({ ...factory, ...queryConfig }, queryClient), { queryKey: factory.queryKey });\n}\n",
+            "  const queryKey = (queryConfig.queryKey ?? factory.queryKey) as TQueryKey;\n",
+        );
+        let _ = writeln!(
+            out,
+            "  return Object.assign(useQuery({{ ...factory, ...queryConfig, queryKey }} as UseQueryOptions<{data}, {error}, TData, TQueryKey>, queryClient), {{ queryKey }});\n}}"
         );
     }
 
@@ -345,7 +348,7 @@ impl Render<'_, '_, '_> {
         }
         let _ = write!(
             out,
-            "\nexport function {}<TContext = unknown>(\n  hookOptions: {{\n    mutation?: Omit<UseMutationOptions<{data}, {error}, {variables}, TContext>, 'mutationKey' | 'mutationFn'> & {{ client?: QueryClient }};\n    client?: {CLIENT_CONFIG};\n  }} = {{}},\n): UseMutationResult<{data}, {error}, {variables}, TContext> {{\n",
+            "\nexport function {}<TContext = unknown>(\n  hookOptions: {{\n    mutation?: Omit<UseMutationOptions<{data}, {error}, {variables}, TContext>, 'mutationFn'> & {{ client?: QueryClient }};\n    client?: {CLIENT_CONFIG};\n  }} = {{}},\n): UseMutationResult<{data}, {error}, {variables}, TContext> {{\n",
             names.hook
         );
         out.push_str(
@@ -353,14 +356,14 @@ impl Render<'_, '_, '_> {
         );
         let _ = writeln!(
             out,
-            "  return useMutation({{ ...{}<TContext>(config), ...mutationConfig }}, queryClient);\n}}",
-            names.mutation_options
+            "  return useMutation({{ ...{}<TContext>(config), ...mutationConfig, mutationKey: mutationConfig.mutationKey ?? {}() }}, queryClient);\n}}",
+            names.mutation_options, names.mutation_key
         );
     }
 }
 
 fn async_keyword(return_type: ClientReturnType) -> &'static str {
-    if HookOperation::client_call_is_async(return_type) {
+    if return_type.client_call_is_async() {
         "async "
     } else {
         ""

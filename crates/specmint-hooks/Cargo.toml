@@ -3,7 +3,7 @@ name = "specmint-hooks"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "The core every query hook plugin builds on: which operations are queries or mutations, their keys, names and client calls"
+description = "The core every hook plugin builds on: which operations are queries or mutations, their keys, names and client calls"
 license.workspace = true
 publish.workspace = true
 
@@ -15,5 +15,4 @@ specmint-plugin-client.workspace = true
 specmint-plugin-ts.workspace = true
 
 [dev-dependencies]
-serde_json.workspace = true
 specmint = { workspace = true, features = ["testing"] }

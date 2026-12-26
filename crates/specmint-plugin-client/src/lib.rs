@@ -19,7 +19,7 @@ use specmint::naming::{
     object_key, property_key, quote,
 };
 use specmint::plugin::{OutputFile, Plugin, PluginContext};
-use specmint::write::{import_between, import_specifier};
+use specmint::write::{file_in, import_between, import_specifier};
 use specmint_plugin_ts::{
     LocalOperationTypes, OperationTypeNames, OperationTypes, TsOptions, blob_schema_names,
     shared_binary_types,
@@ -143,6 +143,12 @@ pub enum ClientReturnType {
     Plain,
 }
 
+impl ClientReturnType {
+    pub fn client_call_is_async(self) -> bool {
+        !matches!(self, Self::Data)
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ClientOptions {
@@ -253,12 +259,7 @@ impl ClientOptions {
     }
 
     pub fn file(&self, name: &str) -> String {
-        let dir = self.output.path.trim_end_matches('/');
-        if dir.is_empty() || dir == "." {
-            name.to_string()
-        } else {
-            format!("{dir}/{name}")
-        }
+        file_in(&self.output.path, name)
     }
 }
 

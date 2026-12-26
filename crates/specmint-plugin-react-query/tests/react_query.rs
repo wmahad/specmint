@@ -162,32 +162,33 @@ fn hooks_wrap_the_factories_only_when_switched_on() {
     let files = generate(PETSTORE, json!({ "hooks": true }));
     let query = &files["hooks/getPetById.ts"];
     assert!(query.starts_with(
-        "import type { QueryClient, UseQueryOptions, UseQueryResult } from '@tanstack/react-query';\n"
+        "import type { QueryClient, QueryKey, UseQueryOptions, UseQueryResult } from '@tanstack/react-query';\n"
     ));
     assert!(query.contains("import { queryOptions, useQuery } from '@tanstack/react-query';\n"));
     assert!(query.ends_with(
-        "export function useGetPetById<TData = UnwrappedResult<GetPetByIdResponses>>(
+        "export function useGetPetById<TData = UnwrappedResult<GetPetByIdResponses>, TQueryKey extends QueryKey = GetPetByIdQueryKey>(
   options: Options<GetPetByIdOptions>,
   hookOptions: {
-    query?: Partial<Omit<UseQueryOptions<UnwrappedResult<GetPetByIdResponses>, ResponseErrorOf<GetPetByIdResponses> | Error, TData, GetPetByIdQueryKey>, 'queryKey' | 'queryFn'>> & { client?: QueryClient };
+    query?: Partial<Omit<UseQueryOptions<UnwrappedResult<GetPetByIdResponses>, ResponseErrorOf<GetPetByIdResponses> | Error, TData, TQueryKey>, 'queryFn'>> & { client?: QueryClient };
     client?: Omit<Options<Record<never, never>>, 'throwOnError' | 'contentType'>;
   } = {},
-): UseQueryResult<TData, ResponseErrorOf<GetPetByIdResponses> | Error> & { queryKey: GetPetByIdQueryKey } {
+): UseQueryResult<TData, ResponseErrorOf<GetPetByIdResponses> | Error> & { queryKey: TQueryKey } {
   const { query: { client: queryClient, ...queryConfig } = {}, client: config } = hookOptions;
   const factory = getPetByIdQueryOptions<TData>({ ...config, ...options });
-  return Object.assign(useQuery({ ...factory, ...queryConfig }, queryClient), { queryKey: factory.queryKey });
+  const queryKey = (queryConfig.queryKey ?? factory.queryKey) as TQueryKey;
+  return Object.assign(useQuery({ ...factory, ...queryConfig, queryKey } as UseQueryOptions<UnwrappedResult<GetPetByIdResponses>, ResponseErrorOf<GetPetByIdResponses> | Error, TData, TQueryKey>, queryClient), { queryKey });
 }
 "
     ));
     assert!(files["hooks/addPet.ts"].ends_with(
         "export function useAddPet<TContext = unknown>(
   hookOptions: {
-    mutation?: Omit<UseMutationOptions<UnwrappedResult<AddPetResponses>, ResponseErrorOf<AddPetResponses> | Error, AddPetOptions, TContext>, 'mutationKey' | 'mutationFn'> & { client?: QueryClient };
+    mutation?: Omit<UseMutationOptions<UnwrappedResult<AddPetResponses>, ResponseErrorOf<AddPetResponses> | Error, AddPetOptions, TContext>, 'mutationFn'> & { client?: QueryClient };
     client?: Omit<Options<Record<never, never>>, 'throwOnError' | 'contentType'>;
   } = {},
 ): UseMutationResult<UnwrappedResult<AddPetResponses>, ResponseErrorOf<AddPetResponses> | Error, AddPetOptions, TContext> {
   const { mutation: { client: queryClient, ...mutationConfig } = {}, client: config } = hookOptions;
-  return useMutation({ ...addPetMutationOptions<TContext>(config), ...mutationConfig }, queryClient);
+  return useMutation({ ...addPetMutationOptions<TContext>(config), ...mutationConfig, mutationKey: mutationConfig.mutationKey ?? addPetMutationKey() }, queryClient);
 }
 "
     ));
@@ -283,6 +284,57 @@ fn skipped_operations_are_reported_and_get_no_files() {
             "the client writes no function for the TRACE operation traceThings, so reactQuery writes nothing for it",
             "streamEvents streams its response as text/event-stream, which a query or mutation cannot hold as one value, so reactQuery writes nothing for it; call its client function instead",
         ]
+    );
+}
+
+const SHARED_KEYS: &str = r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths:
+  /a:
+    get:
+      operationId: readA
+      responses:
+        "200": { description: ok }
+    post:
+      operationId: searchA
+      responses:
+        "200": { description: ok }
+    put:
+      operationId: replaceA
+      responses:
+        "200": { description: ok }
+    delete:
+      operationId: removeA
+      responses:
+        "200": { description: ok }
+  /a/{id}:
+    delete:
+      operationId: removeOne
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses:
+        "200": { description: ok }
+"##;
+
+#[test]
+fn operations_of_one_kind_whose_keys_look_the_same_are_reported() {
+    assert_eq!(
+        warnings(
+            SHARED_KEYS,
+            json!({ "query": { "methods": ["GET", "POST"] } })
+        ),
+        [
+            "readA and searchA have the same reactQuery query key for '/a', since keys carry no method, so they can share one cache entry",
+            "replaceA and removeA have the same reactQuery mutation key for '/a', since keys carry no method, so filtering or setting defaults by that key matches all of them",
+        ]
+    );
+    assert!(
+        warnings(
+            SHARED_KEYS,
+            json!({ "mutation": false, "query": { "methods": ["GET"] } })
+        )
+        .iter()
+        .all(|warning| !warning.contains("same reactQuery"))
     );
 }
 

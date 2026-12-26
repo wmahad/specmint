@@ -99,6 +99,11 @@ export function Component(): void {
   add.mutate({ body: { name: "Rex", photoUrls: [] } });
   useDeletePet().mutate({ path: { petId: 1 }, headers: { api_key: "k" } });
 
+  const keyed = useGetPetById({ path: { petId: 1 } }, { query: { queryKey: ["tenant", 1] as const } });
+  const tenantKey: readonly ["tenant", 1] = keyed.queryKey;
+  useAddPet({ mutation: { mutationKey: ["tenant", "addPet"] } });
+  void tenantKey;
+
   // @ts-expect-error
   getPetByIdQueryOptions();
   // @ts-expect-error
@@ -238,6 +243,18 @@ test("useQuery, useMutation and the generated hooks fetch through the client in 
   assert.deepEqual(keys, [{ body: { name: "Ada", photoUrls: [] } }]);
   assert.equal(client.getMutationCache().findAll({ mutationKey: hooks.addPetMutationKey() }).length, 2);
 
+  const tenantQuery = testing.renderHook(
+    () => hooks.useGetPetById({ path: { petId: 1 } }, { query: { queryKey: ["tenant", 1] } }),
+    { wrapper },
+  );
+  await testing.waitFor(() => assert.equal(tenantQuery.result.current.isSuccess, true));
+  assert.deepEqual(tenantQuery.result.current.queryKey, ["tenant", 1]);
+  assert.deepEqual(client.getQueryData(["tenant", 1]), { id: 1, name: "Rex", photoUrls: [] });
+
+  const tenantMutation = testing.renderHook(() => hooks.useAddPet({ mutation: { mutationKey: ["tenant", "addPet"] } }), { wrapper });
+  await testing.act(() => tenantMutation.result.current.mutateAsync({ body: { name: "Bo", photoUrls: [] } }));
+  assert.equal(client.getMutationCache().findAll({ mutationKey: ["tenant", "addPet"] }).length, 1);
+
   assert.deepEqual(
     seen.map(({ method, url, body }) => `${method} ${url} ${body}`.trim()),
     [
@@ -245,6 +262,8 @@ test("useQuery, useMutation and the generated hooks fetch through the client in 
       'POST https://petstore.test/api/pet {"name":"Tom","photoUrls":[]}',
       "GET https://other.test/v2/pet/2",
       'POST https://petstore.test/api/pet {"name":"Ada","photoUrls":[]}',
+      "GET https://petstore.test/api/pet/1",
+      'POST https://petstore.test/api/pet {"name":"Bo","photoUrls":[]}',
     ],
   );
   client.clear();

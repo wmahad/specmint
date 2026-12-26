@@ -6,20 +6,21 @@ use specmint::config::{AffixNamingRule, CaseStyle};
 use specmint::error::{Error, Result};
 use specmint::naming::{Declaration, Naming, Scope, Slot, apply_affix_rule_with_suffix, quote};
 use specmint::plugin::PluginContext;
+use specmint::write::file_in;
 use specmint_plugin_client::{
     ClientOptions, ClientReturnType, cannot_be_fetched, function_slot, options_required, sends_body,
 };
 use specmint_plugin_ts::{OperationTypeNames, OperationTypes, TsOptions};
 
-pub const DEFAULT_QUERY_METHODS: [&str; 1] = ["GET"];
+const DEFAULT_QUERY_METHODS: [&str; 1] = ["GET"];
 
-pub const DEFAULT_MUTATION_METHODS: [&str; 4] = ["POST", "PUT", "PATCH", "DELETE"];
+const DEFAULT_MUTATION_METHODS: [&str; 4] = ["POST", "PUT", "PATCH", "DELETE"];
 
 const HTTP_METHODS: [&str; 8] = [
     "GET", "PUT", "POST", "DELETE", "OPTIONS", "HEAD", "PATCH", "TRACE",
 ];
 
-pub const STREAMING_MEDIA_TYPES: [&str; 3] = [
+const STREAMING_MEDIA_TYPES: [&str; 3] = [
     "text/event-stream",
     "application/x-ndjson",
     "application/jsonl",
@@ -99,30 +100,27 @@ impl HookSettings {
     }
 
     pub fn kind_of(&self, operation: &OperationNode) -> Option<HookKind> {
-        let listed = |group: &Option<MethodGroup>| {
-            group.as_ref().is_some_and(|group| {
+        self.group_of(operation).map(|(kind, _)| kind)
+    }
+
+    fn group_of(&self, operation: &OperationNode) -> Option<(HookKind, &MethodGroup)> {
+        fn listed<'g>(group: &'g Option<MethodGroup>, method: &str) -> Option<&'g MethodGroup> {
+            group.as_ref().filter(|group| {
                 group
                     .methods
                     .iter()
-                    .any(|method| method.eq_ignore_ascii_case(&operation.method))
+                    .any(|listed| listed.eq_ignore_ascii_case(method))
             })
-        };
-        if listed(&self.query) {
-            Some(HookKind::Query)
-        } else if listed(&self.mutation) {
-            Some(HookKind::Mutation)
-        } else {
-            None
         }
+        listed(&self.query, &operation.method)
+            .map(|group| (HookKind::Query, group))
+            .or_else(|| {
+                listed(&self.mutation, &operation.method).map(|group| (HookKind::Mutation, group))
+            })
     }
 
     pub fn file(&self, name: &str) -> String {
-        let dir = self.output_path.trim_end_matches('/');
-        if dir.is_empty() || dir == "." {
-            name.to_string()
-        } else {
-            format!("{dir}/{name}")
-        }
+        file_in(&self.output_path, name)
     }
 
     pub fn barrel(&self) -> String {
@@ -234,6 +232,7 @@ pub struct HookOperation<'t, 'a> {
     pub index: usize,
     pub types: &'t OperationTypeNames<'a>,
     pub kind: HookKind,
+    pub import_path: String,
     pub client_function: String,
     pub options_required: bool,
     pub names: HookNames,
@@ -269,24 +268,7 @@ impl HookOperation<'_, '_> {
     }
 
     pub fn key_url(&self) -> String {
-        let mut url = String::new();
-        let mut rest = self.operation().path.as_str();
-        while let Some((before, after)) = rest.split_once('{') {
-            url.push_str(before);
-            match after.split_once('}') {
-                Some((name, tail)) => {
-                    url.push(':');
-                    url.push_str(name);
-                    rest = tail;
-                }
-                None => {
-                    url.push('{');
-                    rest = after;
-                }
-            }
-        }
-        url.push_str(rest);
-        url
+        key_url(&self.operation().path)
     }
 
     fn has_parameters(&self, location: ParameterLocation) -> bool {
@@ -354,10 +336,27 @@ impl HookOperation<'_, '_> {
             ClientReturnType::Full | ClientReturnType::Plain => format!("(await {call}).data"),
         }
     }
+}
 
-    pub fn client_call_is_async(return_type: ClientReturnType) -> bool {
-        !matches!(return_type, ClientReturnType::Data)
+fn key_url(path: &str) -> String {
+    let mut url = String::new();
+    let mut rest = path;
+    while let Some((before, after)) = rest.split_once('{') {
+        url.push_str(before);
+        match after.split_once('}') {
+            Some((name, tail)) => {
+                url.push(':');
+                url.push_str(name);
+                rest = tail;
+            }
+            None => {
+                url.push('{');
+                rest = after;
+            }
+        }
     }
+    url.push_str(rest);
+    url
 }
 
 pub fn streaming_media_type(operation: &OperationNode) -> Option<String> {
@@ -382,17 +381,22 @@ pub fn streaming_media_type(operation: &OperationNode) -> Option<String> {
         .find(|essence| STREAMING_MEDIA_TYPES.contains(&essence.as_str()))
 }
 
-pub fn skip_reason(settings: &HookSettings, operation: &OperationNode) -> Option<Skip> {
+fn classify<'s>(
+    settings: &'s HookSettings,
+    operation: &OperationNode,
+) -> std::result::Result<(HookKind, &'s MethodGroup), Skip> {
     if cannot_be_fetched(operation) {
-        return Some(Skip::NoClientFunction);
+        return Err(Skip::NoClientFunction);
     }
-    if settings.kind_of(operation).is_none() {
-        return Some(Skip::NoMethodGroup);
+    let group = settings.group_of(operation).ok_or(Skip::NoMethodGroup)?;
+    match streaming_media_type(operation) {
+        Some(media_type) => Err(Skip::Streams(media_type)),
+        None => Ok(group),
     }
-    if let Some(media_type) = streaming_media_type(operation) {
-        return Some(Skip::Streams(media_type));
-    }
-    None
+}
+
+pub fn skip_reason(settings: &HookSettings, operation: &OperationNode) -> Option<Skip> {
+    classify(settings, operation).err()
 }
 
 pub struct HookCore<'a> {
@@ -424,16 +428,14 @@ impl<'a> HookCore<'a> {
         let mut out = Vec::new();
         for (index, types) in self.operation_types.iter().enumerate() {
             let operation = types.operation();
-            if skip_reason(&self.settings, operation).is_some() {
-                continue;
-            }
-            let Some(kind) = self.settings.kind_of(operation) else {
+            let Ok((kind, group)) = classify(&self.settings, operation) else {
                 continue;
             };
             out.push(HookOperation {
                 index,
                 types,
                 kind,
+                import_path: group.import_path.clone(),
                 client_function: functions.declared(self.naming, index, &operation.operation_id),
                 options_required: options_required(operation),
                 names: HookNames::new(
@@ -447,7 +449,8 @@ impl<'a> HookCore<'a> {
 
     pub fn warnings(&self) -> Vec<String> {
         let plugin = self.settings.plugin;
-        self.operations
+        let mut warnings: Vec<String> = self
+            .operations
             .iter()
             .filter_map(|operation| {
                 let id = &operation.operation_id;
@@ -463,6 +466,43 @@ impl<'a> HookCore<'a> {
                         "{id} streams its response as {media_type}, which a query or mutation cannot hold as one value, so {plugin} writes nothing for it; call its client function instead"
                     ),
                 })
+            })
+            .collect();
+        warnings.extend(self.shared_keys());
+        warnings
+    }
+
+    fn shared_keys(&self) -> Vec<String> {
+        let plugin = self.settings.plugin;
+        let mut keys: Vec<((HookKind, String), Vec<&str>)> = Vec::new();
+        for operation in self.operations {
+            let Ok((kind, _)) = classify(&self.settings, operation) else {
+                continue;
+            };
+            let key = (kind, key_url(&operation.path));
+            match keys.iter_mut().find(|(seen, _)| *seen == key) {
+                Some((_, ids)) => ids.push(&operation.operation_id),
+                None => keys.push((key, vec![&operation.operation_id])),
+            }
+        }
+        keys.into_iter()
+            .filter_map(|((kind, url), mut ids)| {
+                let last = ids.pop()?;
+                if ids.is_empty() {
+                    return None;
+                }
+                let names = format!("{} and {last}", ids.join(", "));
+                let (key, effect) = match kind {
+                    HookKind::Query => ("query key", "they can share one cache entry"),
+                    HookKind::Mutation => (
+                        "mutation key",
+                        "filtering or setting defaults by that key matches all of them",
+                    ),
+                };
+                Some(format!(
+                    "{names} have the same {plugin} {key} for {}, since keys carry no method, so {effect}",
+                    quote(&url)
+                ))
             })
             .collect()
     }
