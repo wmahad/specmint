@@ -17,7 +17,8 @@ const manifest = JSON.parse(readFileSync(path.join(packageDir, "package.json"), 
 };
 type Step = { name?: string; id?: string; uses?: string; with?: Record<string, unknown>; env?: Record<string, string>; run?: string };
 type Job = { if?: string; env?: Record<string, string>; strategy?: { matrix: { settings: Record<string, string>[] } }; steps: Step[] };
-const workflow = parse(readFileSync(path.join(packageDir, "..", "..", ".github", "workflows", "release.yml"), "utf8")) as {
+const github = path.join(packageDir, "..", "..", ".github");
+const workflow = parse(readFileSync(path.join(github, "workflows", "release.yml"), "utf8")) as {
   on: { pull_request: { paths: string[] } };
   env?: Record<string, string>;
   jobs: Record<string, Job>;
@@ -77,8 +78,36 @@ test("pull requests that change what is packaged or published run the release wo
     ".cargo/config.toml",
     ".github/workflows/release.yml",
     ".github/zig-requirements.txt",
+    ".github/actions/setup-js/action.yml",
+    ".github/actions/setup-rust/action.yml",
   ].filter((file) => !covered(file));
   assert.deepEqual(uncovered, []);
+});
+
+test("every workflow job sets up Node, pnpm and Rust through the shared actions", () => {
+  const shared = ["setup-js", "setup-rust"].flatMap((name) => {
+    const source = readFileSync(path.join(github, "actions", name, "action.yml"), "utf8");
+    assert.doesNotMatch(source, /secrets\./);
+    return (parse(source) as { runs: { steps: Step[] } }).runs.steps;
+  });
+  const wrapped = shared.flatMap((step) => step.uses?.split("@")[0] ?? []);
+  assert.deepEqual(sorted(wrapped), ["Swatinem/rust-cache", "actions/setup-node", "dtolnay/rust-toolchain", "pnpm/action-setup"]);
+  for (const step of shared.filter((candidate) => candidate.uses)) {
+    assert.match(step.uses ?? "", /@(stable|v\d+\.\d+\.\d+)$/);
+  }
+  for (const file of ["ci.yml", "release.yml"]) {
+    const { jobs } = parse(readFileSync(path.join(github, "workflows", file), "utf8")) as { jobs: Record<string, Job> };
+    for (const [name, { steps }] of Object.entries(jobs)) {
+      const repeated = steps.filter(
+        (step) => wrapped.includes(step.uses?.split("@")[0] ?? "") || step.run === "pnpm install --frozen-lockfile",
+      );
+      assert.deepEqual(repeated, [], `${file} job ${name} repeats a shared setup step`);
+      const local = steps.findIndex((step) => step.uses?.startsWith("./"));
+      if (local !== -1) {
+        assert.ok(steps.slice(0, local).some((step) => step.uses?.startsWith("actions/checkout@")), `${file} job ${name}`);
+      }
+    }
+  }
 });
 
 test("changesets/action is given its v2 input names", () => {

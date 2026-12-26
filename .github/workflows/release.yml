@@ -6,6 +6,7 @@ on:
   pull_request:
     paths:
       - .github/workflows/release.yml
+      - .github/actions/**
       - .github/zig-requirements.txt
       - .cargo/config.toml
       - packages/specmint/package.json
@@ -38,12 +39,7 @@ jobs:
       version: ${{ steps.manifest.outputs.version }}
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: pnpm/action-setup@v6.1.1
-      - uses: actions/setup-node@v7.2.0
-        with:
-          node-version: 22
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/setup-js
       - name: Read the version to release
         id: manifest
         run: echo "version=$(node -p "require('./packages/specmint/package.json').version")" >> "$GITHUB_OUTPUT"
@@ -118,17 +114,11 @@ jobs:
     runs-on: ${{ matrix.settings.host }}
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: pnpm/action-setup@v6.1.1
-      - uses: actions/setup-node@v7.2.0
-        with:
-          node-version: 22
-          cache: pnpm
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/setup-js
+      - uses: ./.github/actions/setup-rust
         with:
           targets: ${{ matrix.settings.target }},${{ matrix.settings.extra_target }}
-      - uses: Swatinem/rust-cache@v2.9.3
-        with:
-          key: ${{ matrix.settings.target }}
+          cache-key: ${{ matrix.settings.target }}
       - name: Install zig
         if: matrix.settings.flags == '-x'
         run: |
@@ -140,7 +130,6 @@ jobs:
         if: matrix.settings.flags == '-x'
         with:
           tool: cargo-zigbuild
-      - run: pnpm install --frozen-lockfile
       - name: Build the native addon
         shell: bash
         run: pnpm --filter specmint run build:native --target ${{ matrix.settings.build_target || matrix.settings.target }} ${{ matrix.settings.flags }}
@@ -180,12 +169,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: pnpm/action-setup@v6.1.1
-      - uses: actions/setup-node@v7.2.0
-        with:
-          node-version: 22
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/setup-js
       - uses: actions/download-artifact@v8.0.2
         with:
           pattern: bindings-*
@@ -261,19 +245,19 @@ jobs:
         with:
           name: tarballs
           path: tarballs
-      - uses: actions/setup-node@v7.2.0
+      - uses: ./.github/actions/setup-js
         if: ${{ !matrix.settings.image }}
         with:
-          node-version: 22
+          install: false
           architecture: ${{ matrix.settings.arch }}
       - name: Install the packed specmint and run it
         if: ${{ !matrix.settings.image }}
         shell: bash
         run: bash -c "$SMOKE"
-      - uses: actions/setup-node@v7.2.0
+      - uses: ./.github/actions/setup-js
         if: matrix.settings.extra_platform
         with:
-          node-version: 22
+          install: false
           architecture: ${{ matrix.settings.extra_arch }}
       - name: Install the packed specmint for the second platform and run it
         if: matrix.settings.extra_platform
@@ -295,9 +279,9 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-node@v7.2.0
+      - uses: ./.github/actions/setup-js
         with:
-          node-version: 22
+          install: false
           registry-url: https://registry.npmjs.org
       - uses: actions/download-artifact@v8.0.2
         with:
@@ -317,9 +301,9 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-node@v7.2.0
+      - uses: ./.github/actions/setup-js
         with:
-          node-version: 22
+          install: false
       - name: Tag the published commit and create its release
         shell: bash
         env:
