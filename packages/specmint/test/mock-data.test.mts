@@ -778,3 +778,82 @@ test("headers are set on every path, untyped blobs get a type, and every unusabl
     assert.match(stderr, warning);
   }
 });
+
+const followupSpec = `
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths:
+  /pet:
+    get:
+      operationId: getPet
+      responses:
+        "200":
+          description: ok
+          headers:
+            X-Beside:
+              schema: { type: string }
+              examples:
+                inline: { value: here }
+                remote: { externalValue: "https://example.com/a" }
+            X-Enum:
+              schema: { type: string, enum: [fallback] }
+              examples: { remote: { externalValue: "https://example.com/b" } }
+            X-Only:
+              schema: { type: string }
+              examples: { remote: { externalValue: "https://example.com/c" } }
+          content:
+            application/json:
+              schema: { oneOf: [{ $ref: "#/components/schemas/Cat" }, { $ref: "#/components/schemas/Dog" }] }
+              example: { bark: x, extra: 1 }
+components:
+  schemas:
+    Cat: { type: object, properties: { meow: { type: string } } }
+    Dog: { type: object, properties: { bark: { type: string } } }
+    Text:
+      type: object
+      required: [outside, control, tab, mixed, anchored]
+      properties:
+        outside: { type: string, pattern: "^[^ -~]{2}$" }
+        control: { type: string, pattern: "^[\\\\x01-\\\\x08]{3}$" }
+        tab: { type: string, pattern: "^a[\\\\t]{2}b$" }
+        mixed: { type: string, pattern: "^id-[^ -~]+$" }
+        anchored: { type: string, pattern: "a$b" }
+`;
+
+const followup = generate({ name: "followup", faker: { regexGenerator: "randexp" }, msw: { parser: "data" } }, followupSpec);
+
+test("randexp matches classes outside printable ASCII and warns about what it cannot match", async () => {
+  const { project, stderr } = followup;
+  assert.match(stderr, /Text\.properties\.anchored has the pattern `a\$b`, which randexp can't generate/);
+  assert.doesNotMatch(stderr, /properties\.(outside|control|tab|mixed) has the pattern/);
+  const factories = await import(pathToFileURL(path.join(project, "gen", "factories.ts")).href);
+  for (let index = 0; index < 50; index++) {
+    const text = factories.createText();
+    assert.match(text.outside, /^[^ -~]{2}$/);
+    assert.match(text.control, /^[\x01-\x08]{3}$/);
+    assert.match(text.tab, /^a\t{2}b$/);
+    assert.match(text.mixed, /^id-[^ -~]+$/);
+  }
+});
+
+test("a header externalValue warns beside a usable value, an enum fallback or nothing", () => {
+  const { stderr } = followup;
+  for (const [header, url, outcome] of [
+    ["X-Beside", "a", "handlers send another value"],
+    ["X-Enum", "b", "handlers send another value"],
+    ["X-Only", "c", "handlers don't set it"],
+  ]) {
+    assert.ok(
+      stderr.includes(`the ${header} header of the 200 response of getPet has an example that is only an externalValue (https://example.com/${url}), which handlers can't inline, so ${outcome}`),
+      stderr,
+    );
+  }
+  assert.doesNotMatch(stderr, /X-Only header of the 200 response of getPet has no example/);
+});
+
+test("a union example keeps the keys a member declares typed and spreads only the rest", () => {
+  const { project } = followup;
+  typecheck(project, tsFiles(path.join(project, "gen")));
+  const handlers = readFileSync(path.join(project, "gen", "handlers.ts"), "utf8");
+  assert.ok(handlers.includes('{"bark":"x",...{"extra":1}}'), handlers);
+});

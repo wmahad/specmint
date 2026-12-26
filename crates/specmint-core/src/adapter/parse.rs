@@ -800,6 +800,29 @@ fn example_values(
     values
 }
 
+fn external_example_urls(
+    examples: &IndexMap<String, ReferenceOr<openapiv3::Example>>,
+    format: &ParameterSchemaOrContent,
+    components: &ComponentLookup<'_>,
+) -> Vec<String> {
+    let content = match format {
+        ParameterSchemaOrContent::Content(content) => Some(content),
+        ParameterSchemaOrContent::Schema(_) => None,
+    };
+    std::iter::once(examples)
+        .chain(
+            content
+                .into_iter()
+                .flatten()
+                .map(|(_, media)| &media.examples),
+        )
+        .flat_map(IndexMap::values)
+        .filter_map(|example| components.resolve_example(example))
+        .filter(|example| example.value.is_none())
+        .filter_map(|example| example.external_value.clone())
+        .collect()
+}
+
 fn media_examples(
     media: &openapiv3::MediaType,
     components: &ComponentLookup<'_>,
@@ -882,6 +905,7 @@ fn convert_response_headers(
                 &header.format,
                 components,
             ),
+            external_examples: external_example_urls(&header.examples, &header.format, components),
         });
     }
     Ok(out)
@@ -962,6 +986,7 @@ fn convert_parameter(
             &data.format,
             components,
         ),
+        external_examples: external_example_urls(&data.examples, &data.format, components),
     }))
 }
 

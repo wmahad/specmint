@@ -219,6 +219,30 @@ pub fn randexp_gap(pattern: &str) -> Option<String> {
     let chars: Vec<char> = pattern.chars().collect();
     let mut index = 0;
     while index < chars.len() {
+        match chars[index] {
+            '[' => {
+                if let Some((class, length)) = parse_class(&chars[index + 1..]) {
+                    if !class.is_satisfiable() {
+                        return Some("a character class nothing it draws from matches".into());
+                    }
+                    let escapes_boundary = class
+                        .items
+                        .iter()
+                        .any(|item| matches!(item, ClassItem::Escape('b' | 'p' | 'P' | 'c')));
+                    if !escapes_boundary {
+                        index += length + 1;
+                        continue;
+                    }
+                }
+            }
+            '^' if index > 0 && !matches!(chars[index - 1], '|' | '(' | ':') => {
+                return Some("an anchor inside the pattern".into());
+            }
+            '$' if !matches!(chars.get(index + 1), None | Some('|' | ')')) => {
+                return Some("an anchor inside the pattern".into());
+            }
+            _ => {}
+        }
         if chars[index] == '\\' {
             match chars.get(index + 1) {
                 Some('p' | 'P') => return Some("Unicode property escapes".into()),

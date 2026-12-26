@@ -256,7 +256,36 @@ fn escape_set(escape: char) -> Option<Vec<char>> {
     })
 }
 
+impl ClassItem {
+    fn matches(self, c: char) -> bool {
+        let word = c.is_ascii_alphanumeric() || c == '_';
+        match self {
+            Self::Char(item) => item == c,
+            Self::Range(from, to) => (from..=to).contains(&c),
+            Self::Escape('d') => c.is_ascii_digit(),
+            Self::Escape('D') => !c.is_ascii_digit(),
+            Self::Escape('w') => word,
+            Self::Escape('W') => !word,
+            Self::Escape('s') => c.is_whitespace(),
+            Self::Escape('S') => !c.is_whitespace(),
+            Self::Escape('t') => c == '\t',
+            Self::Escape('n') => c == '\n',
+            Self::Escape('r') => c == '\r',
+            Self::Escape(_) => false,
+        }
+    }
+}
+
 impl Class {
+    pub fn is_satisfiable(&self) -> bool {
+        if !self.negated {
+            return !self.items.is_empty();
+        }
+        (' '..='~')
+            .chain('\u{a1}'..='\u{2ff}')
+            .any(|c| !self.items.iter().any(|item| item.matches(c)))
+    }
+
     fn members(&self) -> Option<Vec<char>> {
         let mut members = Vec::new();
         for item in &self.items {
