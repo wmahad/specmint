@@ -211,18 +211,23 @@ fn run_hash(spec_hash: &str, config: &Config, selection: &Selection) -> String {
     hex_encode(hasher.finalize())
 }
 
+pub(crate) fn findings_lines(
+    problem_label: &str,
+    problems: &[SpecProblem],
+    warnings: &[String],
+    notes: &[SpecNote],
+) -> Vec<String> {
+    let problems = problems
+        .iter()
+        .map(|problem| format!("{problem_label}: {problem}"));
+    let warnings = warnings.iter().map(|warning| format!("warning: {warning}"));
+    let notes = notes.iter().map(|note| format!("note: {note}"));
+    problems.chain(warnings).chain(notes).collect()
+}
+
 impl GenerateReport {
     pub fn findings(&self) -> Vec<String> {
-        let problems = self
-            .problems
-            .iter()
-            .map(|problem| format!("warning: {problem}"));
-        let warnings = self
-            .warnings
-            .iter()
-            .map(|warning| format!("warning: {warning}"));
-        let notes = self.notes.iter().map(|note| format!("note: {note}"));
-        problems.chain(warnings).chain(notes).collect()
+        findings_lines("warning", &self.problems, &self.warnings, &self.notes)
     }
 
     pub fn summary(&self) -> String {

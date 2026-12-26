@@ -185,3 +185,52 @@ fn generate_prints_problems_then_plugin_warnings_then_notes() {
         )
     );
 }
+
+const FLAG_WARNING: &str = "warning: schema `Flag` has a boolean value, which a TypeScript `enum` member cannot hold, so types.ts writes it as an `as const` object\n";
+const FLAG_NOTE: &str = "note: $ref `#/components/schemas/Flag` inside example data is literal; OpenAPI doesn't follow it (at components.schemas.Flag.example)\n";
+
+fn flags_project(spec: &str, with_config: bool) -> TempDir {
+    let dir = tempdir().unwrap();
+    std::fs::copy(fixture(spec), dir.path().join("spec.yaml")).unwrap();
+    if with_config {
+        std::fs::write(
+            dir.path().join("specmint.config.json"),
+            r#"{"input":"spec.yaml","cache":{"dir":".cache"},"output":{"path":"gen"},"plugins":{"ts":{"enum":{"type":"enum"}}}}"#,
+        )
+        .unwrap();
+    }
+    dir
+}
+
+#[test]
+fn validate_prints_plugin_warnings_between_problems_and_notes_without_changing_the_exit_code() {
+    let valid = flags_project("flags.openapi.yaml", true);
+    let loud = run(valid.path(), &["validate"]);
+    assert_eq!(loud.code, Some(0));
+    assert_eq!(loud.stdout, "specmint: spec.yaml is valid\n");
+    assert_eq!(loud.stderr, format!("{FLAG_WARNING}{FLAG_NOTE}"));
+
+    let silent = run(valid.path(), &["validate", "-l", "silent"]);
+    assert_eq!(
+        (silent.code, silent.stdout.as_str(), silent.stderr.as_str()),
+        (Some(0), "", "")
+    );
+
+    let broken = flags_project("flags-broken.openapi.yaml", true);
+    let loud = run(broken.path(), &["validate"]);
+    assert_eq!(loud.code, Some(1));
+    assert_eq!(
+        loud.stderr,
+        format!(
+            "error: duplicate operationId `listFlags` (at paths[\"/others\"].get.operationId)\n{FLAG_WARNING}{FLAG_NOTE}specmint: spec.yaml has 1 problem(s)\n"
+        )
+    );
+}
+
+#[test]
+fn validate_without_a_config_has_no_plugin_warnings() {
+    let dir = flags_project("flags.openapi.yaml", false);
+    let result = run(dir.path(), &["validate", "spec.yaml"]);
+    assert_eq!(result.code, Some(0));
+    assert_eq!(result.stderr, FLAG_NOTE);
+}

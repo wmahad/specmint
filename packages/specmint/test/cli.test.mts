@@ -271,3 +271,38 @@ test("generate prints spec problems, then plugin warnings, then notes", () => {
     "note: $ref `#/components/schemas/Pet` inside example data is literal; OpenAPI doesn't follow it (at components.schemas.Pet.example)",
   ]);
 });
+
+const flagWarning =
+  "warning: schema `Flag` has a boolean value, which a TypeScript `enum` member cannot hold, so types.ts writes it as an `as const` object";
+const flagNote =
+  "note: $ref `#/components/schemas/Flag` inside example data is literal; OpenAPI doesn't follow it (at components.schemas.Flag.example)";
+
+function flagsProject(spec: string) {
+  const dir = project({ plugins: { ts: { enum: { type: "enum" } } } });
+  copyFileSync(path.join(fixtures, spec), path.join(dir, "settings", "spec.yaml"));
+  return dir;
+}
+
+test("validate prints plugin warnings between spec problems and notes without changing the exit code", () => {
+  const valid = run(flagsProject("flags.openapi.yaml"), "validate", "-c", "settings/specmint.config.json");
+  assert.deepEqual([valid.code, valid.stderr.trim().split("\n")], [0, [flagWarning, flagNote]]);
+
+  const silent = run(flagsProject("flags.openapi.yaml"), "validate", "-c", "settings/specmint.config.json", "-l", "silent");
+  assert.deepEqual([silent.code, silent.stdout, silent.stderr], [0, "", ""]);
+
+  const brokenDir = flagsProject("flags-broken.openapi.yaml");
+  const broken = run(brokenDir, "validate", "-c", "settings/specmint.config.json");
+  assert.equal(broken.code, 1);
+  assert.deepEqual(broken.stderr.trim().split("\n"), [
+    'error: duplicate operationId `listFlags` (at paths["/others"].get.operationId)',
+    flagWarning,
+    flagNote,
+    `specmint: ${path.join(brokenDir, "settings", "spec.yaml")} has 1 problem(s)`,
+  ]);
+});
+
+test("validate without a config has no plugin warnings", () => {
+  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "specmint-validate-")));
+  const { code, stderr } = run(dir, "validate", path.join(fixtures, "flags.openapi.yaml"));
+  assert.deepEqual([code, stderr.trim()], [0, flagNote]);
+});

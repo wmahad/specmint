@@ -202,8 +202,8 @@ function validate(options: Binding.ValidateOptionsJs): void {
   } catch (err) {
     fail((err as Error).message);
   }
-  for (const problem of report.problems) console.error(`error: ${problem.text}`);
-  if (!silent) for (const note of report.notes) console.error(`note: ${note.text}`);
+  if (silent) for (const problem of report.problems) console.error(`error: ${problem.text}`);
+  else for (const finding of report.findings) console.error(finding);
   if (report.valid) {
     if (!silent) console.log(`specmint: ${report.input} is valid`);
     return;

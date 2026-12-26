@@ -114,48 +114,74 @@ impl TypeStyles {
     }
 
     pub fn enum_shape(&self, schema_name: &str, schema: &SchemaNode) -> Option<EnumShape> {
+        self.enum_decision(schema_name, schema)
+            .map(|decision| decision.shape)
+    }
+
+    pub fn enum_decision(&self, schema_name: &str, schema: &SchemaNode) -> Option<EnumDecision> {
         let SchemaNode::Enum {
             is_const, values, ..
         } = schema
         else {
             return None;
         };
-        let style = match self.enum_style(schema_name) {
-            EnumStyle::Enum if !fits_ts_enum(values) => EnumStyle::AsConst,
-            style => style,
+        let wanted = self.enum_style(schema_name);
+        let fell_back = wanted == EnumStyle::Enum && !fits_ts_enum(values);
+        let style = if fell_back {
+            EnumStyle::AsConst
+        } else {
+            wanted
         };
-        Some(match style {
+        let shape = match style {
             EnumStyle::Enum => EnumShape::TsEnum,
             EnumStyle::AsConst if !is_const => EnumShape::AsConstObject,
             EnumStyle::AsConst | EnumStyle::Literal => EnumShape::LiteralType,
-        })
+        };
+        Some(EnumDecision { shape, fell_back })
     }
 
     pub fn inline_enum_shape(&self, values: &[EnumValue]) -> EnumShape {
+        self.inline_enum_decision(values).shape
+    }
+
+    pub fn inline_enum_decision(&self, values: &[EnumValue]) -> EnumDecision {
+        let fits = fits_ts_enum(values);
         match self.enum_style {
-            EnumStyle::Enum | EnumStyle::Literal if fits_ts_enum(values) => EnumShape::TsEnum,
-            EnumStyle::Enum | EnumStyle::Literal | EnumStyle::AsConst => EnumShape::AsConstObject,
+            EnumStyle::Enum | EnumStyle::Literal if fits => EnumDecision {
+                shape: EnumShape::TsEnum,
+                fell_back: false,
+            },
+            EnumStyle::Enum | EnumStyle::Literal => EnumDecision {
+                shape: EnumShape::AsConstObject,
+                fell_back: true,
+            },
+            EnumStyle::AsConst => EnumDecision {
+                shape: EnumShape::AsConstObject,
+                fell_back: false,
+            },
         }
     }
 
-    fn enum_fallbacks(&self, spec: &ParsedSpec, naming: &Naming) -> Vec<(String, EnumShape)> {
+    fn enum_fallbacks(&self, spec: &ParsedSpec, naming: &Naming) -> Vec<EnumFallback> {
         let mut fallbacks = Vec::new();
         for (name, schema) in &spec.schemas {
-            if let SchemaNode::Enum { values, .. } = schema
-                && self.enum_style(name) == EnumStyle::Enum
-                && !fits_ts_enum(values)
-                && let Some(shape) = self.enum_shape(name, schema)
+            if let Some(decision) = self.enum_decision(name, schema)
+                && decision.fell_back
             {
-                fallbacks.push((format!("schema `{name}`"), shape));
+                fallbacks.push(EnumFallback {
+                    subject: EnumSubject::Schema(name.clone()),
+                    shape: decision.shape,
+                });
             }
         }
-        if self.enum_style == EnumStyle::AsConst {
-            return fallbacks;
-        }
         for op_names in OperationTypes::new(naming, spec).iter() {
-            for (type_name, values) in op_names.inline_enums() {
-                if !fits_ts_enum(&values) {
-                    fallbacks.push((format!("`{type_name}`"), EnumShape::AsConstObject));
+            for (subject, values) in op_names.inline_enums() {
+                let decision = self.inline_enum_decision(&values);
+                if decision.fell_back {
+                    fallbacks.push(EnumFallback {
+                        subject,
+                        shape: decision.shape,
+                    });
                 }
             }
         }
@@ -167,6 +193,50 @@ fn fits_ts_enum(values: &[EnumValue]) -> bool {
     values
         .iter()
         .all(|value| matches!(value, EnumValue::String(_) | EnumValue::Number(_)))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EnumDecision {
+    pub shape: EnumShape,
+    pub fell_back: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EnumSubject {
+    Schema(String),
+    Parameter {
+        operation: String,
+        parameter: String,
+    },
+    ErrorCode {
+        operation: String,
+        status: String,
+    },
+}
+
+impl std::fmt::Display for EnumSubject {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Schema(name) => write!(f, "schema `{name}`"),
+            Self::Parameter {
+                operation,
+                parameter,
+            } => write!(
+                f,
+                "inline enum on operation `{operation}` parameter `{parameter}`"
+            ),
+            Self::ErrorCode { operation, status } => write!(
+                f,
+                "inline enum on operation `{operation}` error code of status `{status}`"
+            ),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnumFallback {
+    pub subject: EnumSubject,
+    pub shape: EnumShape,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -425,7 +495,8 @@ pub struct OperationTypeNames<'a> {
 }
 
 impl<'a> OperationTypeNames<'a> {
-    fn inline_enums(&self) -> Vec<(&str, Vec<EnumValue>)> {
+    fn inline_enums(&self) -> Vec<(EnumSubject, Vec<EnumValue>)> {
+        let operation = &self.operation.operation_id;
         let params = self.param_groups.iter().flat_map(|group| {
             self.operation
                 .parameters
@@ -433,13 +504,23 @@ impl<'a> OperationTypeNames<'a> {
                 .filter(move |p| p.location == group.location)
                 .filter_map(move |p| {
                     let values = enum_values_of(&p.schema)?;
-                    let name = group.enums.get(&p.name)?;
-                    Some((name.as_str(), values.to_vec()))
+                    group.enums.get(&p.name)?;
+                    Some((
+                        EnumSubject::Parameter {
+                            operation: operation.clone(),
+                            parameter: p.name.clone(),
+                        },
+                        values.to_vec(),
+                    ))
                 })
         });
         let error_codes = self.statuses.iter().filter_map(|status| {
+            status.error_code.as_ref()?;
             Some((
-                status.error_code.as_deref()?,
+                EnumSubject::ErrorCode {
+                    operation: operation.clone(),
+                    status: status.code.to_string(),
+                },
                 collect_error_code_values(status.schema)?,
             ))
         });
@@ -789,7 +870,7 @@ impl Plugin for TsPlugin {
             .styles()?
             .enum_fallbacks(ctx.spec, ctx.naming)
             .into_iter()
-            .map(|(subject, shape)| {
+            .map(|EnumFallback { subject, shape }| {
                 let form = match shape {
                     EnumShape::LiteralType => "a literal type",
                     EnumShape::TsEnum | EnumShape::AsConstObject => "an `as const` object",

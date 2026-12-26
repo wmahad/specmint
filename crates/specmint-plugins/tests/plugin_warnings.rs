@@ -1,6 +1,7 @@
 use tempfile::tempdir;
 
 use specmint::generate::{ConfigSource, GenerateOptions, GenerateReport, generate};
+use specmint::validate::{ValidateOptions, validate};
 
 const SELF_ARRAY: &str = r##"
 openapi: 3.0.3
@@ -135,13 +136,66 @@ fn ts_names_each_enum_it_writes_as_an_as_const_object_because_a_typescript_enum_
         [
             format!("schema `Flag` {because}"),
             format!("schema `Mixed` {because}"),
-            format!("`FindThingsQueryOn` {because}"),
+            format!("inline enum on operation `findThings` parameter `on` {because}"),
         ]
     );
     assert_eq!(
         enum_warnings("literal", None),
-        [format!("`FindThingsQueryOn` {because}")]
+        [format!(
+            "inline enum on operation `findThings` parameter `on` {because}"
+        )]
     );
     assert!(enum_warnings("asConst", None).is_empty());
     assert!(enum_warnings("enum", Some(&["zod"])).is_empty());
+}
+
+#[test]
+fn validate_shows_the_plugin_warnings_generate_shows_and_still_passes() {
+    let dir = tempdir().unwrap();
+    std::fs::write(dir.path().join("spec.yaml"), BOOLEAN_ENUMS).unwrap();
+    let config = serde_json::json!({
+        "input": dir.path().join("spec.yaml"),
+        "cache": { "dir": dir.path().join("cache") },
+        "output": { "path": dir.path().join("out") },
+        "plugins": { "ts": { "enum": { "type": "enum" } } },
+    });
+    let config_path = dir.path().join("specmint.config.json");
+    std::fs::write(&config_path, config.to_string()).unwrap();
+    let generated = generate(GenerateOptions {
+        config: ConfigSource::Path(config_path.clone()),
+        input: None,
+        plugins: specmint_plugins::builtin(),
+        mode: None,
+        plugin_filter: None,
+        force: true,
+        write_schema: None,
+    })
+    .unwrap();
+
+    let validated = validate(ValidateOptions {
+        config: Some(ConfigSource::Path(config_path)),
+        input: None,
+        cache_dir_without_config: dir.path().join("unused"),
+        plugins: specmint_plugins::builtin(),
+    })
+    .unwrap();
+
+    assert_eq!(generated.warnings.len(), 3);
+    assert_eq!(validated.warnings, generated.warnings);
+    assert_eq!(validated.findings(), generated.findings());
+    assert!(validated.is_valid());
+}
+
+#[test]
+fn validate_without_a_config_has_no_plugin_warnings() {
+    let dir = tempdir().unwrap();
+    std::fs::write(dir.path().join("spec.yaml"), BOOLEAN_ENUMS).unwrap();
+    let validated = validate(ValidateOptions {
+        config: None,
+        input: Some(dir.path().join("spec.yaml").display().to_string()),
+        cache_dir_without_config: dir.path().join("cache"),
+        plugins: specmint_plugins::builtin(),
+    })
+    .unwrap();
+    assert!(validated.warnings.is_empty());
 }

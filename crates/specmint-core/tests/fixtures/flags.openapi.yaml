@@ -1,0 +1,22 @@
+openapi: 3.0.3
+info:
+  title: Flags
+  version: "1"
+paths:
+  /flags:
+    get:
+      operationId: listFlags
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Flag"
+components:
+  schemas:
+    Flag:
+      type: boolean
+      enum: [true]
+      example:
+        $ref: "#/components/schemas/Flag"

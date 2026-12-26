@@ -409,8 +409,8 @@ for (const style of ["asConst", "enum", "literal"]) {
     const fellBack = [...generated.stderr.matchAll(/^warning: (.+?) has a boolean value, which a TypeScript `enum` member cannot hold/gm)].map((m) => m[1]);
     const expected = {
       asConst: [],
-      enum: ["schema `Flag`", "schema `Toggle`", "schema `MaybeFlag`", "schema `Mixed`", "`FindThingsQueryOn`"],
-      literal: ["`FindThingsQueryOn`"],
+      enum: ["schema `Flag`", "schema `Toggle`", "schema `MaybeFlag`", "schema `Mixed`", "inline enum on operation `findThings` parameter `on`"],
+      literal: ["inline enum on operation `findThings` parameter `on`"],
     }[style];
     assert.deepEqual(fellBack, expected, generated.stderr);
 
@@ -434,7 +434,7 @@ for (const style of ["asConst", "enum", "literal"]) {
   });
 }
 
-const awkward ="it's a \\ back\nslash\u2028line";
+const awkward = "it's a \\ back\nslash\u2028line";
 const awkwardSpec = {
   openapi: "3.0.3",
   info: { title: "awkward strings", version: "1" },

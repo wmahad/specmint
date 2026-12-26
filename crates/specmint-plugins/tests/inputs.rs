@@ -192,6 +192,7 @@ fn validate_reads_an_inline_spec_from_the_config() {
         }),
         input: None,
         cache_dir_without_config: dir.path().join("cache"),
+        plugins: specmint_plugins::builtin(),
     })
     .unwrap();
 
