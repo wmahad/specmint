@@ -8,9 +8,10 @@ use serde_json::Value;
 
 use crate::adapter::discriminator::{Inheritance, narrow_inherited_children};
 use crate::adapter::model::*;
-use crate::adapter::swagger::{convert_swagger, is_swagger, swagger_location};
+use crate::adapter::swagger::{convert_swagger, is_swagger};
 use crate::adapter::validate::{
-    SpecFindings, discriminator_findings, inheritance_findings, problems_message, validate_openapi,
+    Origins, SpecFindings, discriminator_findings, index, inheritance_findings, key,
+    problems_message, validate_located,
 };
 use crate::config::Validation;
 use crate::error::{Error, Result};
@@ -29,33 +30,20 @@ pub fn parse_and_validate(
         spec,
         conversion,
     } = load_spec(bytes)?;
-    let swagger = conversion.is_some();
-    let mut findings = match validation {
-        Validation::Off => SpecFindings::default(),
-        Validation::Warn | Validation::Strict => {
-            let mut findings = conversion.unwrap_or_default();
-            let validated = validate_openapi(&spec, &source);
-            findings.problems.extend(validated.problems);
-            findings.notes.extend(validated.notes);
-            findings
-        }
-    };
+    let mut findings = conversion.unwrap_or_default();
+    if validation == Validation::Off {
+        findings.problems.clear();
+        findings.notes.clear();
+    } else {
+        let validated = validate_located(&spec, &source, &findings.origins);
+        findings.merge(validated);
+    }
     let (parsed, inheritance) = convert_spec_reporting(spec)?;
     if validation != Validation::Off {
         let mut converted = inheritance_findings(&inheritance);
-        let discriminators = discriminator_findings(&doc, &parsed);
-        converted.problems.extend(discriminators.problems);
-        converted.notes.extend(discriminators.notes);
-        if swagger {
-            for problem in &mut converted.problems {
-                problem.location = swagger_location(&problem.location);
-            }
-            for note in &mut converted.notes {
-                note.location = swagger_location(&note.location);
-            }
-        }
-        findings.problems.extend(converted.problems);
-        findings.notes.extend(converted.notes);
+        converted.merge(discriminator_findings(&doc, &parsed));
+        findings.origins.locate(&mut converted);
+        findings.merge(converted);
     }
     if validation == Validation::Strict && !findings.problems.is_empty() {
         return Err(Error::adapter(problems_message(&findings.problems)));
@@ -78,7 +66,8 @@ fn load_spec(bytes: &[u8]) -> Result<Loaded> {
     } else {
         (source.clone(), None)
     };
-    let spec = deserialize_openapi(&doc)?;
+    let origins = conversion.as_ref().map(|findings| &findings.origins);
+    let spec = deserialize_openapi(&doc, origins)?;
     Ok(Loaded {
         source,
         doc,
@@ -91,13 +80,7 @@ pub(crate) fn load_openapi(bytes: &[u8]) -> Result<OpenAPI> {
     Ok(load_spec(bytes)?.spec)
 }
 
-#[cfg(test)]
-pub(crate) fn load_openapi_with_document(bytes: &[u8]) -> Result<(Value, OpenAPI)> {
-    let loaded = load_spec(bytes)?;
-    Ok((loaded.doc, loaded.spec))
-}
-
-fn deserialize_openapi(original: &Value) -> Result<OpenAPI> {
+fn deserialize_openapi(original: &Value, origins: Option<&Origins>) -> Result<OpenAPI> {
     let mut doc = original.clone();
     order_keys_as_javascript_does(&mut doc);
     rewrite_const_to_enum(&mut doc);
@@ -115,11 +98,31 @@ fn deserialize_openapi(original: &Value) -> Result<OpenAPI> {
                 "callback $ref at operation level is not supported yet (at {location}); declare the callback inline"
             ));
         }
+        let Some(origins) = origins else {
+            return Error::adapter(format!(
+                "failed to deserialize OpenAPI 3.0 document at `{}`: {e}",
+                e.path()
+            ));
+        };
+        let location = origins.source(&path_location(e.path()));
+        let message = e.inner().to_string();
+        let reason = message
+            .rsplit_once(" at line ")
+            .map_or(message.as_str(), |(reason, _)| reason);
         Error::adapter(format!(
-            "failed to deserialize OpenAPI 3.0 document at `{}`: {e}",
-            e.path()
+            "failed to deserialize Swagger 2.0 document at `{location}`: {reason}"
         ))
     })
+}
+
+fn path_location(path: &serde_path_to_error::Path) -> String {
+    use serde_path_to_error::Segment;
+    path.iter()
+        .fold(String::new(), |location, segment| match segment {
+            Segment::Map { key: name } => key(&location, name),
+            Segment::Seq { index: i } => index(&location, *i),
+            Segment::Enum { .. } | Segment::Unknown => location,
+        })
 }
 
 fn operation_callback_ref(doc: &Value) -> Option<String> {

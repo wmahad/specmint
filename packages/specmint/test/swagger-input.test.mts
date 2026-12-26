@@ -117,3 +117,44 @@ export async function calls(): Promise<Pet[] | string> {
   assert.equal(result.stdout + result.stderr, "");
   assert.equal(result.status, 0);
 });
+
+test("a shared response generates like one inlined with the operation's produces, and findings name the definitions", () => {
+  const schema = { type: "object", properties: { a: { type: "string" } } };
+  writeFileSync(
+    path.join(dir, "shared.json"),
+    JSON.stringify({
+      swagger: "2.0",
+      info: { title: "t", version: "1" },
+      produces: ["application/json"],
+      responses: { R: { description: "r", schema: { type: "string" } } },
+      paths: {
+        "/text": { get: { operationId: "text", produces: ["text/plain"], responses: { "200": { $ref: "#/responses/R" } } } },
+      },
+      definitions: { foo_bar: schema, FooBar: schema },
+    }),
+  );
+  writeFileSync(
+    path.join(dir, "inlined.json"),
+    JSON.stringify({
+      openapi: "3.0.0",
+      info: { title: "t", version: "1" },
+      paths: {
+        "/text": { get: { operationId: "text", responses: { "200": { description: "r", content: { "text/plain": { schema: { type: "string" } } } } } } },
+      },
+      components: {
+        schemas: { foo_bar: schema, FooBar: schema },
+        responses: { R: { description: "r", content: { "application/json": { schema: { type: "string" } } } } },
+      },
+    }),
+  );
+  generate("shared.json", "shared");
+  generate("inlined.json", "inlined");
+  const written = files(path.join(dir, "shared"));
+  assert.deepEqual(written, files(path.join(dir, "inlined")));
+  for (const file of written) {
+    assert.equal(readFileSync(path.join(dir, "shared", file), "utf8"), readFileSync(path.join(dir, "inlined", file), "utf8"), file);
+  }
+  const validated = spawnSync(process.execPath, [cli, "validate", "shared.json"], { cwd: dir, encoding: "utf8" });
+  assert.match(validated.stderr, /\(at definitions\.(FooBar|foo_bar)\)/);
+  assert.doesNotMatch(validated.stderr, /components/);
+});

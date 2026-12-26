@@ -401,3 +401,297 @@ fn a_swagger_version_other_than_2_0_is_a_spec_problem() {
     );
     assert!(parse_and_validate(&bytes, Validation::Strict).is_err());
 }
+
+fn warned(doc: Value) -> (Vec<String>, Vec<String>) {
+    let (_, findings) = parse_and_validate(&swagger(doc), Validation::Warn).unwrap();
+    (shown(&findings.problems), shown(&findings.notes))
+}
+
+fn document(extra: Value) -> Value {
+    let mut doc =
+        json!({ "swagger": "2.0", "info": { "title": "t", "version": "1" }, "paths": {} });
+    doc.as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    doc
+}
+
+#[test]
+fn a_wrong_shaped_section_is_a_spec_problem() {
+    let (problems, notes) = warned(document(json!({
+        "definitions": [],
+        "parameters": "no",
+        "responses": [],
+        "securityDefinitions": 1,
+        "schemes": "https",
+        "host": "api.test",
+        "paths": {
+            "/a": {
+                "parameters": {},
+                "get": {
+                    "produces": "application/json",
+                    "parameters": "no",
+                    "responses": { "200": { "description": "ok", "headers": [] } }
+                },
+                "put": { "responses": { "200": { "description": "ok", "headers": { "X-A": 1 } } } }
+            }
+        }
+    })));
+    assert_eq!(notes, Vec::<String>::new());
+    assert_eq!(
+        problems,
+        [
+            "`schemes` must be an array of strings (at schemes)",
+            "`parameters` must be an array (at paths[\"/a\"].parameters)",
+            "`produces` must be an array of strings (at paths[\"/a\"].get.produces)",
+            "`parameters` must be an array (at paths[\"/a\"].get.parameters)",
+            "`headers` must be an object (at paths[\"/a\"].get.responses[\"200\"].headers)",
+            "a header must be an object (at paths[\"/a\"].put.responses[\"200\"].headers[\"X-A\"])",
+            "`definitions` must be an object (at definitions)",
+            "`parameters` must be an object (at parameters)",
+            "`responses` must be an object (at responses)",
+            "`securityDefinitions` must be an object (at securityDefinitions)",
+        ]
+    );
+
+    let (problems, _) = warned(document(json!({ "securityDefinitions": { "a": 1 } })));
+    assert_eq!(
+        problems,
+        ["a security scheme must be an object (at securityDefinitions.a)"]
+    );
+}
+
+#[test]
+fn unknown_fields_and_schemes_without_a_host_are_notes() {
+    let (problems, notes) = warned(document(json!({
+        "schemes": ["https"],
+        "securityDefinitions": { "a": { "type": "basic", "name": "n" } },
+        "paths": {
+            "/a": {
+                "post": {
+                    "parameters": [
+                        { "name": "q", "in": "query", "type": "string", "nullable": true },
+                        { "name": "h", "in": "header", "type": "array", "allowEmptyValue": true, "items": { "type": "string", "title": "x" } },
+                        { "name": "b", "in": "body", "type": "string", "x-nullable": true, "schema": { "type": "string" } }
+                    ],
+                    "responses": { "200": { "description": "ok", "content": {}, "headers": { "X-A": { "type": "string", "required": true } } } }
+                }
+            }
+        }
+    })));
+    assert_eq!(problems, Vec::<String>::new());
+    assert_eq!(
+        notes,
+        [
+            "`schemes` need a `host` to become servers; specmint ignores them (at schemes)",
+            "`nullable` is not a Swagger 2.0 parameter field; specmint ignores it (at paths[\"/a\"].post.parameters[0].nullable)",
+            "`allowEmptyValue` only applies to query and formData parameters; specmint ignores it (at paths[\"/a\"].post.parameters[1].allowEmptyValue)",
+            "`title` is not a Swagger 2.0 items field; specmint ignores it (at paths[\"/a\"].post.parameters[1].items.title)",
+            "`type` is not a Swagger 2.0 body parameter field; specmint ignores it (at paths[\"/a\"].post.parameters[2].type)",
+            "`content` is not a Swagger 2.0 response field; specmint ignores it (at paths[\"/a\"].post.responses[\"200\"].content)",
+            "`required` is not a Swagger 2.0 header field; specmint ignores it (at paths[\"/a\"].post.responses[\"200\"].headers[\"X-A\"].required)",
+            "`name` is not a Swagger 2.0 security scheme field; specmint ignores it (at securityDefinitions.a.name)",
+        ]
+    );
+}
+
+#[test]
+fn extensions_and_body_nullability_are_carried_over() {
+    let bytes = swagger(document(json!({
+        "paths": {
+            "x-paths": { "a": 1 },
+            "/a": {
+                "post": {
+                    "operationId": "a",
+                    "parameters": [{ "name": "b", "in": "body", "x-nullable": true, "x-kept": 1, "schema": { "$ref": "#/definitions/Thing" } }],
+                    "responses": { "x-kept": { "a": 1 }, "204": { "description": "none" } }
+                }
+            }
+        },
+        "definitions": {
+            "Thing": { "type": "object" },
+            "Box": { "type": "object", "properties": { "thing": { "$ref": "#/definitions/Thing", "x-nullable": true } } }
+        }
+    })));
+    let (spec, findings) = parse_and_validate(&bytes, Validation::Warn).unwrap();
+    assert_eq!(findings.problems, vec![]);
+    assert_eq!(findings.notes, vec![]);
+
+    let nullable = SchemaNode::AllOf {
+        items: vec![reference("Thing")],
+        nullable: true,
+    };
+    let kept = |node: &SchemaNode| serde_json::to_value(node).unwrap();
+    assert_eq!(
+        kept(operation(&spec, "a").request_body.as_ref().unwrap()),
+        kept(&nullable)
+    );
+    let Some(SchemaNode::Object { properties, .. }) = spec.schemas.get("Box") else {
+        panic!("{:?}", spec.schemas);
+    };
+    assert_eq!(kept(&properties["thing"]), kept(&nullable));
+}
+
+#[test]
+fn findings_about_converted_schemas_are_reported_where_the_swagger_document_has_them() {
+    let union = json!({
+        "discriminator": "kind",
+        "oneOf": [{ "type": "string" }]
+    });
+    let (problems, _) = warned(document(json!({
+        "paths": {
+            "/a": {
+                "post": {
+                    "consumes": ["application/json", "application/xml"],
+                    "parameters": [
+                        { "name": "q", "in": "query", "type": "string" },
+                        { "name": "b", "in": "body", "schema": union }
+                    ],
+                    "responses": { "200": { "description": "ok", "schema": union } }
+                }
+            }
+        },
+        "responses": { "R": { "description": "r", "schema": union } },
+        "definitions": { "foo_bar": union }
+    })));
+    let problem = |at: &str| {
+        format!(
+            "a member that is not an object cannot carry the discriminator property `kind` (at {at}.oneOf[0])"
+        )
+    };
+    assert_eq!(
+        problems,
+        [
+            problem("paths[\"/a\"].post.parameters[1].schema"),
+            problem("paths[\"/a\"].post.responses[\"200\"].schema"),
+            problem("definitions.foo_bar"),
+            problem("responses.R.schema"),
+        ]
+    );
+}
+
+#[test]
+fn a_deserialize_error_names_the_swagger_location() {
+    let message = |doc: Value| {
+        parse_openapi(&swagger(document(doc)))
+            .unwrap_err()
+            .to_string()
+    };
+    let definition = message(json!({ "definitions": { "foo_bar": { "required": 1 } } }));
+    assert!(
+        definition.contains("Swagger 2.0 document at `definitions.foo_bar"),
+        "{definition}"
+    );
+    assert!(!definition.contains("column"), "{definition}");
+    let response = message(
+        json!({ "responses": { "R": { "description": "r", "schema": { "required": 1 } } } }),
+    );
+    assert!(
+        response.contains("Swagger 2.0 document at `responses.R"),
+        "{response}"
+    );
+    let operation = message(json!({ "paths": { "/a": { "get": {
+        "responses": { "200": { "description": "ok", "schema": { "required": 1 } } }
+    } } } }));
+    assert!(
+        operation.contains("Swagger 2.0 document at `paths`") && !operation.contains("column"),
+        "{operation}"
+    );
+}
+
+#[test]
+fn an_unquoted_swagger_version_in_yaml_is_accepted() {
+    let yaml = b"swagger: 2.0\ninfo: { title: t, version: '1' }\npaths: {}\n";
+    let (_, findings) = parse_and_validate(yaml, Validation::Strict).unwrap();
+    assert_eq!(findings.problems, vec![]);
+}
+
+#[test]
+fn a_shared_response_takes_the_producing_types_of_the_operation_that_uses_it() {
+    let bytes = swagger(document(json!({
+        "produces": ["application/json"],
+        "responses": { "R": { "description": "r", "schema": { "type": "string" } } },
+        "paths": {
+            "/text": { "get": { "operationId": "text", "produces": ["text/plain"], "responses": { "200": { "$ref": "#/responses/R" } } } },
+            "/json": { "get": { "operationId": "plain", "responses": { "200": { "$ref": "#/responses/R" } } } }
+        }
+    })));
+    let (spec, findings) = parse_and_validate(&bytes, Validation::Warn).unwrap();
+    assert_eq!(findings.problems, vec![]);
+    assert_eq!(
+        content_types(&operation(&spec, "text").response_content["200"]),
+        ["text/plain"]
+    );
+    assert_eq!(
+        content_types(&operation(&spec, "plain").response_content["200"]),
+        ["application/json"]
+    );
+}
+
+#[test]
+fn what_a_form_body_or_an_inlined_response_would_lose_is_reported() {
+    let (problems, notes) = warned(document(json!({
+        "produces": ["application/json"],
+        "responses": { "R": { "description": "r", "schema": { "type": "string" } } },
+        "paths": {
+            "/a": {
+                "post": {
+                    "consumes": ["multipart/form-data"],
+                    "produces": ["text/plain"],
+                    "parameters": [{ "name": "f", "in": "formData", "type": "string", "allowEmptyValue": true, "required": "yes" }],
+                    "responses": { "200": { "$ref": "#/responses/R", "description": "own" } }
+                },
+                "put": {
+                    "parameters": [
+                        { "name": "h", "in": "header", "type": "string", "allowEmptyValue": true },
+                        { "name": "b", "in": "body", "required": "yes", "schema": { "type": "string" } }
+                    ],
+                    "responses": {}
+                }
+            }
+        }
+    })));
+    assert_eq!(
+        problems,
+        [
+            r#"`required` must be a boolean (at paths["/a"].post.parameters[0].required)"#,
+            r#"`required` must be a boolean (at paths["/a"].put.parameters[1].required)"#,
+        ]
+    );
+    assert_eq!(
+        notes,
+        [
+            r#"`allowEmptyValue` has no OpenAPI 3 equivalent in a form body; specmint ignores it (at paths["/a"].post.parameters[0].allowEmptyValue)"#,
+            r#"`description` is not a Swagger 2.0 reference field; specmint ignores it (at paths["/a"].post.responses["200"].description)"#,
+            r#"`allowEmptyValue` only applies to query and formData parameters; specmint ignores it (at paths["/a"].put.parameters[0].allowEmptyValue)"#,
+        ]
+    );
+}
+
+#[test]
+fn security_and_server_findings_use_swagger_names() {
+    let (problems, notes) = warned(document(json!({
+        "host": "api.test",
+        "paths": {
+            "/a": {
+                "get": {
+                    "schemes": ["https", "http"],
+                    "security": [{ "missing": [] }],
+                    "responses": {}
+                }
+            }
+        }
+    })));
+    assert_eq!(
+        problems,
+        [
+            r#"security requirement names the scheme `missing`, which securityDefinitions does not declare (at paths["/a"].get.security[0].missing)"#
+        ]
+    );
+    assert_eq!(
+        notes,
+        [
+            r#"only the first of 2 servers, `https://api.test`, is used (at paths["/a"].get.schemes)"#
+        ]
+    );
+}
