@@ -145,6 +145,8 @@ pub enum SchemaNode {
     AnyOf {
         items: Vec<SchemaNode>,
         nullable: bool,
+        #[serde(default)]
+        discriminator: Option<Discriminator>,
     },
     Unknown {
         description: Option<String>,
@@ -209,9 +211,14 @@ impl SchemaNode {
                 nullable: *nullable,
                 discriminator: discriminator.clone(),
             },
-            SchemaNode::AnyOf { items, nullable } => SchemaNode::AnyOf {
+            SchemaNode::AnyOf {
+                items,
+                nullable,
+                discriminator,
+            } => SchemaNode::AnyOf {
                 items: items.iter().map(SchemaNode::without_write_only).collect(),
                 nullable: *nullable,
+                discriminator: discriminator.clone(),
             },
             other => other.clone(),
         }
@@ -290,6 +297,17 @@ pub enum EnumValue {
     Number(f64),
     Bool(bool),
     Null,
+}
+
+impl EnumValue {
+    pub fn literal(&self) -> String {
+        match self {
+            EnumValue::String(value) => crate::naming::quote(value),
+            EnumValue::Number(value) => value.to_string(),
+            EnumValue::Bool(value) => value.to_string(),
+            EnumValue::Null => "null".into(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

@@ -177,6 +177,9 @@
       "properties": {
         "validate": {
           "$ref": "#/$defs/Validation"
+        },
+        "discriminator": {
+          "$ref": "#/$defs/DiscriminatorMode"
         }
       }
     },
@@ -190,6 +193,13 @@
         }
       ],
       "default": true
+    },
+    "DiscriminatorMode": {
+      "type": "string",
+      "enum": [
+        "preserve",
+        "propagate"
+      ]
     },
     "NamingConfig": {
       "type": "object",

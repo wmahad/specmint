@@ -214,10 +214,6 @@ fn naming_keys_that_moved_into_plugins_are_rejected_in_core_config() {
             json!({ "naming": { "schema_case": "PascalCase" } }),
             "schema_case",
         ),
-        (
-            json!({ "adapter": { "discriminator": "propagate" } }),
-            "discriminator",
-        ),
         (json!({ "adapter": { "enum_suffix": " " } }), "enum_suffix"),
     ] {
         let mut raw = json!({ "input": "spec.yaml", "output": { "path": "out" } });

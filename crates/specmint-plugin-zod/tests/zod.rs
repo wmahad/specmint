@@ -1,6 +1,7 @@
 use serde_json::json;
 use specmint::testing::{
-    AWKWARD_NAMES, TINY, config, files, one_file, one_file_with_defaults, spec,
+    AWKWARD_NAMES, DISCRIMINATORS, TINY, config, files, one_file, one_file_with_defaults,
+    propagated_spec, spec,
 };
 use specmint_plugin_ts::TsPlugin;
 use specmint_plugin_zod::{ZodOptions, ZodPlugin};
@@ -733,4 +734,46 @@ fn property_names_that_are_not_identifiers_are_quoted() {
     assert!(zod.contains("  $ref: z.string().optional(),"), "{zod}");
     assert!(zod.contains("  ñandú: z.string().optional(),"), "{zod}");
     assert!(zod.contains("  'it\\'s': z.string().optional()"), "{zod}");
+}
+
+#[test]
+fn a_member_whose_tag_is_a_plain_string_is_extended_with_its_literal() {
+    let zod = zod_with(DISCRIMINATORS, json!({}));
+    for line in [
+        "export const paymentSchema = z.discriminatedUnion('method', [z.lazy(() => cardPaymentSchema.extend({ method: z.literal('card') })), z.lazy(() => walletPaymentSchema.extend({ method: z.literal('wallet') }))]);",
+        "export const petSchema = z.discriminatedUnion('pet-type', [z.lazy(() => dogSchema.extend({ 'pet-type': z.literal('Dog') })), z.lazy(() => catSchema.extend({ 'pet-type': z.literal('Cat') }))]);",
+        "export const shapeSchema = z.discriminatedUnion('shape', [z.lazy(() => circleSchema), z.lazy(() => squareSchema), z.lazy(() => triangleSchema.extend({ shape: z.literal('tri') }))]);",
+        "export const eventSchema = z.intersection(z.discriminatedUnion('type', [",
+    ] {
+        assert!(zod.contains(line), "missing {line:?} in:\n{zod}");
+    }
+}
+
+#[test]
+fn a_union_with_a_conflicting_or_non_object_member_falls_back_and_still_tags_the_others() {
+    let zod = zod_with(DISCRIMINATORS, json!({}));
+    assert!(
+        zod.contains("export const noteSchema = z.union([z.lazy(() => memoSchema.strict()), z.lazy(() => labelSchema.extend({ kind: z.literal('label') }).strict()), z.string()]);"),
+        "{zod}"
+    );
+}
+
+#[test]
+fn a_child_of_a_discriminated_base_intersects_its_tag() {
+    let zod = zod_with(DISCRIMINATORS, json!({}));
+    assert!(zod.contains("kind: z.literal('Bike')"), "{zod}");
+}
+
+#[test]
+fn propagate_lets_each_member_carry_its_own_literal() {
+    let zod = one_file(
+        &ZodPlugin,
+        &propagated_spec(DISCRIMINATORS),
+        &config(json!({})),
+    );
+    assert!(
+        zod.contains("export const paymentSchema = z.discriminatedUnion('method', [z.lazy(() => cardPaymentSchema), z.lazy(() => walletPaymentSchema)]);"),
+        "{zod}"
+    );
+    assert!(zod.contains("  method: z.literal('card'),\n"), "{zod}");
 }

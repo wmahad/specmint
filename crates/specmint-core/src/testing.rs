@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use crate::adapter::{ParsedSpec, parse_openapi};
+use crate::adapter::{ParsedSpec, parse_openapi, propagate_discriminators};
 use crate::config::Config;
 use crate::plugin::{Plugin, run_plugin, run_plugin_as_written};
 
@@ -9,9 +9,16 @@ pub const PARITY: &str = include_str!("../tests/fixtures/parity.openapi.yaml");
 pub const FORMATS: &str = include_str!("../tests/fixtures/formats.openapi.yaml");
 pub const FILTERS: &str = include_str!("../tests/fixtures/filters.openapi.yaml");
 pub const AWKWARD_NAMES: &str = include_str!("../tests/fixtures/awkward-names.openapi.yaml");
+pub const DISCRIMINATORS: &str = include_str!("../tests/fixtures/discriminators.openapi.yaml");
+pub const DISCRIMINATOR_EDGES: &str =
+    include_str!("../tests/fixtures/discriminator-edges.openapi.yaml");
 
 pub fn spec(yaml: &str) -> ParsedSpec {
     parse_openapi(yaml.as_bytes()).unwrap()
+}
+
+pub fn propagated_spec(yaml: &str) -> ParsedSpec {
+    propagate_discriminators(spec(yaml))
 }
 
 pub fn config(json: serde_json::Value) -> Config {

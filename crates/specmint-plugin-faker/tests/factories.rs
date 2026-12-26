@@ -1,7 +1,8 @@
 use serde_json::json;
 use specmint::plugin::run_plugin;
 use specmint::testing::{
-    AWKWARD_NAMES, PARITY, TINY, config, one_file, one_file_with_defaults, spec,
+    AWKWARD_NAMES, DISCRIMINATORS, PARITY, TINY, config, one_file, one_file_with_defaults,
+    propagated_spec, spec,
 };
 use specmint_plugin_faker::{FakerOptions, FakerPlugin};
 
@@ -695,4 +696,76 @@ fn the_prelude_names_no_product() {
     );
     assert!(!factories.contains("_meta"), "{factories}");
     assert!(!factories.contains("LinearProgress"), "{factories}");
+}
+
+fn discriminator_factories(spec: &specmint::adapter::ParsedSpec, ts: serde_json::Value) -> String {
+    one_file(
+        &FakerPlugin,
+        spec,
+        &config(json!({ "plugins": { "ts": ts, "faker": true } })),
+    )
+}
+
+#[test]
+fn a_discriminated_union_factory_sets_the_tag_of_the_member_it_picks() {
+    let factories = discriminator_factories(&spec(DISCRIMINATORS), json!({}));
+    for line in [
+        "faker.helpers.arrayElement([() => ({ ...createCardPayment(), method: 'card' as const }), () => ({ ...createWalletPayment(), method: 'wallet' as const })])()",
+        "faker.helpers.arrayElement([() => ({ ...createDog(), 'pet-type': 'Dog' as const }), () => ({ ...createCat(), 'pet-type': 'Cat' as const })])()",
+        "faker.helpers.arrayElement([() => (createCircle()), () => (createSquare()), () => ({ ...createTriangle(), shape: 'tri' as const })])()",
+    ] {
+        assert!(
+            factories.contains(line),
+            "missing {line:?} in:\n{factories}"
+        );
+    }
+}
+
+#[test]
+fn a_member_whose_tag_conflicts_is_never_picked() {
+    let factories = discriminator_factories(&spec(DISCRIMINATORS), json!({}));
+    let note = factories
+        .split("export function createNote(")
+        .nth(1)
+        .and_then(|rest| rest.split("export function").next())
+        .unwrap();
+    assert!(!note.contains("createMemo"), "{note}");
+    assert!(
+        note.contains("() => ({ ...createLabel(), kind: 'label' as const })"),
+        "{note}"
+    );
+}
+
+#[test]
+fn a_tag_on_a_typescript_enum_property_is_cast_to_the_enum_member() {
+    let factories =
+        discriminator_factories(&spec(DISCRIMINATORS), json!({ "enum": { "type": "enum" } }));
+    assert!(
+        factories.contains("() => ({ ...createTriangle(), shape: 'tri' as ShapeKind.Tri })"),
+        "{factories}"
+    );
+}
+
+#[test]
+fn a_shared_property_beside_a_discriminated_union_does_not_overwrite_the_tag() {
+    let factories = discriminator_factories(&spec(DISCRIMINATORS), json!({}));
+    let event = factories
+        .split("export function createEvent(")
+        .nth(1)
+        .and_then(|rest| rest.split("export function").next())
+        .unwrap();
+    let shared = event.find("id: ").expect(event);
+    let union = event
+        .find("faker.helpers.arrayElement([() => ({ ...createClick()")
+        .expect(event);
+    assert!(shared < union, "the union must come last:\n{event}");
+}
+
+#[test]
+fn propagate_leaves_the_tag_to_each_members_own_factory() {
+    let factories = discriminator_factories(&propagated_spec(DISCRIMINATORS), json!({}));
+    assert!(
+        factories.contains("faker.helpers.arrayElement([() => (createCardPayment()), () => (createWalletPayment())])()"),
+        "{factories}"
+    );
 }

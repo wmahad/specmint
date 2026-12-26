@@ -145,6 +145,10 @@ impl<'a> Cycles<'a> {
             .contains(resolve_ref_name(name, self.schemas))
     }
 
+    pub fn schemas(&self) -> &'a SchemaMap {
+        self.schemas
+    }
+
     pub fn is_circular(&self, name: &str) -> bool {
         self.circular.contains(resolve_ref_name(name, self.schemas))
     }

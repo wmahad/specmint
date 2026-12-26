@@ -3,8 +3,13 @@ use std::fmt;
 
 use openapiv3::{OpenAPI, Operation, Parameter, PathItem, ReferenceOr};
 use regex::Regex;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
+use crate::adapter::discriminator::{
+    Inheritance, ancestors, blocks_tag, declares_property, fixed_values, is_object_like,
+    property_kind, resolve, usable_value,
+};
+use crate::adapter::model::{EnumValue, ParsedSpec, PrimitiveKind, SchemaMap, SchemaNode};
 use crate::naming::{Naming, is_identifier_name};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -368,6 +373,409 @@ fn data_kind(name: &str, child: &Value) -> Option<&'static str> {
         "enum" => Some("an enum value"),
         "const" => Some("a const value"),
         _ => None,
+    }
+}
+
+pub(crate) fn inheritance_findings(inheritance: &Inheritance) -> SpecFindings {
+    let problems = inheritance
+        .conflicts
+        .iter()
+        .map(|conflict| {
+            let bases: Vec<String> = conflict
+                .bases
+                .iter()
+                .map(|base| format!("`{base}`"))
+                .collect();
+            SpecProblem::new(
+                format!(
+                    "`{}` inherits the discriminator property `{}` from {}, which tag it with values no schema can satisfy together",
+                    conflict.schema,
+                    conflict.property,
+                    bases.join(" and ")
+                ),
+                schema_location(&conflict.schema),
+            )
+        })
+        .collect();
+    let notes = inheritance
+        .dropped
+        .iter()
+        .map(|dropped| {
+            SpecNote::new(
+                format!(
+                    "`{}` also allows {} for `{}`, which its discriminator tag leaves out",
+                    dropped.schema,
+                    shown_values(&dropped.values),
+                    dropped.property
+                ),
+                schema_location(&dropped.schema),
+            )
+        })
+        .collect();
+    SpecFindings { problems, notes }
+}
+
+fn schema_location(name: &str) -> String {
+    key(&key("components", "schemas"), name)
+}
+
+fn shown_values(values: &[EnumValue]) -> String {
+    let shown: Vec<String> = values
+        .iter()
+        .map(|value| match value {
+            EnumValue::String(text) => format!("`{text}`"),
+            other => format!("`{}`", other.literal()),
+        })
+        .collect();
+    shown.join(", ")
+}
+
+pub(crate) fn discriminator_findings(doc: &Value, spec: &ParsedSpec) -> SpecFindings {
+    let mut findings = SpecFindings::default();
+    visit_schema_nodes(doc, String::new(), false, &mut |map, loc| {
+        check_discriminator(map, loc, spec, &mut findings);
+    });
+    let mut problems = Vec::new();
+    for problem in findings.problems.drain(..) {
+        if !problems.contains(&problem) {
+            problems.push(problem);
+        }
+    }
+    findings.problems = problems;
+    findings
+}
+
+fn visit_schema_nodes<'a, F>(value: &'a Value, loc: String, names: bool, visit: &mut F)
+where
+    F: FnMut(&'a Map<String, Value>, &str),
+{
+    match value {
+        Value::Object(map) => {
+            if !names {
+                visit(map, &loc);
+            }
+            for (name, child) in map {
+                let literal = matches!(
+                    name.as_str(),
+                    "example" | "examples" | "default" | "enum" | "const"
+                ) || name.starts_with("x-");
+                if !names && literal {
+                    continue;
+                }
+                let child_names = !names && child.is_object() && NAME_MAPS.contains(&name.as_str());
+                visit_schema_nodes(child, key(&loc, name), child_names, visit);
+            }
+        }
+        Value::Array(items) => {
+            for (i, child) in items.iter().enumerate() {
+                visit_schema_nodes(child, index(&loc, i), false, visit);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn check_discriminator(
+    map: &Map<String, Value>,
+    loc: &str,
+    spec: &ParsedSpec,
+    findings: &mut SpecFindings,
+) {
+    let Some(raw) = map.get("discriminator").and_then(Value::as_object) else {
+        return;
+    };
+    let Some(property) = raw.get("propertyName").and_then(Value::as_str) else {
+        return;
+    };
+    let schemas = &spec.schemas;
+    let mapping: Vec<(&String, String)> = raw
+        .get("mapping")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter_map(|(value, target)| Some((value, ref_name(target.as_str()?))))
+        .collect();
+    let union = ["oneOf", "anyOf"]
+        .into_iter()
+        .find_map(|keyword| Some((keyword, map.get(keyword)?.as_array()?)));
+    let base = schemas
+        .keys()
+        .find(|name| key(&key("components", "schemas"), name) == loc)
+        .filter(|_| union.is_none());
+    let mapping_loc = key(&key(loc, "discriminator"), "mapping");
+
+    if let Some(base) = base
+        && !declares_property(&SchemaNode::Ref { name: base.clone() }, property, schemas)
+    {
+        findings.problems.push(SpecProblem::new(
+            format!("`{base}` does not declare its discriminator property `{property}`"),
+            key(loc, "discriminator"),
+        ));
+    }
+
+    for (value, target) in &mapping {
+        let at = key(&mapping_loc, value);
+        if !schemas.contains_key(target) {
+            findings.problems.push(SpecProblem::new(
+                format!(
+                    "discriminator mapping `{value}` points at `{target}`, which is not a schema"
+                ),
+                at,
+            ));
+            continue;
+        }
+        if let Some((keyword, members)) = union
+            && !members
+                .iter()
+                .any(|member| member_ref(member).as_ref() == Some(target))
+        {
+            findings.problems.push(SpecProblem::new(
+                format!(
+                    "discriminator mapping `{value}` points at `{target}`, which is not one of the {keyword} members"
+                ),
+                at,
+            ));
+            continue;
+        }
+        if let Some(base) = base
+            && !ancestors(target, schemas)
+                .iter()
+                .any(|parent| parent == base)
+        {
+            findings.problems.push(SpecProblem::new(
+                format!(
+                    "discriminator mapping `{value}` points at `{target}`, which does not extend `{base}`"
+                ),
+                at,
+            ));
+            continue;
+        }
+        let member = SchemaNode::Ref {
+            name: target.clone(),
+        };
+        let kind = property_kind(&member, property, schemas);
+        let Some(tag) = usable_value(value, kind) else {
+            findings.problems.push(SpecProblem::new(
+                format!(
+                    "discriminator mapping `{value}` cannot be a value of `{property}`, which is {}",
+                    kind_name(kind)
+                ),
+                at,
+            ));
+            continue;
+        };
+        if let Some(fixed) = fixed_values(&member, property, schemas)
+            && !fixed.contains(&tag)
+        {
+            findings.problems.push(SpecProblem::new(
+                format!(
+                    "discriminator value `{value}` maps to `{target}`, whose `{property}` allows only {}",
+                    shown_values(&fixed)
+                ),
+                at,
+            ));
+        }
+    }
+
+    if let Some(base) = base {
+        for name in schemas.keys() {
+            if ancestors(name, schemas).iter().any(|parent| parent == base) {
+                check_untagged_or_ambiguous(
+                    name,
+                    property,
+                    &mapping,
+                    schemas,
+                    schema_location(name),
+                    findings,
+                );
+            }
+        }
+    }
+
+    let Some((keyword, members)) = union else {
+        return;
+    };
+    for (i, member) in members.iter().enumerate() {
+        let at = index(&key(loc, keyword), i);
+        match member_ref(member) {
+            Some(name) => {
+                let Some(target) = resolve(&name, schemas) else {
+                    continue;
+                };
+                let reference = SchemaNode::Ref { name: name.clone() };
+                if !is_object_like(target, schemas) {
+                    findings.problems.push(not_an_object(property, at));
+                    continue;
+                }
+                if !declares_property(&reference, property, schemas) {
+                    findings.notes.push(SpecNote::new(
+                        format!(
+                            "`{name}` does not declare the discriminator property `{property}`"
+                        ),
+                        at,
+                    ));
+                    continue;
+                }
+                check_left_out_values(&name, property, &mapping, schemas, &at, findings);
+                check_untagged_or_ambiguous(&name, property, &mapping, schemas, at, findings);
+            }
+            None => {
+                let declared_type = member.get("type").and_then(Value::as_str);
+                if declared_type.is_some_and(|t| t != "object") {
+                    findings.problems.push(not_an_object(property, at));
+                } else if !declares_inline(member, property, schemas) {
+                    findings.notes.push(SpecNote::new(
+                        format!(
+                            "an inline member does not declare the discriminator property `{property}`"
+                        ),
+                        at,
+                    ));
+                }
+            }
+        }
+    }
+}
+
+fn check_left_out_values(
+    name: &str,
+    property: &str,
+    mapping: &[(&String, String)],
+    schemas: &SchemaMap,
+    location: &str,
+    findings: &mut SpecFindings,
+) {
+    let member = SchemaNode::Ref {
+        name: name.to_string(),
+    };
+    let Some(fixed) = fixed_values(&member, property, schemas) else {
+        return;
+    };
+    let kind = property_kind(&member, property, schemas);
+    let listed: Vec<EnumValue> = mapping
+        .iter()
+        .filter(|(_, target)| target == name)
+        .filter_map(|(value, _)| usable_value(value, kind))
+        .collect();
+    let left_out: Vec<EnumValue> = fixed
+        .iter()
+        .filter(|value| !listed.contains(value))
+        .cloned()
+        .collect();
+    if left_out.len() < fixed.len() && !left_out.is_empty() {
+        findings.notes.push(SpecNote::new(
+            format!(
+                "`{name}` also allows {} for `{property}`, which the mapping does not list for it; the union leaves it out",
+                shown_values(&left_out)
+            ),
+            location,
+        ));
+    }
+}
+
+fn check_untagged_or_ambiguous(
+    name: &str,
+    property: &str,
+    mapping: &[(&String, String)],
+    schemas: &SchemaMap,
+    location: String,
+    findings: &mut SpecFindings,
+) {
+    let member = SchemaNode::Ref {
+        name: name.to_string(),
+    };
+    let Some(target) = resolve(name, schemas).filter(|target| is_object_like(target, schemas))
+    else {
+        return;
+    };
+    let fixed = fixed_values(&member, property, schemas);
+    if fixed.is_none() && blocks_tag(target, property, schemas) {
+        let reason = if matches!(target, SchemaNode::OneOf { .. } | SchemaNode::AnyOf { .. }) {
+            format!("is itself a union whose members do not all fix `{property}`")
+        } else {
+            format!("has variants of which only some fix `{property}`")
+        };
+        findings.notes.push(SpecNote::new(
+            format!("`{name}` {reason}, so it stays untagged"),
+            location,
+        ));
+        return;
+    }
+    if mapping.iter().any(|(_, target)| target == name) {
+        return;
+    }
+    let kind = property_kind(&member, property, schemas);
+    let Some(implicit) = usable_value(name, kind) else {
+        if fixed.is_none() {
+            findings.problems.push(SpecProblem::new(
+                format!(
+                    "`{name}` has no mapping entry and its schema name cannot be a value of `{property}`, which is {}; map a key it can use",
+                    kind_name(kind)
+                ),
+                location,
+            ));
+        }
+        return;
+    };
+    if fixed.is_some_and(|fixed| !fixed.contains(&implicit)) {
+        return;
+    }
+    if let Some((value, other)) = mapping.iter().find(|(value, _)| value.as_str() == name) {
+        findings.problems.push(SpecProblem::new(
+            format!(
+                "`{name}` is tagged with its schema name, but the mapping key `{value}` already points at `{other}`; the tag is ambiguous"
+            ),
+            location,
+        ));
+    }
+}
+
+fn declares_inline(member: &Value, property: &str, schemas: &SchemaMap) -> bool {
+    if let Some(name) = member_ref(member) {
+        return declares_property(&SchemaNode::Ref { name }, property, schemas);
+    }
+    member
+        .get("properties")
+        .and_then(Value::as_object)
+        .is_some_and(|properties| properties.contains_key(property))
+        || member
+            .get("allOf")
+            .and_then(Value::as_array)
+            .is_some_and(|parts| {
+                parts
+                    .iter()
+                    .any(|part| declares_inline(part, property, schemas))
+            })
+}
+
+fn not_an_object(property: &str, location: String) -> SpecProblem {
+    SpecProblem::new(
+        format!(
+            "a member that is not an object cannot carry the discriminator property `{property}`"
+        ),
+        location,
+    )
+}
+
+fn member_ref(member: &Value) -> Option<String> {
+    member.get("$ref").and_then(Value::as_str).map(ref_name)
+}
+
+fn ref_name(reference: &str) -> String {
+    reference
+        .rsplit('/')
+        .next()
+        .unwrap_or(reference)
+        .trim()
+        .to_string()
+}
+
+fn kind_name(kind: Option<PrimitiveKind>) -> &'static str {
+    match kind {
+        Some(PrimitiveKind::Integer) => "an integer",
+        Some(PrimitiveKind::Number) => "a number",
+        Some(PrimitiveKind::Boolean) => "a boolean",
+        Some(PrimitiveKind::Null) => "null",
+        Some(PrimitiveKind::String) | None => "a string",
     }
 }
 

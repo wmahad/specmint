@@ -1,5 +1,7 @@
 use serde_json::json;
-use specmint::testing::{AWKWARD_NAMES, PARITY, TINY, config, one_file, spec};
+use specmint::testing::{
+    AWKWARD_NAMES, DISCRIMINATORS, PARITY, TINY, config, one_file, propagated_spec, spec,
+};
 use specmint_plugin_ts::TsPlugin;
 
 #[test]
@@ -68,17 +70,8 @@ fn parity_fixture_covers_kubb_critical_behaviors() {
     assert!(types.contains("table_config?: any | null") || types.contains("table_config?: any"));
 
     assert!(
-        types.contains("(EvidenceRequirement & { type: 'evidence' })")
-            && types.contains("(DataRequirement & { type: 'data' })"),
-        "discriminator mapping must narrow arms:\n{types}"
-    );
-    assert!(
-        types.contains(
-            "((EvidenceRequirement & { type: 'evidence' }) | (DataRequirement & { type: 'data' }))[]"
-        ) || types.contains(
-            "((DataRequirement & { type: 'data' }) | (EvidenceRequirement & { type: 'evidence' }))[]"
-        ),
-        "array of discriminated union must parenthesize:\n{types}"
+        types.contains("requirements?: (EvidenceRequirement | DataRequirement)[]"),
+        "members whose const already names their mapping stay as written, and the array parenthesizes the union:\n{types}"
     );
 
     assert!(
@@ -719,5 +712,63 @@ fn an_inline_enum_with_a_boolean_value_is_an_as_const_object_under_every_style()
             "{style}: {types}"
         );
         assert!(!types.contains("True = true"), "{style}: {types}");
+    }
+}
+
+fn discriminator_types(spec: &specmint::adapter::ParsedSpec, ts: serde_json::Value) -> String {
+    one_file(&TsPlugin, spec, &config(json!({ "plugins": { "ts": ts } })))
+}
+
+#[test]
+fn a_discriminated_union_narrows_each_member_with_its_tag_in_member_order() {
+    let types = discriminator_types(&spec(DISCRIMINATORS), json!({}));
+    for line in [
+        "export type Payment = (CardPayment & { method: 'card' }) | (WalletPayment & { method: 'wallet' });",
+        "export type Pet = (Dog & { 'pet-type': 'Dog' }) | (Cat & { 'pet-type': 'Cat' });",
+        "export type Shape = Circle | Square | (Triangle & { shape: 'tri' });",
+        "export type Note = (Memo & { kind: 'note' }) | (Label & { kind: 'label' }) | string;",
+        "export type Event = ((Click & { type: 'click' }) | (Scroll & { type: 'scroll' })) & {",
+    ] {
+        assert!(types.contains(line), "missing {line:?} in:\n{types}");
+    }
+}
+
+#[test]
+fn a_child_of_a_discriminated_base_carries_its_tag() {
+    let types = discriminator_types(&spec(DISCRIMINATORS), json!({}));
+    assert!(
+        types.contains("export type Car = Vehicle & {\n  seats: number;\n  kind: 'car';\n};"),
+        "{types}"
+    );
+    assert!(
+        types.contains("export type Bike = Vehicle & {\n  gears?: number;\n  kind: 'Bike';\n};"),
+        "{types}"
+    );
+}
+
+#[test]
+fn a_tag_on_a_typescript_enum_property_names_the_enum_member() {
+    let types = discriminator_types(&spec(DISCRIMINATORS), json!({ "enum": { "type": "enum" } }));
+    assert!(
+        types.contains(
+            "export type Shape = Circle | Square | (Triangle & { shape: ShapeKind.Tri });"
+        ),
+        "{types}"
+    );
+}
+
+#[test]
+fn propagate_moves_each_tag_into_the_member_and_keeps_the_union_plain() {
+    let types = discriminator_types(&propagated_spec(DISCRIMINATORS), json!({}));
+    for line in [
+        "export type Payment = CardPayment | WalletPayment;",
+        "export type CardPayment = {\n  method: 'card';\n  last4: string;\n};",
+        "export type Pet = Dog | Cat;",
+        "export type Shape = Circle | Square | Triangle;",
+        "export type Triangle = {\n  shape: 'tri';\n",
+        "export type Note = (Memo & { kind: 'note' }) | Label | string;",
+        "export type Label = {\n  name?: string;\n  kind: 'label';\n};",
+    ] {
+        assert!(types.contains(line), "missing {line:?} in:\n{types}");
     }
 }

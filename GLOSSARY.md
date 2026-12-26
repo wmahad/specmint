@@ -48,6 +48,10 @@ _Avoid_: mock, stub, route
 An `include` or `exclude` entry, `{ type, pattern }`, that picks which operations and schemas every plugin generates.
 _Avoid_: rule, selector, match
 
+**Tag**:
+The value of a union's discriminator property that picks one member, from the discriminator's mapping or the member's schema name.
+_Avoid_: discriminator value, kind, type
+
 **Spec problem**:
 Something wrong in a spec that specmint can still read, such as a duplicate operationId or a `$ref` to a missing component, with where in the spec it is. Generate reports it as a warning; `specmint validate` reports it as an error.
 _Avoid_: diagnostic, issue, validation error
