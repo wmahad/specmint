@@ -695,3 +695,49 @@ fn security_and_server_findings_use_swagger_names() {
         ]
     );
 }
+
+#[test]
+fn a_schema_x_nullable_that_is_not_a_boolean_is_a_spec_problem() {
+    let bad = json!({ "type": "string", "x-nullable": "true" });
+    let (problems, _) = warned(document(json!({
+        "paths": { "/a": { "post": {
+            "parameters": [{ "name": "b", "in": "body", "schema": bad }],
+            "responses": { "200": { "description": "ok", "schema": { "type": "array", "items": bad } } }
+        } } },
+        "definitions": { "A": { "type": "object", "properties": { "b": bad } } }
+    })));
+    let problem = |at: &str| format!("`x-nullable` must be a boolean (at {at}[\"x-nullable\"])");
+    assert_eq!(
+        problems,
+        [
+            problem("paths[\"/a\"].post.parameters[0].schema"),
+            problem("paths[\"/a\"].post.responses[\"200\"].schema.items"),
+            problem("definitions.A.properties.b"),
+        ]
+    );
+}
+
+#[test]
+fn an_unused_shared_body_or_form_parameter_is_a_note() {
+    let (problems, notes) = warned(document(json!({
+        "parameters": {
+            "B": { "name": "b", "in": "body", "type": "string", "schema": { "type": "string" } },
+            "F": { "name": "f", "in": "formData", "type": "string", "nullable": true },
+            "Used": { "name": "u", "in": "body", "schema": { "type": "string" } }
+        },
+        "paths": { "/a": { "post": {
+            "parameters": [{ "$ref": "#/parameters/Used" }],
+            "responses": {}
+        } } }
+    })));
+    assert_eq!(problems, Vec::<String>::new());
+    assert_eq!(
+        notes,
+        [
+            "no operation uses this shared body parameter; specmint ignores it (at parameters.B)",
+            "`type` is not a Swagger 2.0 body parameter field; specmint ignores it (at parameters.B.type)",
+            "no operation uses this shared formData parameter; specmint ignores it (at parameters.F)",
+            "`nullable` is not a Swagger 2.0 formData parameter field; specmint ignores it (at parameters.F.nullable)",
+        ]
+    );
+}

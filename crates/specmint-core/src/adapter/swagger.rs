@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use serde_json::{Map, Value, json};
 
 use crate::adapter::validate::{
@@ -64,6 +66,7 @@ pub(crate) fn convert_swagger(doc: &Value) -> (Value, SpecFindings) {
     let mut converter = Converter {
         root,
         findings: SpecFindings::default(),
+        used_bodies: BTreeSet::new(),
     };
     let converted = converter.document();
     let mut findings = converter.findings;
@@ -74,6 +77,7 @@ pub(crate) fn convert_swagger(doc: &Value) -> (Value, SpecFindings) {
 struct Converter<'a> {
     root: &'a Map<String, Value>,
     findings: SpecFindings,
+    used_bodies: BTreeSet<String>,
 }
 
 #[derive(Clone)]
@@ -228,8 +232,8 @@ impl<'a> Converter<'a> {
             for (name, schema) in definitions {
                 let source = key("definitions", name);
                 self.record(key("components.schemas", name), source.clone());
-                self.record(format!("components.schemas[{name:?}]"), source);
-                schemas.insert(name.clone(), convert_schema(schema));
+                self.record(format!("components.schemas[{name:?}]"), source.clone());
+                schemas.insert(name.clone(), self.schema(schema, &source));
             }
             components.insert("schemas".into(), Value::Object(schemas));
         }
@@ -330,6 +334,9 @@ impl<'a> Converter<'a> {
                 location,
             };
             if param.is_body() {
+                if !self.used_bodies.contains(name) {
+                    self.unused_body(&param);
+                }
                 continue;
             }
             if let Some(converted) = self.parameter(&param, &converted_location) {
@@ -337,6 +344,24 @@ impl<'a> Converter<'a> {
             }
         }
         out
+    }
+
+    fn unused_body(&mut self, param: &Param) {
+        let (kind, known): (&str, &[&str]) = if param.place() == "body" {
+            ("body", &BODY_FIELDS)
+        } else {
+            ("formData", &PARAMETER_FIELDS)
+        };
+        self.note(
+            format!("no operation uses this shared {kind} parameter; specmint ignores it"),
+            param.location.clone(),
+        );
+        self.unknown_fields(
+            param.value,
+            known,
+            &format!("{kind} parameter"),
+            &param.location,
+        );
     }
 
     fn entries(&mut self, list: Option<&'a Value>, location: &str) -> Vec<Entry<'a>> {
@@ -367,6 +392,7 @@ impl<'a> Converter<'a> {
                                     Some("body" | "formData")
                                 ) =>
                             {
+                                self.used_bodies.insert(unescape(name));
                                 out.push(Entry::Param(Param {
                                     value: map,
                                     location: key("parameters", &unescape(name)),
@@ -642,7 +668,7 @@ impl<'a> Converter<'a> {
             }
             self.unknown_fields(first.value, &BODY_FIELDS, "body parameter", &first.location);
             let mut schema = match first.value.get("schema") {
-                Some(schema) => convert_schema(schema),
+                Some(schema) => self.schema(schema, &key(&first.location, "schema")),
                 None => {
                     self.problem("a body parameter needs a `schema`", first.location.clone());
                     json!({})
@@ -917,7 +943,7 @@ impl<'a> Converter<'a> {
                         converted.shift_remove("x-nullable");
                         Value::Object(converted)
                     }
-                    None => convert_schema(field),
+                    None => self.schema(field, &items_location),
                 };
                 out.insert("items".into(), converted);
             } else {
@@ -986,7 +1012,7 @@ impl<'a> Converter<'a> {
         let examples_location = key(location, "examples");
         let examples = self.object(map.get("examples"), "examples", &examples_location);
         if let Some(schema) = map.get("schema") {
-            let schema = convert_schema(schema);
+            let schema = self.schema(schema, &key(location, "schema"));
             let mut content = Map::new();
             for media in produces {
                 let entry_location = key(&key(converted_location, "content"), media);
@@ -1042,6 +1068,65 @@ impl<'a> Converter<'a> {
         out.insert("schema".into(), Value::Object(schema));
         copy_extensions(header, &mut out);
         out.shift_remove("x-nullable");
+        Value::Object(out)
+    }
+
+    fn schema(&mut self, schema: &Value, location: &str) -> Value {
+        let Some(map) = schema.as_object() else {
+            return schema.clone();
+        };
+        let mut out = Map::new();
+        for (name, value) in map {
+            let at = key(location, name);
+            let converted = match name.as_str() {
+                "$ref" => match value
+                    .as_str()
+                    .and_then(|r| r.strip_prefix("#/definitions/"))
+                {
+                    Some(rest) => json!(format!("#/components/schemas/{rest}")),
+                    None => value.clone(),
+                },
+                "x-nullable" if value.is_boolean() => {
+                    out.insert("nullable".into(), value.clone());
+                    continue;
+                }
+                "x-nullable" => {
+                    self.problem("`x-nullable` must be a boolean", at);
+                    value.clone()
+                }
+                "discriminator" => match value.as_str() {
+                    Some(property) => json!({ "propertyName": property }),
+                    None => value.clone(),
+                },
+                "properties" => match value.as_object() {
+                    Some(properties) => {
+                        let mut converted = Map::new();
+                        for (name, schema) in properties {
+                            converted.insert(name.clone(), self.schema(schema, &key(&at, name)));
+                        }
+                        Value::Object(converted)
+                    }
+                    None => value.clone(),
+                },
+                "items" | "additionalProperties" | "not" => self.schema(value, &at),
+                "allOf" | "anyOf" | "oneOf" => match value.as_array() {
+                    Some(items) => Value::Array(
+                        items
+                            .iter()
+                            .enumerate()
+                            .map(|(i, item)| self.schema(item, &index(&at, i)))
+                            .collect(),
+                    ),
+                    None => value.clone(),
+                },
+                _ => value.clone(),
+            };
+            out.insert(name.clone(), converted);
+        }
+        file_as_binary(&mut out);
+        if out.contains_key("$ref") && out.get("nullable") == Some(&json!(true)) {
+            return nullable(Value::Object(out));
+        }
         Value::Object(out)
     }
 
@@ -1197,51 +1282,4 @@ fn media_types(listed: Option<&Value>) -> Vec<String> {
 
 fn unescape(segment: &str) -> String {
     segment.replace("~1", "/").replace("~0", "~")
-}
-
-fn convert_schema(schema: &Value) -> Value {
-    let Some(map) = schema.as_object() else {
-        return schema.clone();
-    };
-    let mut out = Map::new();
-    for (name, value) in map {
-        let converted = match name.as_str() {
-            "$ref" => match value
-                .as_str()
-                .and_then(|r| r.strip_prefix("#/definitions/"))
-            {
-                Some(rest) => json!(format!("#/components/schemas/{rest}")),
-                None => value.clone(),
-            },
-            "x-nullable" if value.is_boolean() => {
-                out.insert("nullable".into(), value.clone());
-                continue;
-            }
-            "discriminator" => match value.as_str() {
-                Some(property) => json!({ "propertyName": property }),
-                None => value.clone(),
-            },
-            "properties" => match value.as_object() {
-                Some(properties) => Value::Object(
-                    properties
-                        .iter()
-                        .map(|(name, schema)| (name.clone(), convert_schema(schema)))
-                        .collect(),
-                ),
-                None => value.clone(),
-            },
-            "items" | "additionalProperties" | "not" => convert_schema(value),
-            "allOf" | "anyOf" | "oneOf" => match value.as_array() {
-                Some(items) => Value::Array(items.iter().map(convert_schema).collect()),
-                None => value.clone(),
-            },
-            _ => value.clone(),
-        };
-        out.insert(name.clone(), converted);
-    }
-    file_as_binary(&mut out);
-    if out.contains_key("$ref") && out.get("nullable") == Some(&json!(true)) {
-        return nullable(Value::Object(out));
-    }
-    Value::Object(out)
 }
