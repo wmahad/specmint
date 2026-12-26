@@ -121,6 +121,10 @@ export type ClientValidator =
     };
 export type ClientTransport = "fetch" | "axios";
 export type MethodGroupSetting = boolean | MethodGroupOptions;
+export type SuspenseSetting = boolean | SuspenseOptions;
+export type InfiniteSetting = boolean | InfiniteOptions;
+export type ParamPath = string | string[];
+export type HookReturnType = "data" | "full";
 
 export interface Config {
   name?: string;
@@ -327,8 +331,20 @@ export interface ReactQueryOptions {
   hooks?: boolean;
   query?: MethodGroupSetting;
   mutation?: MethodGroupSetting;
+  suspense?: SuspenseSetting;
+  infinite?: InfiniteSetting;
+  returnType?: HookReturnType;
 }
 export interface MethodGroupOptions {
   methods?: string[];
   importPath?: string;
+}
+export interface SuspenseOptions {}
+export interface InfiniteOptions {
+  queryParam?: string;
+  initialPageParam?: string | number | boolean | null | unknown[] | {};
+  nextParam?: ParamPath;
+  previousParam?: ParamPath;
+  getNextPageParam?: string;
+  getPreviousPageParam?: string;
 }

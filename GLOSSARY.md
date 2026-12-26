@@ -68,6 +68,18 @@ _Avoid_: query plugin, framework plugin
 An operation a hook plugin reads with a cached query: a key helper, a query options factory and, with hooks, a `useX` hook. GET by default.
 _Avoid_: fetcher, loader
 
+**Suspense query**:
+A variant of a query whose hook suspends the component until the data is there, for use inside a Suspense boundary, so the data is never undefined.
+_Avoid_: blocking query, eager query
+
+**Infinite query**:
+A variant of a query that reads a list page by page, sending each page's param in one query parameter and finding the next page's param from the page before it, or by counting pages.
+_Avoid_: paginated query, pager
+
+**Full result**:
+Everything a client call resolves to: the status, the headers, the body and the raw request and response. A hook plugin returns it in place of the body when its `returnType` is `full`.
+_Avoid_: raw response, envelope
+
 **Mutation**:
 An operation a hook plugin runs on demand: a key helper, a mutation options factory and, with hooks, a `useX` hook. POST, PUT, PATCH and DELETE by default.
 _Avoid_: action, command

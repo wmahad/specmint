@@ -27,7 +27,7 @@ export default defineConfig({
     contentType: "application/json",
     enums: "inline",
     pathParamsCasing: "camelcase",
-    server: { index: 0, variables: { region: "eu" } },
+    server: { index: 0, variables: {} },
   },
 
   include: [{ type: "tag", pattern: "pet" }],
@@ -52,6 +52,17 @@ export default defineConfig({
     msw: { parser: "faker", baseURL: "*" },
     zod: false,
     client: { output: { path: "clients", barrel: { type: "named", namespace: true } }, transport: "axios", baseURL: "https://petstore3.swagger.io/api/v3", throwOnErrorDefault: true, returnType: "full", validator: false },
-    reactQuery: { hooks: true, query: { methods: ["GET"] }, mutation: { methods: ["POST", "PUT", "PATCH", "DELETE"] } },
+    reactQuery: {
+      hooks: true,
+      query: { methods: ["GET"] },
+      mutation: { methods: ["POST", "PUT", "PATCH", "DELETE"] },
+      suspense: true,
+      infinite: {
+        queryParam: "tags",
+        initialPageParam: ["dog"],
+        getNextPageParam: "(_lastPage, _allPages, tags) => (tags.includes('dog') ? ['cat'] : undefined)",
+      },
+      returnType: "data",
+    },
   },
 });
