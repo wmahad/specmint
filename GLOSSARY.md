@@ -16,6 +16,10 @@ _Avoid_: IR, AST, model
 A built-in part of specmint that writes one kind of output file from the parsed spec, switched on or off in the config.
 _Avoid_: emitter, generator, extension
 
+**Barrel**:
+An `index.ts`, written by core, that re-exports generated files so an app can import them from one place. A plugin that writes a folder has one there, and may have one in each subfolder, unless its barrel is turned off; a plugin that writes a single file has none of its own. The root barrel, at the output root, re-exports across plugins and is off unless asked for.
+_Avoid_: index file, entry point
+
 **Plugin dependency**:
 A plugin that another plugin needs switched on, because the second plugin's output imports the first one's.
 _Avoid_: requirement, peer
@@ -41,7 +45,7 @@ The extension core writes on every relative import in generated files, set by `o
 _Avoid_: module suffix, file extension
 
 **Handler**:
-A generated MSW request handler that answers one operation with the data a test passes, or with a factory's fake data when the msw plugin's parser is `faker`.
+A generated MSW request handler that answers one operation with the data a test passes. With none passed it sends the spec's example, or else what the msw plugin's `parser` falls back to: nothing for `data`, a factory's fake data for `faker`.
 _Avoid_: mock, stub, route
 
 **Client**:
@@ -80,8 +84,16 @@ _Avoid_: diagnostic, issue, validation error
 Something in a spec worth knowing that isn't wrong, such as a `$ref` inside example data that OpenAPI treats as literal, with where in the spec it is. It is printed but never fails a run or changes an exit code.
 _Avoid_: info, hint, lint
 
+**Output pass**:
+A step run over the output folder or from the project root after the files are written: the formatter (`output.format`), the linter (`output.lint`) and each `output.postGenerate` command. A dry run runs none.
+_Avoid_: hook, post-processing step
+
+**Dry run**:
+A run with `--dry-run`, which reports each file as created, changed, unchanged or removed and writes nothing.
+_Avoid_: preview, plan, check
+
 **Watched file**:
-A file whose save makes `--watch` generate again: the config file, and the spec when it is a local file.
+A file whose save makes `--watch` generate again: the config file, and every config's spec when it is a local file.
 _Avoid_: watch target, dependency
 
 **Platform package**:

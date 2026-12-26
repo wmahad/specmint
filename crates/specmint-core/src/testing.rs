@@ -2,9 +2,7 @@ use std::collections::BTreeMap;
 
 use crate::adapter::{ParsedSpec, parse_openapi, propagate_discriminators};
 use crate::config::Config;
-use crate::plugin::{
-    Plugin, naming_for, run_plugin_as_written_with_naming, run_plugin_with_naming,
-};
+use crate::plugin::{Emitted, Plugin, PluginContext, emit, naming_for};
 
 pub const TINY: &str = include_str!("../tests/fixtures/tiny.openapi.yaml");
 pub const PARITY: &str = include_str!("../tests/fixtures/parity.openapi.yaml");
@@ -28,22 +26,43 @@ pub fn config(json: serde_json::Value) -> Config {
     Config::for_plugins(json).unwrap()
 }
 
+pub fn emitted(
+    plugins: &[&dyn Plugin],
+    spec: &ParsedSpec,
+    config: &Config,
+    as_written: bool,
+) -> crate::Result<Emitted> {
+    let naming = naming_for(plugins.iter().copied(), config, spec)?;
+    emit(
+        plugins,
+        &PluginContext {
+            config,
+            naming: &naming,
+            spec,
+        },
+        as_written,
+    )
+}
+
+fn by_path(emitted: Emitted) -> BTreeMap<String, String> {
+    emitted
+        .files
+        .into_iter()
+        .map(|file| {
+            (
+                file.relative_path.to_string_lossy().replace('\\', "/"),
+                file.contents,
+            )
+        })
+        .collect()
+}
+
 pub fn files(
     plugins: &[&dyn Plugin],
     spec: &ParsedSpec,
     config: &Config,
 ) -> BTreeMap<String, String> {
-    let naming = naming_for(plugins.iter().copied(), config, spec).unwrap();
-    let mut files = BTreeMap::new();
-    for plugin in plugins {
-        for file in run_plugin_with_naming(*plugin, config, spec, &naming).unwrap() {
-            files.insert(
-                file.relative_path.to_string_lossy().replace('\\', "/"),
-                file.contents,
-            );
-        }
-    }
-    files
+    by_path(emitted(plugins, spec, config, false).unwrap())
 }
 
 pub fn written_files(
@@ -51,17 +70,7 @@ pub fn written_files(
     spec: &ParsedSpec,
     config: &Config,
 ) -> BTreeMap<String, String> {
-    let naming = naming_for(plugins.iter().copied(), config, spec).unwrap();
-    let mut files = BTreeMap::new();
-    for plugin in plugins {
-        for file in run_plugin_as_written_with_naming(*plugin, config, spec, &naming).unwrap() {
-            files.insert(
-                file.relative_path.to_string_lossy().replace('\\', "/"),
-                file.contents,
-            );
-        }
-    }
-    files
+    by_path(emitted(plugins, spec, config, true).unwrap())
 }
 
 pub fn one_file(plugin: &dyn Plugin, spec: &ParsedSpec, config: &Config) -> String {

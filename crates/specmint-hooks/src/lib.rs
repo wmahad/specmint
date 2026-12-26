@@ -8,7 +8,8 @@ use specmint::naming::{Declaration, Naming, Scope, Slot, apply_affix_rule_with_s
 use specmint::plugin::PluginContext;
 use specmint::write::file_in;
 use specmint_plugin_client::{
-    ClientOptions, ClientReturnType, cannot_be_fetched, function_slot, options_required, sends_body,
+    ClientOptions, ClientReturnType, cannot_be_fetched, function_slot, options_required,
+    runtime_file, sends_body,
 };
 use specmint_plugin_ts::{OperationTypeNames, OperationTypes, TsOptions};
 
@@ -403,7 +404,7 @@ pub struct HookCore<'a> {
     pub settings: HookSettings,
     pub client: ClientOptions,
     pub ts_file: String,
-    pub client_barrel: String,
+    pub client_runtime: String,
     operation_types: OperationTypes<'a>,
     naming: &'a Naming,
     operations: &'a [OperationNode],
@@ -415,7 +416,7 @@ impl<'a> HookCore<'a> {
         Ok(Self {
             settings,
             ts_file: TsOptions::from_config(ctx.config)?.output.path,
-            client_barrel: client.file("index.ts"),
+            client_runtime: runtime_file("client.ts"),
             client,
             operation_types: OperationTypes::new(ctx.naming, ctx.spec),
             naming: ctx.naming,
