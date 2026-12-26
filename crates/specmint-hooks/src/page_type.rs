@@ -111,12 +111,7 @@ impl Types<'_> {
     }
 
     pub fn holds_null(&self, ty: &TsType) -> bool {
-        self.any_of(ty, 0, &|ty| {
-            matches!(
-                ty,
-                TsType::Nullable(_) | TsType::Keyword("null" | "any" | "unknown")
-            )
-        })
+        self.is_any(ty) || self.accepts_at(&Value::Null, ty, 0)
     }
 
     fn every(&self, ty: &TsType, depth: usize, test: &dyn Fn(&TsType) -> bool) -> bool {

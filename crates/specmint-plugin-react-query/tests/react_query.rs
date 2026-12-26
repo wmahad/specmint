@@ -1089,6 +1089,35 @@ fn a_required_page_param_is_never_sent_as_undefined() {
 }
 
 #[test]
+fn a_required_page_param_behind_an_all_of_holds_null_only_if_every_part_does() {
+    let yaml = paged_spec(&[
+        (
+            "described",
+            "required: true, schema: { allOf: [{ type: string }, { description: page }] }",
+            TEXT_PAGE,
+        ),
+        (
+            "nullable",
+            "required: true, schema: { allOf: [{ type: string, nullable: true }, { description: page }] }",
+            TEXT_PAGE,
+        ),
+    ]);
+    let infinite = json!({ "queryParam": "cursor", "initialPageParam": null, "nextParam": "next" });
+    let (files, warnings) = paged(&yaml, &json!(true), &json!({}), &infinite);
+    assert_eq!(infinite_ids(&files), ["nullable"]);
+    assert_eq!(
+        warnings,
+        [
+            "reactQuery writes no infinite query for described: its `cursor` query parameter is required, so no page can be asked for without it; set plugins.reactQuery.infinite.initialPageParam to a value"
+        ]
+    );
+    let infinite = json!({ "queryParam": "cursor", "initialPageParam": "", "nextParam": "next" });
+    let (files, warnings) = paged(&yaml, &json!(true), &json!({}), &infinite);
+    assert_eq!(infinite_ids(&files), ["described", "nullable"]);
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+#[test]
 fn an_all_of_that_only_adds_constraints_is_paged_as_its_type() {
     let yaml = paged_spec(&[
         (
