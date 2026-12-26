@@ -148,6 +148,13 @@ const outputs = {
   request: { plugins: { ts: true, zod: true, client: { validator: { request: "zod", params: "zod" } } } },
 } as const;
 
+const transports = ["fetch", "axios"] as const;
+type HttpTransport = (typeof transports)[number];
+
+function folderOf(name: string, transport: HttpTransport): string {
+  return transport === "fetch" ? name : `axios-${name}`;
+}
+
 function tsFiles(root: string): string[] {
   return readdirSync(root, { recursive: true, encoding: "utf8" })
     .filter((file) => file.endsWith(".ts"))
@@ -166,7 +173,10 @@ before(() => {
   symlinkSync(path.join(packageDir, "node_modules"), path.join(dir, "node_modules"), "dir");
   writeFileSync(path.join(dir, "package.json"), JSON.stringify({ type: "module" }));
   writeFileSync(path.join(dir, "spec.yaml"), spec);
-  for (const [name, config] of Object.entries(outputs)) {
+  const configs = Object.entries(outputs).flatMap(([name, { plugins }]) =>
+    transports.map((transport) => [folderOf(name, transport), { plugins: { ...plugins, client: { transport, ...plugins.client } } }] as const),
+  );
+  for (const [name, config] of configs) {
     const generated = generate(name, config);
     assert.equal(generated.status, 0, generated.stderr);
     for (const file of tsFiles(path.join(dir, name))) {
@@ -225,6 +235,7 @@ export async function calls(): Promise<void> {
 
 test("the generated clients, zod and zod/mini schemas and a call site type-check under tsc --strict --noUnusedLocals --noUnusedParameters", () => {
   writeFileSync(path.join(dir, "check.mts"), callSite);
+  writeFileSync(path.join(dir, "axios-check.mts"), callSite.replaceAll('from "./', 'from "./axios-'));
   const result = spawnSync(
     tsc,
     [
@@ -243,7 +254,8 @@ test("the generated clients, zod and zod/mini schemas and a call site type-check
       "--pretty", "false",
       "--types", "node",
       "check.mts",
-      ...Object.keys(outputs).flatMap((name) => tsFiles(path.join(dir, name))),
+      "axios-check.mts",
+      ...Object.keys(outputs).flatMap((name) => transports.flatMap((transport) => tsFiles(path.join(dir, folderOf(name, transport))))),
     ],
     { cwd: dir, encoding: "utf8" },
   );
@@ -292,16 +304,23 @@ function json(status: number, body: unknown): () => Response {
   return () => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 }
 
-async function load(name: keyof typeof outputs) {
-  const api = await import(pathToFileURL(path.join(dir, name, "clients", "index.ts")).href);
+async function load(name: keyof typeof outputs, transport: HttpTransport) {
+  const api = await import(pathToFileURL(path.join(dir, folderOf(name, transport), "clients", "index.ts")).href);
+  if (transport === "axios") api.getAxiosInstance().defaults.adapter = "fetch";
   api.client.setConfig({ baseURL: "https://stub.example.com" });
   return api;
 }
 
 type Invalid = { name: string; message: string; part: string; issues: { path: PropertyKey[] }[]; status?: number };
 
+type Load = (name: keyof typeof outputs) => Promise<any>;
+
+function testBoth(title: string, run: (load: Load, transport: HttpTransport) => Promise<void>): void {
+  for (const transport of transports) test(`${title} (${transport})`, () => run((name) => load(name, transport), transport));
+}
+
 for (const name of ["full", "mini", "miniCompiled"] as const) {
-  test(`${name}: a bad request is rejected before fetch is called`, async () => {
+  testBoth(`${name}: a bad request is rejected before fetch is called`, async (load) => {
     const api = await load(name);
     await assert.rejects(api.updatePet({ path: { petId: 0 }, body: { name: "Rex" } }), (error: Invalid) => {
       assert.equal(api.isValidationError(error), true);
@@ -332,7 +351,7 @@ for (const name of ["full", "mini", "miniCompiled"] as const) {
     assert.deepEqual(sent, []);
   });
 
-  test(`${name}: a valid round trip sends the request and returns the validated body`, async () => {
+  testBoth(`${name}: a valid round trip sends the request and returns the validated body`, async (load) => {
     const api = await load(name);
     const result = await api.updatePet({ path: { petId: 7 }, query: { dryRun: true }, body: { name: "Rex", born: "2020-01-02" } });
     assert.equal(result.status, 200);
@@ -348,7 +367,7 @@ for (const name of ["full", "mini", "miniCompiled"] as const) {
   });
 }
 
-test("an invalid response throws a ValidationError naming the status, path and message", async () => {
+testBoth("an invalid response throws a ValidationError naming the status, path and message", async (load) => {
   const api = await load("full");
   reply = json(200, { id: "1", name: "Rex" });
   await assert.rejects(api.updatePet({ path: { petId: 1 }, body: { name: "Rex" } }), (error: Invalid) => {
@@ -368,7 +387,7 @@ test("an invalid response throws a ValidationError naming the status, path and m
   await assert.rejects(api.updatePet({ path: { petId: 1 }, body: { name: "Rex" } }).unwrap(), (error: Invalid) => error.name === "ValidationError");
 });
 
-test("an error body is checked against its status's schema, and a valid one still throws a ResponseError", async () => {
+testBoth("an error body is checked against its status's schema, and a valid one still throws a ResponseError", async (load) => {
   const api = await load("full");
   reply = json(404, { message: "gone" });
   await assert.rejects(api.updatePet({ path: { petId: 1 }, body: { name: "Rex" } }), (error: { status: number }) => {
@@ -386,7 +405,7 @@ test("an error body is checked against its status's schema, and a valid one stil
   await assert.rejects(api.updatePet({ path: { petId: 1 }, body: { name: "Rex" } }), (error: { status: number }) => api.isResponseError(error));
 });
 
-test("without throwing, an invalid response comes back as the result's error", async () => {
+testBoth("without throwing, an invalid response comes back as the result's error", async (load) => {
   const api = await load("mini");
   reply = json(200, { id: 1 });
   const result = await api.updatePet({ path: { petId: 1 }, body: { name: "Rex" } });
@@ -396,7 +415,7 @@ test("without throwing, an invalid response comes back as the result's error", a
   assert.deepEqual(result.error.issues[0].path, ["name"]);
 });
 
-test("returnType data throws on an invalid response and returns it with throwOnError false", async () => {
+testBoth("returnType data throws on an invalid response and returns it with throwOnError false", async (load) => {
   const api = await load("data");
   reply = json(200, { id: 1 });
   await assert.rejects(api.updatePet({ path: { petId: 1 }, body: { name: "" } }), (error: Invalid) => error.part === "response");
@@ -405,7 +424,7 @@ test("returnType data throws on an invalid response and returns it with throwOnE
   assert.equal(sent.length, 2);
 });
 
-test("request-only validation leaves responses unchecked, and a call can switch a part off", async () => {
+testBoth("request-only validation leaves responses unchecked, and a call can switch a part off", async (load) => {
   const api = await load("request");
   reply = json(200, { wrong: true });
   const result = await api.updatePet({ path: { petId: 1 }, body: { name: "Rex" } });
@@ -416,7 +435,7 @@ test("request-only validation leaves responses unchecked, and a call can switch 
 });
 
 for (const name of ["full", "mini", "miniCompiled"] as const) {
-  test(`${name}: omitting a required body is rejected before fetch is called`, async () => {
+  testBoth(`${name}: omitting a required body is rejected before fetch is called`, async (load) => {
     const api = await load(name);
     await assert.rejects(api.updatePet({ path: { petId: 1 } }), (error: Invalid) => {
       assert.equal(error.part, "body");
@@ -429,7 +448,7 @@ for (const name of ["full", "mini", "miniCompiled"] as const) {
     assert.equal(sent.length, 1);
   });
 
-  test(`${name}: a response is checked against the schema of its own content type`, async () => {
+  testBoth(`${name}: a response is checked against the schema of its own content type`, async (load) => {
     const api = await load(name);
     const reply200 = (contentType: string, body: string) => () => new Response(body, { status: 200, headers: { "content-type": contentType } });
     const invalid = async () => (await api.getReport({ throwOnError: false })).error !== undefined;
@@ -443,7 +462,7 @@ for (const name of ["full", "mini", "miniCompiled"] as const) {
     assert.equal(await invalid(), false);
   });
 
-  test(`${name}: an absent body is not validated where none can be sent`, async () => {
+  testBoth(`${name}: an absent body is not validated where none can be sent`, async (load) => {
     const api = await load(name);
     const valid = async (call: Promise<{ error: unknown }>) => assert.equal(api.isValidationError((await call).error), false);
     reply = () => new Response(null, { status: 200, headers: { "content-type": "application/json" } });
@@ -456,7 +475,7 @@ for (const name of ["full", "mini", "miniCompiled"] as const) {
 }
 
 for (const name of ["coerce", "coerceMini", "coerceMiniCompiled"] as const) {
-  test(`${name}: coercion never applies to the request that is checked`, async () => {
+  testBoth(`${name}: coercion never applies to the request that is checked`, async (load) => {
     const api = await load(name);
     const body = async (value: unknown) => assert.rejects(api.search({ query: { term: "x" }, body: value }), (error: Invalid) => error.part === "body");
     await body({ a: 1 });
@@ -470,7 +489,7 @@ for (const name of ["coerce", "coerceMini", "coerceMiniCompiled"] as const) {
     assert.deepEqual(sent, []);
   });
 
-  test(`${name}: coercion still applies to responses`, async () => {
+  testBoth(`${name}: coercion still applies to responses`, async (load) => {
     const api = await load(name);
     reply = json(200, { id: "1", name: 2 });
     assert.deepEqual((await api.updatePet({ path: { petId: 1 }, body: { name: "Rex" } })).data, { id: 1, name: "2" });

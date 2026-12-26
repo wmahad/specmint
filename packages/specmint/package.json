@@ -59,6 +59,7 @@
     "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
     "ajv": "8.20.0",
+    "axios": "1.23.0",
     "crate-specmint-napi": "workspace:*",
     "dayjs": "1.11.23",
     "eslint": "10.17.0",

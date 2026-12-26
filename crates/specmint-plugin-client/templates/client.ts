@@ -8,7 +8,7 @@ import { ResponseError, ValidationError } from './types{{ext}}';
 
 export * from './types{{ext}}';
 export type { MediaType, MediaTypeContext, MediaTypes, RequestBody } from './mediaTypes{{ext}}';
-export { defaultTransport } from './transport{{ext}}';
+export * from './transport{{ext}}';
 export type { BodyEncoding, CookieParamStyle, HeaderParamStyle, PathParamStyle, PathStyle, QueryParamStyle, QueryStyle, Styles } from './serializers{{ext}}';
 
 const emptyStatuses = new Set([204, 205, 304]);

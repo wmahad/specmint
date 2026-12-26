@@ -163,7 +163,7 @@ impl Plugin for ReactQueryPlugin {
                 operation: &operation,
                 hooks: options.hooks,
                 return_type: core.client.return_type,
-                runtime: import_between(output, &file, &core.client_runtime),
+                runtime: core.client.runtime_import(output, &file),
                 client: import_between(output, &file, &client_file),
                 ts_file: import_between(output, &file, &core.ts_file),
             };

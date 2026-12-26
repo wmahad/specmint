@@ -146,8 +146,8 @@ export { getInventory } from './getInventory';
 export { getPetById } from './getPetById';
 export { getUserByName } from './getUserByName';
 export { loginUser } from './loginUser';
-export { defaultTransport, createClient, client, withUnwrap, unwrapResult, resolveThrowOnError, ResponseError, isResponseError, ValidationError, isValidationError } from '../.specmint/client';
-export type { MediaType, MediaTypeContext, MediaTypes, RequestBody, BodyEncoding, CookieParamStyle, HeaderParamStyle, PathParamStyle, PathStyle, QueryParamStyle, QueryStyle, Styles, HttpMethod, SuccessStatusCode, SuccessOf, ErrorOf, ToStatusNumber, EmptyErrorBody, DataOf, TypedHeaders, RequestResult, Unwrappable, Unwrapped, UnwrappedResult, DataShape, ContentType, OAuthFlowUrls, Auth, SecurityRequirement, AuthToken, AuthResolver, ResolvedRequest, Transport, ValidationIssue, StandardSchema, Validators, ValidationPart, RequestConfig, Options, ClientConfig, UrlConfig, ClientInstance, ResponseErrorOf } from '../.specmint/client';
+export { createClient, client, withUnwrap, unwrapResult, resolveThrowOnError, ResponseError, isResponseError, ValidationError, isValidationError, defaultTransport } from '../.specmint/client';
+export type { MediaType, MediaTypeContext, MediaTypes, RequestBody, BodyEncoding, CookieParamStyle, HeaderParamStyle, PathParamStyle, PathStyle, QueryParamStyle, QueryStyle, Styles, HttpMethod, SuccessStatusCode, SuccessOf, ErrorOf, ToStatusNumber, EmptyErrorBody, DataOf, TypedHeaders, RequestResult, Unwrappable, Unwrapped, UnwrappedResult, DataShape, ContentType, OAuthFlowUrls, Auth, SecurityRequirement, AuthToken, AuthResolver, ResolvedRequest, Transport, ValidationIssue, StandardSchema, Validators, ValidationPart, RequestConfig, Options, ClientConfig, UrlConfig, ClientInstance, ResponseErrorOf, TransportOptions } from '../.specmint/client';
 "
     );
 }
@@ -190,7 +190,7 @@ fn every_relative_import_carries_the_import_extension_and_resolves_from_a_nested
     );
     assert!(
         files["api/clients/index.ts"]
-            .contains("export { defaultTransport, createClient, client, withUnwrap, unwrapResult, resolveThrowOnError, ResponseError, isResponseError, ValidationError, isValidationError } from '../../.specmint/client.ts';")
+            .contains("export { createClient, client, withUnwrap, unwrapResult, resolveThrowOnError, ResponseError, isResponseError, ValidationError, isValidationError, defaultTransport } from '../../.specmint/client.ts';")
     );
     let import = regex::Regex::new(r#"from '(\.[^']*)'"#).unwrap();
     for (name, contents) in files

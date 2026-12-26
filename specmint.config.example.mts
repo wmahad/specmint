@@ -51,7 +51,7 @@ export default defineConfig({
     faker: { seed: 2, locale: "de", typeMode: "inferred", dateParser: "faker", regexGenerator: "faker" },
     msw: { parser: "faker", baseURL: "*" },
     zod: { mini: false, compile: { strict: true }, typeGuards: { is: true, assert: true } },
-    client: { output: { path: "clients", barrel: { type: "named", namespace: true } }, baseURL: "https://petstore3.swagger.io/api/v3", throwOnErrorDefault: true, returnType: "full", validator: false },
+    client: { output: { path: "clients", barrel: { type: "named", namespace: true } }, transport: "axios", baseURL: "https://petstore3.swagger.io/api/v3", throwOnErrorDefault: true, returnType: "full", validator: false },
     reactQuery: { hooks: true, query: { methods: ["GET"] }, mutation: { methods: ["POST", "PUT", "PATCH", "DELETE"] } },
   },
 });

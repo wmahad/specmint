@@ -348,9 +348,9 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
     let naming = ctx.naming;
     let use_faker = msw_cfg.parser == MswParser::Faker;
     let ts_options = TsOptions::from_config(ctx.config)?;
-    let types_file = ts_options.import_path(&ctx.config.output);
+    let types_file = ts_options.import_path(&ctx.config.output, &msw_cfg.output.path);
     let factories = FakerOptions::from_config(ctx.config)?;
-    let factories_file = factories.import_path(&ctx.config.output);
+    let factories_file = factories.import_path(&ctx.config.output, &msw_cfg.output.path);
     let factory_names = factories.names()?;
     let typing = typing(ctx.config, ctx.spec, &ts_options);
     let handler_names_for = msw_cfg.handler_names()?;

@@ -49,8 +49,16 @@ A generated MSW request handler that answers one operation with the data a test 
 _Avoid_: mock, stub, route
 
 **Client**:
-The generated functions that call the API, one per operation, with typed parameters and typed results, plus the small runtime they send requests through.
+The generated functions that call the API, one per operation, with typed parameters and typed results, plus the small runtime they send requests through, unless a custom client takes the runtime's place.
 _Avoid_: SDK, API wrapper, fetcher
+
+**Transport**:
+The part of the client's runtime that sends a request over the network and hands back the response, fetch by default or axios, set by `transport`.
+_Avoid_: adapter, HTTP client, driver
+
+**Custom client**:
+A client module the user writes and names with `importPath`, which the generated functions call in place of the runtime specmint writes.
+_Avoid_: bring-your-own client, client adapter, custom runtime
 
 **Hook plugin**:
 A plugin that writes query library code on top of the client, such as reactQuery, built on the hook core that decides which operations are queries or mutations and how their keys and names look.
