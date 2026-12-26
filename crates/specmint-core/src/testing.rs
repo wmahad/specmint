@@ -23,9 +23,7 @@ pub fn propagated_spec(yaml: &str) -> ParsedSpec {
 }
 
 pub fn adapted_spec(yaml: &str, config: &Config) -> ParsedSpec {
-    apply_adapter_options(spec(yaml), &config.adapter)
-        .unwrap()
-        .0
+    apply_adapter_options(spec(yaml), config).unwrap().0
 }
 
 pub fn config(json: serde_json::Value) -> Config {

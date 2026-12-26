@@ -244,6 +244,7 @@ impl Plugin for FakerPlugin {
                 .map(|(_, type_name, _)| type_name)
                 .chain(names.success_alias_name())
                 .chain(sent_body_name(names))
+                .filter(|type_name| type_name.reused_component().is_none())
                 .map(|type_name| (factory_names.operation(type_name), type_name.slot.clone()))
         });
         Ok(reserved
@@ -364,7 +365,10 @@ fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<Strin
 
     for names in operation_types.iter() {
         let operation = names.operation();
-        for (code, declared, schema) in names.status_names() {
+        for (code, declared, schema) in names
+            .status_names()
+            .filter(|(_, declared, _)| declared.reused_component().is_none())
+        {
             let status_ctx = if names.is_blob_status(code) {
                 &blob_ctx
             } else {
@@ -393,7 +397,10 @@ fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<Strin
             write_forwarding_factory(&mut out, &factory, type_name, &status_factory, param);
             out.push('\n');
         }
-        if let (Some(declared), Some(request_body)) = (names.body_name(), &operation.request_body) {
+        let own_body = names
+            .body_name()
+            .filter(|declared| declared.reused_component().is_none());
+        if let (Some(declared), Some(request_body)) = (own_body, &operation.request_body) {
             let type_name = &declared.name;
             let factory = factory_names.operation(declared);
             let body_ctx = if body_types_binary_as_blob(operation) {
@@ -498,6 +505,7 @@ fn type_imports(
         .collect();
     imports.extend(
         operation_type_names(operation_types)
+            .filter(|type_name| type_name.reused_component().is_none())
             .map(|type_name| (type_name.name.clone(), type_name.slot.clone())),
     );
     imports

@@ -1,14 +1,16 @@
 use super::lift::lift_enums;
 use super::model::*;
+use super::reuse::reuse_components;
 use super::validate::{SpecFindings, SpecNote, SpecProblem, operation_location};
-use crate::config::{AdapterConfig, CaseStyle, EnumPlacement, PathParamsCasing, ServerSelection};
+use crate::config::{CaseStyle, Config, EnumPlacement, PathParamsCasing, ServerSelection};
 use crate::error::{Error, Result};
-use crate::naming::to_case;
+use crate::naming::{Naming, to_case};
 
 pub fn apply_adapter_options(
     mut spec: ParsedSpec,
-    options: &AdapterConfig,
+    config: &Config,
 ) -> Result<(ParsedSpec, SpecFindings)> {
+    let options = &config.adapter;
     let mut findings = SpecFindings::default();
     if let Some(content_type) = &options.content_type {
         keep_content_type(&mut spec, content_type, &mut findings);
@@ -16,6 +18,9 @@ pub fn apply_adapter_options(
     if let Some(PathParamsCasing::Camelcase) = options.path_params_casing {
         camel_case_path_params(&mut spec, &mut findings);
     }
+    let naming =
+        Naming::new(config.naming.clone())?.with_schemas(spec.schemas.keys().map(String::as_str));
+    findings.notes.extend(reuse_components(&mut spec, &naming));
     if options.enums == EnumPlacement::Root {
         lift_enums(&mut spec, &mut findings);
     }

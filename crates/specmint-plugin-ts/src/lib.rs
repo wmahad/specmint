@@ -830,6 +830,15 @@ pub struct TypeName {
     pub slot: Slot,
 }
 
+impl TypeName {
+    pub fn reused_component(&self) -> Option<&str> {
+        match &self.slot {
+            Slot::Schema(name) => Some(name),
+            Slot::Reserved | Slot::Operation { .. } => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Declares {
     Type,
@@ -838,6 +847,7 @@ enum Declares {
 
 struct Allocator<'n> {
     naming: &'n Naming,
+    schemas: &'n SchemaMap,
     index: usize,
     declared: Vec<(TypeName, Declares)>,
 }
@@ -856,9 +866,49 @@ impl Allocator<'_> {
         type_name
     }
 
+    fn declare_or_reuse(
+        &mut self,
+        part: String,
+        base: String,
+        shape: Option<BodyShape<'_>>,
+        direction: Direction,
+    ) -> TypeName {
+        match shape.and_then(|shape| self.component_named(&base, shape, direction)) {
+            Some(component) => TypeName {
+                name: base,
+                base: self.naming.schema_value_base(component),
+                dedupe: self.naming.schema_dedupe_suffix(component),
+                slot: Slot::Schema(component.to_string()),
+            },
+            None => self.declare(part, base, Declares::Type),
+        }
+    }
+
+    fn component_named<'s>(
+        &self,
+        base: &str,
+        shape: BodyShape<'s>,
+        direction: Direction,
+    ) -> Option<&'s str> {
+        let BodyShape::Schema(SchemaNode::Ref { name }) = shape else {
+            return None;
+        };
+        let component = self.schemas.get(name)?;
+        let same_type = self.naming.schema_type_name(name) == base
+            && !matches!(component, SchemaNode::Enum { .. })
+            && (direction == Direction::Response || !reaches_read_only(name, self.schemas));
+        same_type.then_some(name)
+    }
+
     fn assign_enum(&mut self, part: String, base: String) -> String {
         self.declare(part, base, Declares::InlineEnum).name
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Direction {
+    Request,
+    Response,
 }
 
 struct ParamGroup {
@@ -994,6 +1044,7 @@ impl<'a> OperationTypeNames<'a> {
     ) -> Self {
         let mut taken = Allocator {
             naming,
+            schemas,
             index,
             declared: Vec::new(),
         };
@@ -1030,10 +1081,15 @@ impl<'a> OperationTypeNames<'a> {
             .iter()
             .map(|(code, schema)| {
                 let schema = returned_schema(operation, code, schema);
-                let type_name = taken.declare(
+                let single = operation
+                    .response_content
+                    .get(code)
+                    .is_some_and(|contents| contents.len() == 1);
+                let type_name = taken.declare_or_reuse(
                     format!("status {code} response type"),
                     format!("{base}Status{}", naming.status_code_name(code)),
-                    Declares::Type,
+                    returned_shape(operation, code, schema).filter(|_| single),
+                    Direction::Response,
                 );
                 let error_code = collect_error_code_values(schema).map(|_| {
                     taken.assign_enum(
@@ -1046,10 +1102,15 @@ impl<'a> OperationTypeNames<'a> {
             .collect::<Vec<_>>();
         let body = (operation.request_body.is_some() || !operation.request_content.is_empty())
             .then(|| {
-                taken.declare(
+                let shape = match operation.request_content.as_slice() {
+                    [content] => Some(request_body_shape(content)),
+                    _ => None,
+                };
+                taken.declare_or_reuse(
                     "request body type".to_string(),
                     format!("{base}Body"),
-                    Declares::Type,
+                    shape,
+                    Direction::Request,
                 )
             });
         let success_alias = operation
@@ -1088,7 +1149,12 @@ impl<'a> OperationTypeNames<'a> {
                         Some((content, response_body_shape(&content.media_type(), schema)))
                     })
                     .collect();
-                content_variants(entries, (&type_name.name, &part_of), naming, &mut taken)
+                content_variants(
+                    entries,
+                    (&type_name.name, &part_of),
+                    Direction::Response,
+                    &mut taken,
+                )
             })
             .collect::<Vec<_>>();
         let mut header_sets: Vec<(&'a [ParameterNode], String)> = Vec::new();
@@ -1161,7 +1227,7 @@ impl<'a> OperationTypeNames<'a> {
                     .map(|content| (content, request_body_shape(content)))
                     .collect(),
                 (&body_name.name, "request body"),
-                naming,
+                Direction::Request,
                 &mut taken,
             ),
             None => Vec::new(),
@@ -1233,6 +1299,21 @@ impl<'a> OperationTypeNames<'a> {
             .filter(|headers| headers.group.name == name)
             .filter_map(|headers| headers.alias_of.as_deref())
             .collect()
+    }
+
+    fn reused(&self) -> impl Iterator<Item = &TypeName> {
+        let variants = self
+            .statuses
+            .iter()
+            .flat_map(|status| &status.variants)
+            .chain(&self.body_variants)
+            .map(|variant| &variant.type_name);
+        self.statuses
+            .iter()
+            .map(|status| &status.type_name)
+            .chain(&self.body)
+            .chain(variants)
+            .filter(|type_name| type_name.reused_component().is_some())
     }
 
     fn closure(&self, wanted: &IndexSet<String>) -> IndexSet<String> {
@@ -1437,7 +1518,7 @@ fn params_required<'p>(
 fn content_variants<'a>(
     entries: Vec<(&'a MediaContent, BodyShape<'a>)>,
     (base_name, part_of): (&str, &str),
-    naming: &Naming,
+    direction: Direction,
     taken: &mut Allocator<'_>,
 ) -> Vec<ContentVariant<'a>> {
     if entries.len() < 2 {
@@ -1447,9 +1528,14 @@ fn content_variants<'a>(
         .into_iter()
         .map(|(content, shape)| {
             let media_type = content.media_type();
-            let suffix = naming.content_type_name(&media_type);
+            let suffix = taken.naming.content_type_name(&media_type);
             let part = format!("`{}` {part_of} type", content.content_type);
-            let type_name = taken.declare(part, format!("{base_name}{suffix}"), Declares::Type);
+            let type_name = taken.declare_or_reuse(
+                part,
+                format!("{base_name}{suffix}"),
+                Some(shape),
+                direction,
+            );
             ContentVariant {
                 media_type,
                 content_type: &content.content_type,
@@ -2073,8 +2159,9 @@ struct OperationEmit<'k> {
 }
 
 impl OperationEmit<'_> {
-    fn keeps(&self, name: &str) -> bool {
-        self.keep.is_none_or(|keep| keep.contains(name))
+    fn keeps(&self, type_name: &TypeName) -> bool {
+        type_name.reused_component().is_none()
+            && self.keep.is_none_or(|keep| keep.contains(&type_name.name))
     }
 }
 
@@ -2089,20 +2176,20 @@ fn write_operation_types(
     let export = emit.export;
 
     for group in &op_names.param_groups {
-        if emit.keeps(&group.name) {
+        if emit.keeps(&group.type_name) {
             write_param_group(out, group, &op.parameters, schema_types, emit)?;
         }
     }
 
     for status in &op_names.statuses {
-        if emit.keeps(&status.name) {
+        if emit.keeps(&status.type_name) {
             write_response_type(out, status, schema_types, emit)?;
         }
         write_content_variants(out, &status.variants, schema_types, None, emit)?;
     }
 
     for headers in op_names.statuses.iter().filter_map(|s| s.headers.as_ref()) {
-        if !emit.keeps(&headers.group.name) {
+        if !emit.keeps(&headers.group.type_name) {
             continue;
         }
         match &headers.alias_of {
@@ -2115,7 +2202,10 @@ fn write_operation_types(
     }
 
     if let (Some(alias), Some(target)) = (
-        op_names.success_alias().filter(|alias| emit.keeps(alias)),
+        op_names
+            .success_alias_name()
+            .filter(|alias| emit.keeps(alias))
+            .map(|alias| &alias.name),
         op_names
             .success_status()
             .and_then(|code| op_names.status_type(code)),
@@ -2124,7 +2214,8 @@ fn write_operation_types(
         out.push('\n');
     }
 
-    if let Some(body_name) = op_names.body().filter(|body| emit.keeps(body)) {
+    if let Some(body_name) = op_names.body_name().filter(|body| emit.keeps(body)) {
+        let body_name = &body_name.name;
         let ts = match (
             &op.request_body,
             op.default_request_content().map(request_body_shape),
@@ -2150,10 +2241,10 @@ fn write_operation_types(
         emit,
     )?;
 
-    if emit.keeps(op_names.options()) {
+    if emit.keeps(op_names.options_name()) {
         write_options_type(out, op_names, schema_types.styles.optional, export);
     }
-    if emit.keeps(op_names.responses()) {
+    if emit.keeps(op_names.responses_name()) {
         write_responses_type(out, op_names, export);
     }
     Ok(())
@@ -2170,10 +2261,13 @@ impl LocalOperationTypes {
         &'s self,
         used: impl IntoIterator<Item = (&'s str, Slot)>,
     ) -> impl Iterator<Item = (String, Slot)> {
-        used.into_iter()
+        let imports: IndexSet<(String, Slot)> = used
+            .into_iter()
             .filter(|(name, _)| !self.declares(name))
             .map(|(name, slot)| (name.to_string(), slot))
             .chain(self.schema_imports.iter().cloned())
+            .collect();
+        imports.into_iter()
     }
 
     fn declares(&self, name: &str) -> bool {
@@ -2225,6 +2319,13 @@ impl TsOptions {
             };
             write_operation_types(&mut local.source, op_names, &schema_types, self, &emit)?;
             schema_types.widened.take();
+            refs.borrow_mut().extend(
+                op_names
+                    .reused()
+                    .filter(|type_name| keep.contains(&type_name.name))
+                    .filter_map(TypeName::reused_component)
+                    .map(str::to_string),
+            );
             wanted.retain(|name| !keep.contains(name));
         }
         local.schema_imports = refs
@@ -2247,7 +2348,10 @@ fn write_content_variants(
     emit: &OperationEmit<'_>,
 ) -> Result<()> {
     let strip_readonly = request_strip_readonly.unwrap_or(false);
-    for variant in variants.iter().filter(|variant| emit.keeps(&variant.name)) {
+    for variant in variants
+        .iter()
+        .filter(|variant| emit.keeps(&variant.type_name))
+    {
         let ts = match variant.shape {
             BodyShape::Schema(schema) if request_strip_readonly.is_some() => {
                 schema_to_ts(schema, schema_types, strip_readonly)?

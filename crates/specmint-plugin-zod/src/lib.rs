@@ -233,8 +233,13 @@ impl Plugin for ZodPlugin {
                 ));
             }
         }
-        for (_, twin) in request_twins(ctx.naming, ctx.spec, &options) {
-            declarations.push(Declaration::new(scope.clone(), twin.name, twin.slot));
+        let twins = request_twins(ctx.naming, ctx.spec, &options);
+        for twin in twins.values() {
+            declarations.push(Declaration::new(
+                scope.clone(),
+                &twin.name,
+                twin.slot.clone(),
+            ));
         }
         let operation_types = OperationTypes::new(ctx.naming, ctx.spec);
         for (index, types) in operation_types.iter().enumerate() {
@@ -243,7 +248,7 @@ impl Plugin for ZodPlugin {
                 slot,
                 type_name,
                 ..
-            } in operation_entries(ctx.naming, &options, index, types)
+            } in operation_entries(ctx.naming, &options, index, types, &twins)
             {
                 if options.inferred {
                     declarations.push(Declaration::new(
@@ -622,7 +627,7 @@ fn render_zod(plugin: &PluginContext<'_>, zod: &ZodOptions) -> Result<(String, V
 
     let operation_types = OperationTypes::new(naming, spec);
     for (index, types) in operation_types.iter().enumerate() {
-        for entry in operation_entries(naming, zod, index, types) {
+        for entry in operation_entries(naming, zod, index, types, &twins) {
             let ctx = ZodCtx {
                 naming,
                 zod,

@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use crate::adapter::discriminator::{Inheritance, narrow_inherited_children};
 use crate::adapter::model::*;
+use crate::adapter::reuse::ComponentShapes;
 use crate::adapter::swagger::{convert_swagger, is_swagger};
 use crate::adapter::validate::{
     Origins, SpecFindings, discriminator_findings, index, inheritance_findings, key,
@@ -227,12 +228,18 @@ fn base_discriminator(schema: &ReferenceOr<Schema>) -> Option<Discriminator> {
 
 struct ComponentLookup<'a> {
     components: Option<&'a openapiv3::Components>,
+    shapes: ComponentShapes,
 }
 
 impl<'a> ComponentLookup<'a> {
     fn from_spec(spec: &'a OpenAPI) -> Self {
         Self {
             components: spec.components.as_ref(),
+            shapes: spec
+                .components
+                .as_ref()
+                .map(|components| ComponentShapes::new(&components.schemas))
+                .unwrap_or_default(),
         }
     }
 
@@ -270,6 +277,12 @@ impl<'a> ComponentLookup<'a> {
         let name = component_ref_name(reference, "schemas")?;
         let entry = self.components?.schemas.get(name)?;
         resolve_ref_or(entry, |r| self.schema(r))
+    }
+
+    fn same_as(&self, schema: &ReferenceOr<Schema>) -> Vec<String> {
+        self.components
+            .map(|components| self.shapes.same_as(schema, &components.schemas))
+            .unwrap_or_default()
     }
 
     fn schema_example(&self, schema: &ReferenceOr<Schema>) -> Option<Value> {
@@ -890,6 +903,11 @@ fn media_contents(
                     .schema
                     .as_ref()
                     .and_then(|schema| components.schema_example(schema)),
+                same_as: media
+                    .schema
+                    .as_ref()
+                    .map(|schema| components.same_as(schema))
+                    .unwrap_or_default(),
             })
         })
         .collect()
@@ -1083,7 +1101,7 @@ fn primitive(
     }
 }
 
-fn synthesize_operation_id(method: &str, path: &str) -> String {
+pub(super) fn synthesize_operation_id(method: &str, path: &str) -> String {
     let cleaned: String = path
         .split('/')
         .filter(|s| !s.is_empty())
@@ -1603,7 +1621,7 @@ fn set_root_nullable(schema: &mut SchemaNode, nullable: bool) {
     }
 }
 
-fn ref_name(r: &str) -> String {
+pub(super) fn ref_name(r: &str) -> String {
     r.rsplit('/').next().unwrap_or(r).trim().to_string()
 }
 

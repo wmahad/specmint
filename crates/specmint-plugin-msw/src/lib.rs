@@ -213,7 +213,11 @@ impl Plugin for MswPlugin {
         let scope = Scope::File(options.output.path.clone());
         let mut declarations = Vec::new();
         let mut declare = |name: String, slot: Slot| {
-            declarations.push(Declaration::new(scope.clone(), name, slot));
+            let declaration = Declaration::new(scope.clone(), name, slot);
+            let shared = matches!(declaration.slot, Slot::Schema(_));
+            if !shared || !declarations.contains(&declaration) {
+                declarations.push(declaration);
+            }
         };
         for name in PRELUDE_NAMES {
             declare(name.to_string(), Slot::Reserved);

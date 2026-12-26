@@ -148,7 +148,7 @@ const cases: { title: string; paths: string[]; schemas: string[]; originals: str
 ];
 
 for (const [position, { title, paths, schemas, originals }] of cases.entries()) {
-  test(`${title} get distinct names, are noted, and pass tsc --strict`, () => {
+  test(`${title} get distinct names, fail validate, and pass tsc --strict`, () => {
     const project = path.join(dir, `case${position}`);
     mkdirSync(project);
     writeFileSync(
@@ -173,12 +173,12 @@ components:
     const run = (...args: string[]) => spawnSync(process.execPath, [cli, ...args], { cwd: project, encoding: "utf8" });
 
     const validated = run("validate", "-c", "specmint.config.json");
-    assert.equal(validated.status, 0, validated.stderr);
-    const notes = validated.stderr.split("\n");
+    assert.equal(validated.status, 1, validated.stderr);
+    const problems = validated.stderr.split("\n");
     for (const parts of originals) {
       assert.ok(
-        notes.some((line) => parts.every((part) => line.includes(part))),
-        `no note names ${parts.join(" and ")}:\n${validated.stderr}`,
+        problems.some((line) => parts.every((part) => line.includes(part))),
+        `no problem names ${parts.join(" and ")}:\n${validated.stderr}`,
       );
     }
 
@@ -186,7 +186,7 @@ components:
     assert.equal(generated.status, 0, generated.stderr);
     assert.deepEqual(
       generated.stderr.split("\n").filter((line) => line.includes("both name")),
-      notes.filter((line) => line.includes("both name")),
+      problems.filter((line) => line.includes("both name")).map((line) => line.replace(/^error:/, "warning:")),
     );
 
     const files = readdirSync(path.join(project, "gen"), { recursive: true, encoding: "utf8" })

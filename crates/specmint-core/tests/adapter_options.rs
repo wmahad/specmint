@@ -69,8 +69,8 @@ components:
     ShelfToyColorEnum: { type: string, enum: [red, blue], nullable: true }
 "##;
 
-fn adapter(options: serde_json::Value) -> AdapterConfig {
-    serde_json::from_value(options).unwrap()
+fn adapter(options: serde_json::Value) -> Config {
+    Config::for_plugins(json!({ "adapter": options })).unwrap()
 }
 
 fn adapted(options: serde_json::Value) -> (ParsedSpec, SpecFindings) {
@@ -109,10 +109,13 @@ fn defaults_follow_kubb_except_integer_type() {
 
 #[test]
 fn empty_schema_type_follows_unknown_type_unless_set() {
-    let mapping = adapter(json!({ "unknownType": "any" })).type_mapping();
+    let mapping = adapter(json!({ "unknownType": "any" }))
+        .adapter
+        .type_mapping();
     assert_eq!(mapping.empty_schema, UnknownType::Any);
-    let mapping =
-        adapter(json!({ "unknownType": "any", "emptySchemaType": "unknown" })).type_mapping();
+    let mapping = adapter(json!({ "unknownType": "any", "emptySchemaType": "unknown" }))
+        .adapter
+        .type_mapping();
     assert_eq!(mapping.unknown, UnknownType::Any);
     assert_eq!(mapping.empty_schema, UnknownType::Unknown);
 }

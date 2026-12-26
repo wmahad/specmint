@@ -329,16 +329,7 @@ fn a_rerun_prints_problems_then_plugin_warnings_then_notes() {
                 "note: $ref `#/components/schemas/Pet` inside example data is literal; OpenAPI doesn't follow it (at components.schemas.Pet.example)"
             ),
             err(
-                r#"note: the status 200 response type of operation `listPets` and the status 200 response type of operation `listPets` both name the identifier `ListPetsStatus200`; the latter is emitted as `ListPetsStatus200_2` (at paths["/owners"].get)"#
-            ),
-            err(
-                r#"note: the success response type of operation `listPets` and the success response type of operation `listPets` both name the identifier `ListPetsResponse`; the latter is emitted as `ListPetsResponse_2` (at paths["/owners"].get)"#
-            ),
-            err(
-                r#"note: the options type of operation `listPets` and the options type of operation `listPets` both name the identifier `ListPetsOptions`; the latter is emitted as `ListPetsOptions_2` (at paths["/owners"].get)"#
-            ),
-            err(
-                r#"note: the responses type of operation `listPets` and the responses type of operation `listPets` both name the identifier `ListPetsResponses`; the latter is emitted as `ListPetsResponses_2` (at paths["/owners"].get)"#
+                r#"note: several operations have the operationId `listPets`, so the names of the later ones get a number, such as `ListPetsStatus200_2` (at paths["/owners"].get)"#
             ),
             out("gen/zod.ts"),
         ]

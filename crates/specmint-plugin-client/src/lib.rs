@@ -534,7 +534,7 @@ impl Plugin for ClientPlugin {
         );
         let operation_types = OperationTypes::new(ctx.naming, ctx.spec);
         let ts = TsOptions::from_config(ctx.config)?;
-        let validation = Validation::new(ctx.config, &options, &operation_types)?;
+        let validation = Validation::new(ctx, &options, &operation_types)?;
         for (index, types) in generated_operations(&operation_types) {
             let name = names.declared(ctx.naming, index, &types.operation().operation_id);
             let slot = function_slot(index);
@@ -680,7 +680,7 @@ impl Plugin for ClientPlugin {
         let ts_file = ts.output.path.clone();
         let names = options.function_names()?;
         let operation_types = OperationTypes::new(ctx.naming, ctx.spec);
-        let validation = Validation::new(ctx.config, &options, &operation_types)?;
+        let validation = Validation::new(ctx, &options, &operation_types)?;
         for (position, types) in generated_operations(&operation_types) {
             let name = names.declared(ctx.naming, position, &types.operation().operation_id);
             let file = options.file(&format!("{name}.ts"));
@@ -1251,17 +1251,17 @@ struct Validation<'a> {
 
 impl<'a> Validation<'a> {
     fn new(
-        config: &Config,
+        ctx: &PluginContext<'_>,
         options: &ClientOptions,
         operation_types: &OperationTypes<'a>,
     ) -> Result<Option<Self>> {
         if !options.validator.is_on() {
             return Ok(None);
         }
-        let zod = ZodOptions::from_config(config)?;
+        let zod = ZodOptions::from_config(ctx.config)?;
         Ok(Some(Self {
             validator: options.validator,
-            names: operation_schema_names(&zod, operation_types),
+            names: operation_schema_names(ctx.naming, ctx.spec, &zod, operation_types),
             file: zod.output.path,
             operations: operation_types
                 .iter()

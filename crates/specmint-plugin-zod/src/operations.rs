@@ -1,11 +1,13 @@
-use specmint::adapter::{MediaType, OperationNode, ParameterLocation, ParameterNode, SchemaNode};
+use specmint::adapter::{
+    MediaType, OperationNode, ParameterLocation, ParameterNode, ParsedSpec, SchemaNode,
+};
 use specmint::naming::{Naming, Slot};
 use specmint_plugin_ts::{
     BodyShape, OperationTypeNames, OperationTypes, TypeName, request_body_shape,
     response_body_shape,
 };
 
-use crate::ZodOptions;
+use crate::{Twins, ZodOptions, request_twins};
 
 pub(crate) struct Entry<'a> {
     pub name: String,
@@ -46,6 +48,14 @@ pub enum StatusSchemas {
 impl ZodOptions {
     pub fn operation_schema_name(&self, type_name: &TypeName) -> String {
         self.affixed(&type_name.base, &type_name.dedupe)
+    }
+
+    fn body_schema_name(&self, twins: &Twins, type_name: &TypeName) -> String {
+        type_name
+            .reused_component()
+            .and_then(|component| twins.get(component))
+            .map(|twin| twin.name.clone())
+            .unwrap_or_else(|| self.operation_schema_name(type_name))
     }
 
     fn own_name(&self, naming: &Naming, index: usize, part: String, base: String) -> Named {
@@ -102,6 +112,7 @@ pub(crate) fn operation_entries<'a>(
     zod: &ZodOptions,
     index: usize,
     types: &OperationTypeNames<'a>,
+    twins: &Twins,
 ) -> Vec<Entry<'a>> {
     let operation = types.operation();
     let mut entries = Vec::new();
@@ -133,10 +144,16 @@ pub(crate) fn operation_entries<'a>(
         for (_, variant, shape) in types.status_variants(code) {
             let named = zod.shared(variant);
             variants.push(named.name.clone());
+            if variant.reused_component().is_some() {
+                continue;
+            }
             entries.push(named.entry(Value::Schema(Shape::Response(shape))));
         }
         let named = zod.shared(type_name);
         status_names.push((code, named.name.clone()));
+        if type_name.reused_component().is_some() {
+            continue;
+        }
         entries.push(named.entry(if variants.is_empty() {
             Value::Schema(status_shape(operation, code))
         } else {
@@ -172,17 +189,28 @@ pub(crate) fn operation_entries<'a>(
         let named = zod.shared(alias);
         entries.push(named.entry(Value::Alias(target)));
     }
-    let errors: Vec<String> = status_names
+    let error_codes: Vec<&str> = status_names
         .iter()
-        .filter(|(code, _)| !code.starts_with('2') && operation.status_content(code).is_some())
-        .map(|(_, name)| name.clone())
+        .map(|(code, _)| *code)
+        .filter(|code| !code.starts_with('2') && operation.status_content(code).is_some())
         .collect();
-    if !errors.is_empty() {
+    let error_base = naming.error_type_base(&operation.operation_id);
+    let component_is_the_error = matches!(
+        error_codes.as_slice(),
+        [code] if types.status_variants(code).next().is_none()
+            && matches!(
+                status_shape(operation, code),
+                Shape::Response(BodyShape::Schema(SchemaNode::Ref { name }))
+                    if zod.schema_name_for(naming, name) == zod.affixed(&error_base, "")
+            )
+    );
+    let errors: Vec<String> = error_codes.into_iter().filter_map(status_name).collect();
+    if !errors.is_empty() && !component_is_the_error {
         let named = zod.own_name(
             naming,
             index,
             "error response schema".to_string(),
-            naming.error_type_base(&operation.operation_id),
+            error_base,
         );
         entries.push(named.entry(union_or_alias(errors)));
     }
@@ -192,7 +220,10 @@ pub(crate) fn operation_entries<'a>(
         for (content_type, variant, shape) in types.body_variants() {
             let named = zod.shared(variant);
             if default.is_some_and(|content| content.content_type == content_type) {
-                default_variant = Some(named.name.clone());
+                default_variant = Some(zod.body_schema_name(twins, variant));
+            }
+            if variant.reused_component().is_some() {
+                continue;
             }
             entries.push(named.entry(Value::Schema(Shape::Request(shape))));
         }
@@ -205,7 +236,9 @@ pub(crate) fn operation_entries<'a>(
                 None => Value::Schema(Shape::Unknown),
             },
         };
-        entries.push(named.entry(value));
+        if body.reused_component().is_none() {
+            entries.push(named.entry(value));
+        }
     }
     for location in ParameterLocation::ALL {
         let Some(group) = types.params_name(location) else {
@@ -235,9 +268,12 @@ fn essence(content_type: &str) -> String {
 }
 
 pub fn operation_schema_names(
+    naming: &Naming,
+    spec: &ParsedSpec,
     zod: &ZodOptions,
     types: &OperationTypes<'_>,
 ) -> Vec<OperationSchemaNames> {
+    let twins = request_twins(naming, spec, zod);
     types
         .iter()
         .map(|types| {
@@ -251,7 +287,7 @@ pub fn operation_schema_names(
             let body_variants = types
                 .body_variants()
                 .map(|(content_type, variant, _)| {
-                    (essence(content_type), zod.operation_schema_name(variant))
+                    (essence(content_type), zod.body_schema_name(&twins, variant))
                 })
                 .collect();
             let statuses = types
@@ -288,7 +324,7 @@ pub fn operation_schema_names(
                 params,
                 body: types
                     .body_name()
-                    .map(|body| zod.operation_schema_name(body)),
+                    .map(|body| zod.body_schema_name(&twins, body)),
                 body_variants,
                 statuses,
             }

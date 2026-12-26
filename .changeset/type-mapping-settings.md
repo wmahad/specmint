@@ -6,4 +6,4 @@ New `adapter` options from kubb v5's OAS adapter, applied by every plugin: `date
 
 **Breaking:** schemas with no type (`{}`, `additionalProperties: true`, a response or body without a schema) are now `unknown` instead of `any`, in types and zod schemas. Set `adapter.unknownType: "any"` to keep the old output.
 
-Every rename to keep names apart is now a note, printed whatever `adapter.validate` says. It was a spec problem, so `"strict"` and `specmint validate` no longer fail on colliding names alone.
+An inline JSON body or response that is the same schema as the component whose name it would take (`ListPetsBody`) now uses that component in every plugin, with a note, instead of being renamed to `ListPetsBody_2`. Other name collisions are still spec problems. With `adapter.validate: false` a rename is now printed as a note instead of happening silently, and a repeated operationId prints one note for all its renames. Operations without an operationId whose method and path give the same one are now reported too.
