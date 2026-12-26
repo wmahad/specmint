@@ -24,7 +24,10 @@ use specmint::naming::{
     quote,
 };
 use specmint::plugin::{OutputFile, Plugin, PluginContext};
-use specmint_plugin_ts::{EnumShape, OperationTypes, SchemaTypeNames, TsOptions, TypeName};
+use specmint_plugin_ts::{
+    EnumShape, OperationTypeNames, OperationTypes, SchemaTypeNames, TsOptions, TypeName,
+    blob_schema_names, body_types_binary_as_blob, request_body_as_typed, shared_binary_types,
+};
 
 pub struct FakerPlugin;
 
@@ -158,7 +161,7 @@ impl Plugin for FakerPlugin {
                 .status_names()
                 .map(|(_, type_name, _)| type_name)
                 .chain(names.success_alias_name())
-                .chain(names.body_name())
+                .chain(sent_body_name(names))
                 .map(|type_name| (factory_names.operation(type_name), type_name.slot.clone()))
         });
         Ok(reserved
@@ -173,6 +176,26 @@ impl Plugin for FakerPlugin {
         Ok(vec![PathBuf::from(
             FakerOptions::from_config(config)?.output.path,
         )])
+    }
+
+    fn warnings(&self, ctx: &PluginContext<'_>, _selected: &[&str]) -> Result<Vec<String>> {
+        let strip_readonly = TsOptions::from_config(ctx.config)?.strip_readonly;
+        let blobs = blob_schema_names(ctx.spec);
+        Ok(ctx
+            .spec
+            .operations
+            .iter()
+            .flat_map(|operation| {
+                shared_binary_types(operation, &ctx.spec.schemas, &blobs, strip_readonly)
+                    .into_iter()
+                    .map(|name| {
+                        format!(
+                            "the request body of {} refers to {name}, which JSON also uses, so its factory fills the binary properties with strings",
+                            operation.operation_id
+                        )
+                    })
+            })
+            .collect())
     }
 
     fn generate(&self, ctx: &PluginContext<'_>) -> Result<Vec<OutputFile>> {
@@ -225,7 +248,18 @@ fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<Strin
     out.push_str(&prelude());
     out.push('\n');
 
+    let blobs = blob_schema_names(spec);
+    let blob_types = schema_types.with_binary_as_blob();
+    let blob_ctx = FactoryWriteCtx {
+        schema_types: &blob_types,
+        ..write_ctx
+    };
     for (schema_name, schema) in schemas {
+        let schema_ctx = if blobs.contains(schema_name) {
+            &blob_ctx
+        } else {
+            &write_ctx
+        };
         let factory = factory_names.schema(naming, schema_name);
         let type_name = schema_types.reference_type_name(schema_name);
         write_schema_factory(
@@ -234,7 +268,7 @@ fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<Strin
             &type_name,
             Some(schema_name.as_str()),
             schema,
-            &write_ctx,
+            schema_ctx,
         )?;
         out.push('\n');
     }
@@ -267,14 +301,17 @@ fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<Strin
         if let (Some(declared), Some(request_body)) = (names.body_name(), &operation.request_body) {
             let type_name = &declared.name;
             let factory = factory_names.operation(declared);
-            write_schema_factory(
-                &mut out,
-                &factory,
-                type_name,
-                None,
-                request_body,
-                &write_ctx,
-            )?;
+            let body_ctx = if body_types_binary_as_blob(operation) {
+                &blob_ctx
+            } else {
+                &write_ctx
+            };
+            let typed = types.strip_readonly.then(|| {
+                let binary = body_types_binary_as_blob(operation).then_some(&blobs);
+                request_body_as_typed(request_body, schemas, binary)
+            });
+            let schema = typed.as_ref().unwrap_or(request_body);
+            write_schema_factory(&mut out, &factory, type_name, None, schema, body_ctx)?;
             out.push('\n');
         }
     }
@@ -282,8 +319,9 @@ fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<Strin
     Ok(out)
 }
 
-const PRELUDE_NAMES: [&str; 17] = [
+const PRELUDE_NAMES: [&str; 18] = [
     "Array",
+    "Blob",
     "Extract",
     "Math",
     "NonNullable",
@@ -301,6 +339,12 @@ const PRELUDE_NAMES: [&str; 17] = [
     "withSyncedPagination",
     "configureFaker",
 ];
+
+fn sent_body_name<'n>(names: &'n OperationTypeNames<'_>) -> Option<&'n TypeName> {
+    names
+        .body_name()
+        .filter(|_| names.operation().request_body.is_some())
+}
 
 fn type_imports(
     schemas: &SchemaMap,
@@ -322,13 +366,14 @@ fn type_imports(
                 .status_names()
                 .map(|(_, type_name, _)| type_name)
                 .chain(names.success_alias_name())
-                .chain(names.body_name())
+                .chain(sent_body_name(names))
                 .map(|type_name| (type_name.name.clone(), type_name.slot.clone())),
         );
     }
     imports
 }
 
+#[derive(Clone, Copy)]
 struct FactoryWriteCtx<'a> {
     naming: &'a Naming,
     schemas: &'a SchemaMap,

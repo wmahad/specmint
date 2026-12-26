@@ -10,11 +10,15 @@ export type HeaderParamStyle = { explode?: boolean; contentType?: string };
 
 export type CookieParamStyle = { explode?: boolean; contentType?: string };
 
+export type BodyEncoding = { style?: QueryStyle; explode?: boolean; allowReserved?: boolean; contentType?: string };
+
 export type Styles = {
   path?: Record<string, PathParamStyle>;
   query?: Record<string, QueryParamStyle>;
   header?: Record<string, HeaderParamStyle>;
   cookie?: Record<string, CookieParamStyle>;
+  body?: Record<string, BodyEncoding>;
+  encodings?: Record<string, Record<string, BodyEncoding>>;
 };
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
@@ -26,16 +30,35 @@ export function notNullish(value: unknown): boolean {
 }
 
 export function toValue(value: unknown): string {
-  return value instanceof Date ? value.toISOString() : String(value);
+  if (value instanceof Date) return value.toISOString();
+  return isStructured(value) ? JSON.stringify(value, jsonReplacer) : String(value);
 }
 
 export function encodeComponent(value: unknown): string {
   return encodeURIComponent(toValue(value));
 }
 
-function isJson(contentType: string | undefined): boolean {
-  const type = contentType?.split(';')[0]?.trim().toLowerCase() ?? '';
-  return type.endsWith('/json') || type.endsWith('+json');
+export function baseContentType(contentType: string | null | undefined): string | undefined {
+  const base = contentType?.split(';')[0]?.trim().toLowerCase();
+  return base ? base : undefined;
+}
+
+export function isJsonMediaType(contentType: string | null | undefined): boolean {
+  const type = baseContentType(contentType) ?? '';
+  return type === 'application/json' || type === 'text/json' || type.endsWith('+json');
+}
+
+export function isBinaryData(value: unknown): boolean {
+  return value instanceof Blob || value instanceof ArrayBuffer || ArrayBuffer.isView(value);
+}
+
+export function jsonReplacer(key: string, value: unknown): unknown {
+  if (isBinaryData(value)) throw new TypeError(`Cannot send ${key || 'the body'} as JSON, it is binary data.`);
+  return typeof value === 'bigint' ? value.toString() : value;
+}
+
+export function isStructured(value: unknown): boolean {
+  return typeof value === 'object' && value !== null && !(value instanceof Date);
 }
 
 function toAsciiJson(value: unknown): string {
@@ -60,7 +83,7 @@ function entriesOf(value: Record<string, unknown>): Array<[string, unknown]> {
 
 export function serializePathParam(name: string, value: unknown, options: PathParamStyle = {}): string {
   if (!notNullish(value)) return '';
-  if (isJson(options.contentType)) return encodeComponent(JSON.stringify(value));
+  if (isJsonMediaType(options.contentType)) return encodeComponent(JSON.stringify(value));
   const style = options.style ?? 'simple';
   const explode = options.explode ?? false;
   const prefix = style === 'label' ? '.' : style === 'matrix' ? ';' : '';
@@ -93,7 +116,7 @@ export function serializePath(url: string, path: unknown, styles: Record<string,
         names.push(name);
         const value = values[name];
         const options = styles[name];
-        if (!isJson(options?.contentType) && isEmptyValue(value)) {
+        if (!isJsonMediaType(options?.contentType) && isEmptyValue(value)) {
           throw new TypeError(`Missing path parameter ${name}.`);
         }
         const result = serializePathParam(name, value, options);
@@ -128,7 +151,7 @@ function serializeDeepObject(key: string, value: unknown, encode: (value: unknow
 
 export function serializeQueryParam(key: string, value: unknown, options: QueryParamStyle = {}): Array<string> {
   if (!notNullish(value)) return [];
-  if (isJson(options.contentType)) return [`${encodeComponent(key)}=${encodeComponent(JSON.stringify(value))}`];
+  if (isJsonMediaType(options.contentType)) return [`${encodeComponent(key)}=${encodeComponent(JSON.stringify(value, jsonReplacer))}`];
   const style = options.style ?? 'form';
   const explode = options.explode ?? (style === 'form' || style === 'deepObject');
   const encode = options.allowReserved ? encodeReserved : encodeComponent;
@@ -160,7 +183,7 @@ export function serializeHeaders(headers: unknown, styles: Record<string, Header
   if (!isRecord(headers)) return serialized;
   for (const [key, value] of Object.entries(headers)) {
     if (!notNullish(value)) continue;
-    if (isJson(styles[key]?.contentType)) {
+    if (isJsonMediaType(styles[key]?.contentType)) {
       serialized[key] = toAsciiJson(value);
     } else if (Array.isArray(value)) {
       serialized[key] = value.filter(notNullish).map(toValue).join(',');
@@ -177,7 +200,7 @@ export function serializeHeaders(headers: unknown, styles: Record<string, Header
 }
 
 function serializeCookie(name: string, value: unknown, options: CookieParamStyle): string {
-  if (isJson(options.contentType)) return `${name}=${encodeComponent(JSON.stringify(value))}`;
+  if (isJsonMediaType(options.contentType)) return `${name}=${encodeComponent(JSON.stringify(value))}`;
   const explode = options.explode ?? true;
   if (Array.isArray(value)) {
     const items = value.filter(notNullish).map(encodeComponent);

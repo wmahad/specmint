@@ -36,10 +36,43 @@ pub struct OperationNode {
     pub response_headers: IndexMap<String, Vec<ParameterNode>>,
 }
 
+impl OperationNode {
+    pub fn default_request_content(&self) -> Option<&MediaContent> {
+        default_content(&self.request_content)
+    }
+}
+
+pub(crate) fn default_content(contents: &[MediaContent]) -> Option<&MediaContent> {
+    let json = |content: &&MediaContent| content.media_type().is_json();
+    let typed = |content: &&MediaContent| content.schema.is_some();
+    contents
+        .iter()
+        .find(|content| json(content) && typed(content))
+        .or_else(|| contents.iter().find(typed))
+        .or_else(|| contents.iter().find(json))
+        .or_else(|| contents.first())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MediaContent {
     pub content_type: String,
     pub schema: Option<SchemaNode>,
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub encoding: IndexMap<String, BodyEncoding>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BodyEncoding {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<ParameterStyle>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub explode: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_reserved: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub headers: Vec<String>,
 }
 
 impl MediaContent {
@@ -71,6 +104,24 @@ impl MediaType {
             .map_or(self.essence.as_str(), |(_, subtype)| subtype)
     }
 
+    pub fn is_binary(&self) -> bool {
+        let essence = self.essence.as_str();
+        !self.is_json()
+            && (essence == "application/octet-stream"
+                || essence == "application/pdf"
+                || ["image/", "audio/", "video/"]
+                    .iter()
+                    .any(|prefix| essence.starts_with(prefix)))
+    }
+
+    pub fn is_form_urlencoded(&self) -> bool {
+        self.essence == "application/x-www-form-urlencoded"
+    }
+
+    pub fn is_multipart_form(&self) -> bool {
+        self.essence == "multipart/form-data"
+    }
+
     pub fn is_json(&self) -> bool {
         matches!(self.essence.as_str(), "application/json" | "text/json")
             || self.essence.ends_with("+json")
@@ -96,6 +147,7 @@ pub struct ParameterNode {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum ParameterStyle {
+    Form,
     Label,
     Matrix,
     SpaceDelimited,
@@ -106,6 +158,7 @@ pub enum ParameterStyle {
 impl ParameterStyle {
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Form => "form",
             Self::Label => "label",
             Self::Matrix => "matrix",
             Self::SpaceDelimited => "spaceDelimited",

@@ -4,7 +4,10 @@ use std::path::PathBuf;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use specmint::adapter::{MediaType, OperationNode, ParameterLocation, ParameterNode};
+use specmint::adapter::{
+    BodyEncoding, EnumValue, MediaContent, MediaType, OperationNode, ParameterLocation,
+    ParameterNode, PrimitiveKind, SchemaMap, SchemaNode,
+};
 use specmint::config::{
     AffixNamingPatch, AffixNamingRule, CaseStyle, Config, OutputConfig, OverrideKind, PluginOutput,
 };
@@ -15,7 +18,9 @@ use specmint::naming::{
 };
 use specmint::plugin::{OutputFile, Plugin, PluginContext};
 use specmint::write::{import_between, import_specifier};
-use specmint_plugin_ts::{OperationTypeNames, OperationTypes, TsOptions};
+use specmint_plugin_ts::{
+    OperationTypeNames, OperationTypes, TsOptions, blob_schema_names, shared_binary_types,
+};
 
 pub struct ClientPlugin;
 
@@ -30,6 +35,65 @@ const RUNTIME: [(&str, &str); 5] = [
     ),
     ("transport.ts", include_str!("../templates/transport.ts")),
     ("types.ts", include_str!("../templates/types.ts")),
+];
+
+struct FormMediaType {
+    content_type: &'static str,
+    value: &'static str,
+    module: &'static str,
+    source: &'static str,
+}
+
+const FORM_MEDIA_TYPES: [FormMediaType; 2] = [
+    FormMediaType {
+        content_type: "application/x-www-form-urlencoded",
+        value: "urlencoded",
+        module: "mediaTypes/urlencoded.ts",
+        source: include_str!("../templates/mediaTypes/urlencoded.ts"),
+    },
+    FormMediaType {
+        content_type: "multipart/form-data",
+        value: "multipartFormData",
+        module: "mediaTypes/formData.ts",
+        source: include_str!("../templates/mediaTypes/formData.ts"),
+    },
+];
+
+#[derive(Clone, Copy)]
+enum Codec {
+    Json,
+    PlainText,
+    Text,
+    Binary,
+    CatchAll,
+}
+
+impl Codec {
+    fn value(self) -> &'static str {
+        match self {
+            Self::Json => "json",
+            Self::PlainText => "plainText",
+            Self::Text => "text",
+            Self::Binary => "binary",
+            Self::CatchAll => "catchAll",
+        }
+    }
+}
+
+const CODECS: [(&str, Codec); 13] = [
+    ("application/json", Codec::Json),
+    ("application/*+json", Codec::Json),
+    ("text/json", Codec::Json),
+    ("text/plain", Codec::PlainText),
+    ("text/*", Codec::Text),
+    ("application/xml", Codec::Text),
+    ("application/*+xml", Codec::Text),
+    ("application/octet-stream", Codec::Binary),
+    ("application/pdf", Codec::Binary),
+    ("image/*", Codec::Binary),
+    ("audio/*", Codec::Binary),
+    ("video/*", Codec::Binary),
+    ("*/*", Codec::CatchAll),
 ];
 
 const EXTENSION_PLACEHOLDER: &str = "{{ext}}";
@@ -132,7 +196,7 @@ fn generated_operations<'t, 'a>(
     operation_types
         .iter()
         .enumerate()
-        .filter(|(_, types)| is_generated(types.operation()))
+        .filter(|(_, types)| !cannot_be_fetched(types.operation()))
 }
 
 impl ClientOptions {
@@ -170,8 +234,102 @@ fn runtime_file(name: &str) -> String {
     format!("{RUNTIME_DIR}/{name}")
 }
 
-fn is_generated(operation: &OperationNode) -> bool {
-    operation.method.eq_ignore_ascii_case("get")
+fn cannot_be_fetched(operation: &OperationNode) -> bool {
+    operation.method.eq_ignore_ascii_case("trace")
+}
+
+fn sends_body(operation: &OperationNode) -> bool {
+    !operation.request_content.is_empty()
+        && !["get", "head"]
+            .iter()
+            .any(|method| operation.method.eq_ignore_ascii_case(method))
+}
+
+fn is_form(media_type: &MediaType) -> bool {
+    media_type.is_form_urlencoded() || media_type.is_multipart_form()
+}
+
+fn codec_of(media_type: &MediaType) -> Option<Codec> {
+    let essence = media_type.essence();
+    let (kind, subtype) = essence.split_once('/')?;
+    let suffix = subtype
+        .rsplit_once('+')
+        .map(|(_, suffix)| format!("{kind}/*+{suffix}"));
+    let json = media_type.is_json().then(|| "application/json".to_string());
+    [Some(essence.to_string()), suffix, json]
+        .into_iter()
+        .flatten()
+        .chain([format!("{kind}/*"), "*/*".to_string()])
+        .find_map(|key| {
+            CODECS
+                .iter()
+                .find(|(pattern, _)| *pattern == key)
+                .map(|(_, codec)| *codec)
+        })
+}
+
+fn resolve<'a>(schema: &'a SchemaNode, schemas: &'a SchemaMap) -> &'a SchemaNode {
+    let mut current = schema;
+    for _ in 0..schemas.len() {
+        match current {
+            SchemaNode::Ref { name } => match schemas.get(name) {
+                Some(next) => current = next,
+                None => break,
+            },
+            _ => break,
+        }
+    }
+    current
+}
+
+fn is_text(schema: &SchemaNode, schemas: &SchemaMap) -> bool {
+    match resolve(schema, schemas) {
+        SchemaNode::Primitive { primitive, .. } => *primitive == PrimitiveKind::String,
+        SchemaNode::Enum { values, .. } => values
+            .iter()
+            .all(|value| matches!(value, EnumValue::String(_) | EnumValue::Null)),
+        _ => false,
+    }
+}
+
+fn is_scalar(schema: &SchemaNode, schemas: &SchemaMap) -> bool {
+    matches!(
+        resolve(schema, schemas),
+        SchemaNode::Primitive { .. } | SchemaNode::Enum { .. }
+    )
+}
+
+fn has_encoder(content: &MediaContent, schemas: &SchemaMap) -> bool {
+    let media_type = content.media_type();
+    if is_form(&media_type) {
+        return true;
+    }
+    let schema = content.schema.as_ref();
+    let takes_encoded = match schema {
+        Some(schema) => is_text(schema, schemas),
+        None => media_type.is_binary() || media_type.essence().starts_with("text/"),
+    };
+    if media_type.essence().contains('*') {
+        return takes_encoded;
+    }
+    match codec_of(&media_type) {
+        Some(Codec::Json) => true,
+        Some(Codec::PlainText) => schema.is_none_or(|schema| is_scalar(schema, schemas)),
+        _ => takes_encoded,
+    }
+}
+
+fn form_media_types(spec: &specmint::adapter::ParsedSpec) -> Vec<&'static FormMediaType> {
+    FORM_MEDIA_TYPES
+        .iter()
+        .filter(|form| {
+            spec.operations
+                .iter()
+                .filter(|operation| sends_body(operation))
+                .flat_map(|operation| &operation.request_content)
+                .any(|content| content.media_type().essence() == form.content_type)
+        })
+        .collect()
 }
 
 impl Plugin for ClientPlugin {
@@ -238,31 +396,45 @@ impl Plugin for ClientPlugin {
     }
 
     fn warnings(&self, ctx: &PluginContext<'_>, _selected: &[&str]) -> Result<Vec<String>> {
+        let strip_readonly = TsOptions::from_config(ctx.config)?.strip_readonly;
         let mut warnings: Vec<String> = ctx
             .spec
             .operations
             .iter()
-            .filter(|operation| !is_generated(operation))
+            .filter(|operation| cannot_be_fetched(operation))
             .map(|operation| {
                 format!(
-                    "the client writes GET operations only for now, so it skipped {} ({})",
-                    operation.operation_id,
-                    operation.method.to_ascii_uppercase()
+                    "fetch cannot send a TRACE request, so the client writes no function for {}",
+                    operation.operation_id
                 )
             })
             .collect();
-        let generated: Vec<&OperationNode> = ctx
+        let blobs = blob_schema_names(ctx.spec);
+        let operations: Vec<&OperationNode> = ctx
             .spec
             .operations
             .iter()
-            .filter(|operation| is_generated(operation))
+            .filter(|operation| !cannot_be_fetched(operation))
             .collect();
-        for operation in generated {
-            if operation.request_body.is_some() {
+        for operation in operations {
+            let id = &operation.operation_id;
+            if operation.request_body.is_some() && !sends_body(operation) {
                 warnings.push(format!(
-                    "the client sends no body with a GET request, so the request body of {} is not sent",
-                    operation.operation_id
+                    "the client sends no body with a {} request, so the request body of {id} is not sent",
+                    operation.method.to_ascii_uppercase()
                 ));
+            }
+            if sends_body(operation) {
+                warnings.extend(body_warnings(operation, &ctx.spec.schemas));
+                warnings.extend(
+                    shared_binary_types(operation, &ctx.spec.schemas, &blobs, strip_readonly)
+                        .into_iter()
+                        .map(|name| {
+                            format!(
+                                "the request body of {id} refers to {name}, which JSON also uses, so its binary properties are typed as string and a Blob or File passed for one needs a cast"
+                            )
+                        }),
+                );
             }
             for parameter in &operation.parameters {
                 let Some(content_type) = &parameter.content_type else {
@@ -271,10 +443,9 @@ impl Plugin for ClientPlugin {
                 let media_type = MediaType::parse(content_type);
                 if !media_type.is_json() && media_type.essence() != "text/plain" {
                     warnings.push(format!(
-                        "the client cannot encode {content_type}, so the {} parameter {} of {} is sent by its style instead",
+                        "the client cannot encode {content_type}, so the {} parameter {} of {id} is sent by its style instead",
                         location_name(parameter.location),
                         parameter.name,
-                        operation.operation_id
                     ));
                 }
             }
@@ -292,9 +463,18 @@ impl Plugin for ClientPlugin {
                 contents: source.replace(EXTENSION_PLACEHOLDER, output.extension.ts.as_str()),
             })
             .collect();
+        let forms = form_media_types(ctx.spec);
+        files.extend(forms.iter().map(|form| {
+            OutputFile {
+                relative_path: PathBuf::from(runtime_file(form.module)),
+                contents: form
+                    .source
+                    .replace(EXTENSION_PLACEHOLDER, output.extension.ts.as_str()),
+            }
+        }));
         files.push(OutputFile {
             relative_path: PathBuf::from(runtime_file("config.ts")),
-            contents: render_config(output, &options),
+            contents: render_config(output, &options, &forms),
         });
 
         let ts_file = TsOptions::from_config(ctx.config)?.output.path;
@@ -354,16 +534,148 @@ fn base_url_literal(base_url: &str) -> String {
     }
 }
 
-fn render_config(output: &OutputConfig, options: &ClientOptions) -> String {
-    let types = import_specifier(output, "./types.ts");
+fn render_config(
+    output: &OutputConfig,
+    options: &ClientOptions,
+    forms: &[&FormMediaType],
+) -> String {
+    let mut imports = format!(
+        "import type {{ MediaTypes }} from {};\nimport type {{ ClientConfig }} from {};\n",
+        quote(&import_specifier(output, "./mediaTypes.ts")),
+        quote(&import_specifier(output, "./types.ts"))
+    );
+    let mut codecs: Vec<&str> = CODECS.iter().map(|(_, codec)| codec.value()).collect();
+    codecs.sort_unstable();
+    codecs.dedup();
+    let _ = writeln!(
+        imports,
+        "import {{ {} }} from {};",
+        codecs.join(", "),
+        quote(&import_specifier(output, "./mediaTypes.ts"))
+    );
+    let mut sorted = forms.to_vec();
+    sorted.sort_by_key(|form| form.module);
+    for form in sorted {
+        let _ = writeln!(
+            imports,
+            "import {{ {} }} from {};",
+            form.value,
+            quote(&import_specifier(output, &format!("./{}", form.module)))
+        );
+    }
+    let table: String = CODECS
+        .iter()
+        .map(|(pattern, codec)| (*pattern, codec.value()))
+        .chain(forms.iter().map(|form| (form.content_type, form.value)))
+        .map(|(pattern, value)| format!("  {}: {value},\n", quote(pattern)))
+        .collect();
     let body = match &options.base_url {
         Some(base_url) => format!("{{\n  baseURL: {},\n}}", base_url_literal(base_url)),
         None => "{}".to_string(),
     };
     format!(
-        "import type {{ ClientConfig }} from {};\n\nexport const defaultConfig: ClientConfig = {body};\n",
-        quote(&types)
+        "{imports}\nexport const defaultMediaTypes: MediaTypes = {{\n{table}}};\n\nexport const defaultConfig: ClientConfig = {body};\n"
     )
+}
+
+fn form_contents(operation: &OperationNode) -> impl Iterator<Item = &MediaContent> {
+    operation
+        .request_content
+        .iter()
+        .filter(|content| is_form(&content.media_type()))
+}
+
+fn property_schema<'a>(
+    schema: &'a SchemaNode,
+    property: &str,
+    schemas: &'a SchemaMap,
+) -> Option<&'a SchemaNode> {
+    match resolve(schema, schemas) {
+        SchemaNode::Object { properties, .. } => properties.get(property),
+        SchemaNode::AllOf { items, .. } => items
+            .iter()
+            .find_map(|item| property_schema(item, property, schemas)),
+        _ => None,
+    }
+}
+
+fn part_is_encodable(content_type: &str, schema: &SchemaNode, schemas: &SchemaMap) -> bool {
+    let schema = match resolve(schema, schemas) {
+        SchemaNode::Array { items, .. } => items,
+        other => other,
+    };
+    if is_text(schema, schemas) {
+        return true;
+    }
+    let types: Vec<MediaType> = content_type.split(',').map(MediaType::parse).collect();
+    types.iter().any(MediaType::is_json)
+        || matches!(types.as_slice(), [only] if only.essence() == "text/plain")
+            && is_scalar(schema, schemas)
+}
+
+fn part_warnings(operation: &OperationNode, schemas: &SchemaMap) -> Vec<String> {
+    let id = &operation.operation_id;
+    let mut warnings = Vec::new();
+    for content in form_contents(operation) {
+        let media_type = content.media_type();
+        for (property, encoding) in &content.encoding {
+            let styled = media_type.is_form_urlencoded()
+                && (encoding.style.is_some()
+                    || encoding.explode.is_some()
+                    || encoding.allow_reserved.is_some());
+            let schema = content
+                .schema
+                .as_ref()
+                .and_then(|schema| property_schema(schema, property, schemas));
+            if let (false, Some(content_type), Some(schema)) =
+                (styled, &encoding.content_type, schema)
+                && !part_is_encodable(content_type, schema, schemas)
+            {
+                warnings.push(format!(
+                    "the client cannot encode {content_type}, so {id} takes the {property} part of its {} body only already encoded, or with mediaTypes['{}'].encode set",
+                    media_type.essence(),
+                    MediaType::parse(content_type).essence()
+                ));
+            }
+            if media_type.is_multipart_form() && !encoding.headers.is_empty() {
+                let (noun, verb) = if encoding.headers.len() == 1 {
+                    ("header", "is")
+                } else {
+                    ("headers", "are")
+                };
+                warnings.push(format!(
+                    "the client cannot set headers on a multipart part, so the {} {noun} of the {property} part of {id} {verb} not sent",
+                    encoding.headers.join(", ")
+                ));
+            }
+        }
+    }
+    warnings
+}
+
+fn body_warnings(operation: &OperationNode, schemas: &SchemaMap) -> Vec<String> {
+    let id = &operation.operation_id;
+    let mut warnings: Vec<String> = operation
+        .request_content
+        .iter()
+        .filter(|content| !has_encoder(content, schemas))
+        .map(|content| {
+            let essence = content.media_type().essence().to_string();
+            if essence.contains('*') {
+                format!(
+                    "{} is not a media type the client can send, so {id} sends that body only when it is already encoded, such as a string or Blob, and structured values need a concrete contentType",
+                    content.content_type
+                )
+            } else {
+                format!(
+                    "the client has no encoder for {}, so {id} sends that body only when it is already encoded, such as a string or Blob, or when mediaTypes['{essence}'].encode is set",
+                    content.content_type
+                )
+            }
+        })
+        .collect();
+    warnings.extend(part_warnings(operation, schemas));
+    warnings
 }
 
 fn render_operation(
@@ -425,7 +737,22 @@ fn render_operation(
     );
     let _ = writeln!(out, "      url: {},", quote(&operation.path));
     let _ = writeln!(out, "      ...config,");
-    if let Some(styles) = styles(&operation.parameters) {
+    if let Some(content) = operation
+        .default_request_content()
+        .filter(|_| sends_body(operation))
+    {
+        let _ = writeln!(
+            out,
+            "      contentType: config.contentType ?? {{ request: {} }},",
+            quote(&content.content_type)
+        );
+    }
+    let encodings = if sends_body(operation) {
+        encodings(operation)
+    } else {
+        Vec::new()
+    };
+    if let Some(styles) = styles(&operation.parameters, &encodings) {
         let _ = writeln!(out, "      styles: {styles},");
     }
     let _ = writeln!(
@@ -438,14 +765,55 @@ fn render_operation(
     out
 }
 
-fn styles(parameters: &[ParameterNode]) -> Option<String> {
+fn encoding_entry(property: &str, encoding: &BodyEncoding) -> Option<String> {
+    let parts: Vec<String> = [
+        encoding
+            .style
+            .map(|style| format!("style: {}", quote(style.as_str()))),
+        encoding
+            .explode
+            .map(|explode| format!("explode: {explode}")),
+        encoding
+            .allow_reserved
+            .map(|allow| format!("allowReserved: {allow}")),
+        encoding
+            .content_type
+            .as_ref()
+            .map(|content_type| format!("contentType: {}", quote(content_type))),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    (!parts.is_empty()).then(|| format!("{}: {{ {} }}", property_key(property), parts.join(", ")))
+}
+
+fn encodings(operation: &OperationNode) -> Vec<String> {
+    form_contents(operation)
+        .filter_map(|content| {
+            let items: Vec<String> = content
+                .encoding
+                .iter()
+                .filter_map(|(property, encoding)| encoding_entry(property, encoding))
+                .collect();
+            (!items.is_empty()).then(|| {
+                format!(
+                    "{}: {{ {} }}",
+                    quote(content.media_type().essence()),
+                    items.join(", ")
+                )
+            })
+        })
+        .collect()
+}
+
+fn styles(parameters: &[ParameterNode], encodings: &[String]) -> Option<String> {
     let groups = [
         ("path", ParameterLocation::Path),
         ("query", ParameterLocation::Query),
         ("header", ParameterLocation::Header),
         ("cookie", ParameterLocation::Cookie),
     ];
-    let entries: Vec<String> = groups
+    let mut entries: Vec<String> = groups
         .iter()
         .filter_map(|(key, location)| {
             let items: Vec<String> = parameters
@@ -474,5 +842,11 @@ fn styles(parameters: &[ParameterNode]) -> Option<String> {
                 .then(|| format!("{key}: {{ {}, ...config.styles?.{key} }}", items.join(", ")))
         })
         .collect();
+    if !encodings.is_empty() {
+        entries.push(format!(
+            "encodings: {{ {}, ...config.styles?.encodings }}",
+            encodings.join(", ")
+        ));
+    }
     (!entries.is_empty()).then(|| format!("{{ ...config.styles, {} }}", entries.join(", ")))
 }

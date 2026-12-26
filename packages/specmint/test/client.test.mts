@@ -113,9 +113,7 @@ before(() => {
   );
   const generated = spawnSync(process.execPath, [cli, "--force"], { cwd: dir, encoding: "utf8" });
   assert.equal(generated.status, 0, generated.stderr);
-  for (const skipped of ["addPet (POST)", "deletePet (DELETE)"]) {
-    assert.ok((generated.stderr + generated.stdout).includes(`so it skipped ${skipped}`), generated.stderr);
-  }
+  assert.doesNotMatch(generated.stderr + generated.stdout, /skipped/);
   writeFileSync(path.join(dir, "edges.yaml"), edgeSpec);
   writeFileSync(
     path.join(dir, "edges.config.json"),

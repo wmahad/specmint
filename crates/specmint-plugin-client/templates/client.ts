@@ -1,16 +1,26 @@
-import { defaultConfig } from './config{{ext}}';
-import { defaultMediaTypes, resolveMediaType } from './mediaTypes{{ext}}';
-import { serializeCookies, serializeHeaders, serializePath, serializeQuery } from './serializers{{ext}}';
+import { defaultConfig, defaultMediaTypes } from './config{{ext}}';
+import { isEncodedBody, resolveMediaType } from './mediaTypes{{ext}}';
+import { baseContentType, serializeCookies, serializeHeaders, serializePath, serializeQuery } from './serializers{{ext}}';
 import { defaultTransport } from './transport{{ext}}';
 import type { ClientConfig, ClientInstance, RequestConfig, UrlConfig } from './types{{ext}}';
 import { ResponseError } from './types{{ext}}';
 
 export * from './types{{ext}}';
-export type { MediaType, MediaTypes } from './mediaTypes{{ext}}';
+export type { MediaType, MediaTypeContext, MediaTypes, RequestBody } from './mediaTypes{{ext}}';
 export { defaultTransport } from './transport{{ext}}';
-export type { CookieParamStyle, HeaderParamStyle, PathParamStyle, PathStyle, QueryParamStyle, QueryStyle, Styles } from './serializers{{ext}}';
+export type { BodyEncoding, CookieParamStyle, HeaderParamStyle, PathParamStyle, PathStyle, QueryParamStyle, QueryStyle, Styles } from './serializers{{ext}}';
 
 const emptyStatuses = new Set([204, 205, 304]);
+
+const bodilessMethods = new Set(['GET', 'HEAD']);
+
+function isConcrete(contentType: string | undefined): boolean {
+  return contentType !== undefined && !contentType.includes('*');
+}
+
+function requestContentType(contentType: RequestConfig['contentType']): string | undefined {
+  return typeof contentType === 'string' ? contentType : contentType?.request;
+}
 
 export function createClient(initial: ClientConfig = {}): ClientInstance {
   let current: ClientConfig = { ...initial };
@@ -30,16 +40,37 @@ export function createClient(initial: ClientConfig = {}): ClientInstance {
     }
     const cookie = serializeCookies(config.cookies, config.styles?.cookie);
     if (cookie) headers.set('cookie', [headers.get('cookie'), cookie].filter(Boolean).join('; '));
+    const mediaTypes = { ...defaultMediaTypes, ...current.mediaTypes, ...config.mediaTypes };
+    const sendsBody = config.body !== undefined && !bodilessMethods.has(method);
+    const named = [requestContentType(config.contentType), headers.get('content-type') ?? undefined];
+    const requestType =
+      named.find(isConcrete) ??
+      named.find((type) => type !== undefined) ??
+      (isEncodedBody(config.body) ? undefined : 'application/json');
+    if (sendsBody && requestType?.includes('*') && !isEncodedBody(config.body)) {
+      throw new TypeError(`Cannot encode the body for ${requestType}, pass a concrete contentType or the body already encoded.`);
+    }
+    const encoding = { ...config.styles?.encodings?.[baseContentType(requestType) ?? ''], ...config.styles?.body };
+    const requestBody = sendsBody
+      ? resolveMediaType(mediaTypes, requestType, 'encode')?.encode?.(config.body, {
+          contentType: requestType ?? '',
+          config,
+          mediaTypes,
+          encoding,
+        })
+      : undefined;
+    if (requestBody !== undefined && requestType && isConcrete(requestType)) headers.set('content-type', requestType);
+    if (requestBody instanceof FormData) headers.delete('content-type');
     const transport = config.transport ?? current.transport ?? defaultTransport;
     const { request, response } = await transport({
       url: getUrl(config),
       method,
       headers: Object.fromEntries(headers),
+      body: requestBody,
       signal: config.signal,
       options: { ...current.options, ...config.options },
     });
     const contentType = response.headers.get('content-type') ?? undefined;
-    const mediaTypes = { ...defaultMediaTypes, ...current.mediaTypes, ...config.mediaTypes };
     const body =
       method === 'HEAD' || emptyStatuses.has(response.status)
         ? undefined
@@ -55,12 +86,17 @@ export function createClient(initial: ClientConfig = {}): ClientInstance {
 
   const client = send as ClientInstance;
   client.getConfig = () => ({ ...current });
+  const merge = (config: ClientConfig): ClientConfig => ({
+    ...current,
+    ...config,
+    mediaTypes: { ...current.mediaTypes, ...config.mediaTypes },
+  });
   client.setConfig = (config) => {
-    current = { ...current, ...config };
+    current = merge(config);
     return { ...current };
   };
   client.getUrl = getUrl;
-  client.createClient = (config = {}) => createClient({ ...current, ...config });
+  client.createClient = (config = {}) => createClient(merge(config));
   return client;
 }
 

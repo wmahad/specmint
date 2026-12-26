@@ -110,6 +110,13 @@ pub fn faker_expr(
             ref_factory_call(name, naming, schemas, ctx.factory_names)
         }
         SchemaNode::Primitive {
+            primitive: PrimitiveKind::String,
+            format: Some(format),
+            ..
+        } if ctx.schema_types.binary_as_blob() && format == "binary" => {
+            "new Blob([faker.string.alphanumeric(24)])".into()
+        }
+        SchemaNode::Primitive {
             primitive,
             format,
             constraints,
@@ -794,6 +801,9 @@ fn faker_expr_for_property(
     else {
         return faker_expr(schema, naming, schemas, ctx);
     };
+    if ctx.schema_types.binary_as_blob() && format.as_deref() == Some("binary") {
+        return faker_expr(schema, naming, schemas, ctx);
+    }
     let schema_decides = format.is_some() || constraints.pattern.is_some();
     let inferred = match primitive {
         _ if schema_decides => None,
