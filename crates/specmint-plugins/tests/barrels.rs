@@ -15,9 +15,18 @@ const ALL: [&dyn Plugin; 5] = [
 ];
 
 fn run(yaml: &str, plugins: serde_json::Value, root: Option<BarrelType>) -> Emitted {
+    run_in_order(ALL, yaml, plugins, root)
+}
+
+fn run_in_order<const N: usize>(
+    order: [&dyn Plugin; N],
+    yaml: &str,
+    plugins: serde_json::Value,
+    root: Option<BarrelType>,
+) -> Emitted {
     let mut cfg = config(json!({ "plugins": plugins }));
     cfg.output.barrel = RootBarrel(root);
-    let on: Vec<&dyn Plugin> = ALL
+    let on: Vec<&dyn Plugin> = order
         .into_iter()
         .filter(|plugin| cfg.plugins.is_on(plugin.name()))
         .collect();
@@ -481,8 +490,15 @@ fn exporter<'a>(root: &'a str, name: &str) -> Vec<&'a str> {
 #[test]
 fn the_root_barrel_keeps_the_client_runtimes_guards_over_zods_type_guards() {
     let plugins = json!({ "ts": true, "zod": { "typeGuards": true }, "client": true });
-    for barrel in [BarrelType::Named, BarrelType::All] {
-        let emitted = run(RUNTIME_NAMES, plugins.clone(), Some(barrel));
+    let mut reversed = ALL;
+    reversed.reverse();
+    for (order, barrel) in [
+        (ALL, BarrelType::Named),
+        (ALL, BarrelType::All),
+        (reversed, BarrelType::Named),
+        (reversed, BarrelType::All),
+    ] {
+        let emitted = run_in_order(order, RUNTIME_NAMES, plugins.clone(), Some(barrel));
         let files = files(&emitted);
         let root = &files["index.ts"];
         for name in ["isValidationError", "isResponseError"] {

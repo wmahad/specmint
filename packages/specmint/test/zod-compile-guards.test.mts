@@ -401,3 +401,138 @@ export function demand(value: unknown): Item {
   );
   typecheck(root, ["check.mts"]);
 });
+
+const mappedSpec = `
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths:
+  /events/{id}:
+    put:
+      operationId: putEvent
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, format: int64, minimum: 1 } }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/Event" } } }
+      responses:
+        "200":
+          description: ok
+          content: { application/json: { schema: { $ref: "#/components/schemas/Event" } } }
+components:
+  schemas:
+    Event:
+      type: object
+      required: [id, at]
+      properties:
+        id: { type: integer, format: int64, minimum: 1 }
+        at: { type: string, format: date-time }
+        level: { type: string, enum: [low, high] }
+        meta: {}
+    When: { type: string, format: date-time }
+    Big: { type: integer, format: int64 }
+    Moments:
+      type: array
+      items:
+        oneOf:
+          - { type: string, format: date-time }
+          - { $ref: "#/components/schemas/Moments" }
+`;
+
+const mappedAdapter = { dateType: "date", integerType: "bigint", enums: "root" };
+const iso = "2024-01-02T03:04:05Z";
+const mappedCorpus: Record<string, unknown[]> = {
+  eventSchema: [{ id: 1, at: iso }, { id: 1n, at: new Date(iso), level: "low", meta: 5 }, { id: 0, at: iso }, { id: "7", at: iso }, { id: 1, at: "nope" }, { id: true, at: iso }, { id: 1, at: null }, {}],
+  whenSchema: [iso, new Date(iso), "nope", 5, null],
+  bigSchema: [1, 1n, "2", 1.5, true],
+  momentsSchema: [[iso, [iso]], [[new Date(iso)]], [5]],
+};
+
+function mappedProject(name: string, zod: object): string {
+  const root = path.join(dir, name);
+  mkdirSync(root);
+  writeFileSync(path.join(root, "spec.yaml"), mappedSpec);
+  writeFileSync(
+    path.join(root, "specmint.config.json"),
+    JSON.stringify({
+      input: "spec.yaml",
+      adapter: mappedAdapter,
+      output: { path: "gen", defaultBanner: false, extension: { ".ts": ".ts" } },
+      plugins: { ts: true, zod, client: { validator: "zod" } },
+    }),
+  );
+  const generated = spawnSync(process.execPath, [cli, "--force"], { cwd: root, encoding: "utf8" });
+  assert.equal(generated.status, 0, generated.stderr);
+  return root;
+}
+
+for (const mode of Object.keys(modes) as Mode[]) {
+  for (const coercion of [false, true]) {
+    test(`${mode}${coercion ? " coerced" : ""}: with dateType date and integerType bigint, compiled schemas and guards agree with the plain ones`, async () => {
+      const options = { ...modes[mode], coercion, typeGuards: true };
+      const loadZod = (root: string) => import(pathToFileURL(path.join(root, "gen", "zod.ts")).href);
+      const plainRoot = mappedProject(`mapped-${mode}-${coercion}-plain`, options);
+      const strictRoot = mappedProject(`mapped-${mode}-${coercion}-strict`, { ...options, compile: { strict: true } });
+      typecheck(plainRoot, tsFiles(path.join(plainRoot, "gen")));
+      typecheck(strictRoot, tsFiles(path.join(strictRoot, "gen")));
+      const [plain, strict] = [await loadZod(plainRoot), await loadZod(strictRoot)];
+      for (const name of ["eventSchema", "whenSchema", "bigSchema"]) {
+        assert.equal(typeof strict[name]._zod.bag.validator, "function", name);
+      }
+      assert.deepEqual(plain.eventSchema.parse({ id: "7", at: iso, meta: 5 }), { id: 7n, at: new Date(iso), meta: 5 });
+      for (const [name, values] of Object.entries(mappedCorpus)) {
+        const guard = name.replace(/^(.)(.*)Schema$/, (_, first: string, rest: string) => first.toUpperCase() + rest);
+        for (const [at, value] of values.entries()) {
+          const expected = plain[name].safeParse(value);
+          assert.deepEqual(strict[name].safeParse(value), expected, `${name} ${at}`);
+          for (const schemas of [plain, strict]) {
+            assert.equal(schemas[`is${guard}`](value), expected.success, `is${guard} ${at}`);
+            if (expected.success) {
+              schemas[`assert${guard}`](value);
+            } else {
+              assert.throws(() => schemas[`assert${guard}`](value));
+            }
+          }
+        }
+      }
+    });
+  }
+
+  test(`${mode}: the guard of a recursive schema that reaches a Date does not claim its declared type`, () => {
+    const root = mappedProject(`mapped-${mode}-narrowing`, { ...modes[mode], typeGuards: true });
+    writeFileSync(
+      path.join(root, "check.mts"),
+      `import type { Moments } from "./gen/types.ts";
+import { isMoments } from "./gen/zod.ts";
+export function read(value: unknown): Moments | undefined {
+  // @ts-expect-error
+  return isMoments(value) ? value : undefined;
+}
+`,
+    );
+    typecheck(root, ["check.mts"]);
+  });
+
+  test(`${mode} compiled: the client validates the values it revived`, async () => {
+    const root = mappedProject(`mapped-${mode}-client`, { ...modes[mode], compile: { strict: true }, typeGuards: true });
+    typecheck(root, tsFiles(path.join(root, "gen")));
+    const api = await import(pathToFileURL(path.join(root, "gen", "clients", "index.ts")).href);
+    const answers = [`{"id":2,"at":"${iso}","meta":[1]}`, `{"id":0,"at":"${iso}"}`];
+    const sent: string[] = [];
+    const original = globalThis.fetch;
+    globalThis.fetch = async (input, init) => {
+      sent.push(await new Request(input, init).text());
+      return new Response(answers.shift(), { status: 200, headers: { "content-type": "application/json" } });
+    };
+    try {
+      const call = { baseURL: "http://localhost", path: { id: 1n }, body: { id: 1n, at: new Date(iso) } };
+      const { data } = await api.putEvent(call);
+      assert.deepEqual(data, { id: 2n, at: new Date(iso), meta: [1] });
+      assert.deepEqual(JSON.parse(sent[0] ?? ""), { id: 1, at: new Date(iso).toISOString() });
+      await assert.rejects(api.putEvent(call), (error) => api.isValidationError(error));
+      await assert.rejects(api.putEvent({ ...call, body: { id: 0n, at: new Date(iso) } }), (error) => api.isValidationError(error));
+      assert.equal(sent.length, 2);
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+}

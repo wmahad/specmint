@@ -433,6 +433,8 @@ pub enum SchemaNode {
         additional_properties: Option<Box<SchemaNode>>,
         nullable: bool,
         description: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        untyped: bool,
     },
     Array {
         items: Box<SchemaNode>,
@@ -487,6 +489,7 @@ impl SchemaNode {
                 additional_properties,
                 nullable,
                 description,
+                untyped,
             } => {
                 let properties: indexmap::IndexMap<_, _> = properties
                     .iter()
@@ -508,6 +511,7 @@ impl SchemaNode {
                         .map(|a| Box::new(a.without_write_only())),
                     nullable: *nullable,
                     description: description.clone(),
+                    untyped: *untyped,
                 }
             }
             SchemaNode::Array {
@@ -659,6 +663,7 @@ mod tests {
             additional_properties: None,
             nullable: false,
             description: None,
+            untyped: false,
         }
     }
 

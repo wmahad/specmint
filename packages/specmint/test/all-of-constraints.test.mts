@@ -1,0 +1,91 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { after, test } from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const packageDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const cli = path.join(packageDir, "dist", "cli.mjs");
+const tsc = path.join(packageDir, "node_modules", ".bin", process.platform === "win32" ? "tsc.cmd" : "tsc");
+
+const cases: [name: string, schema: string, accepted: unknown[], rejected: unknown[]][] = [
+  ["Minimum", "{ allOf: [ { type: integer }, { minimum: 1 } ] }", [1, 5], [0, "x"]],
+  ["MinLength", "{ allOf: [ { type: string }, { minLength: 2 } ] }", ["ab"], ["a", null]],
+  ["Pattern", '{ allOf: [ { type: string }, { pattern: "^a" }, { pattern: "b$" } ] }', ["ab", "a-b"], ["a", "b"]],
+  ["Described", "{ allOf: [ { type: integer }, { description: hi } ] }", [5], ["x"]],
+  ["Empty", "{ allOf: [ { type: string }, {} ] }", ["x"], [null]],
+  ["Named", '{ allOf: [ { $ref: "#/components/schemas/Count" }, { minimum: 1 } ] }', [1, 9], [0, 11]],
+  ["Beside", "{ type: integer, allOf: [ { minimum: 1 } ] }", [1], [0]],
+  ["BesideNamed", '{ minimum: 3, allOf: [ { $ref: "#/components/schemas/Count" } ] }', [3], [1, 11]],
+  ["Listed", "{ allOf: [ { type: array, items: { type: integer } }, { minItems: 1 } ] }", [[1]], [[]]],
+  ["Chosen", "{ allOf: [ { type: integer }, { enum: [1, 2, 9] }, { maximum: 5 } ] }", [1, 2], [9, 3]],
+  ["Documented", '{ allOf: [ { $ref: "#/components/schemas/Pet" }, { description: hi } ] }', [{ name: "a" }], [{}, 5]],
+  ["Anything", "{ description: hi }", [5, "x", null, {}, [1]], []],
+];
+
+const spec = `
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:
+    Count: { type: integer, maximum: 10 }
+    Pet: { type: object, required: [name], properties: { name: { type: string } } }
+${cases.map(([name, schema]) => `    ${name}: ${schema}`).join("\n")}
+`;
+
+const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "specmint-all-of-")));
+after(() => rmSync(dir, { recursive: true, force: true }));
+symlinkSync(path.join(packageDir, "node_modules"), path.join(dir, "node_modules"), "dir");
+writeFileSync(path.join(dir, "package.json"), JSON.stringify({ type: "module" }));
+writeFileSync(path.join(dir, "spec.yaml"), spec);
+
+const modes = {
+  zod: {},
+  mini: { mini: true },
+  coerced: { coercion: true },
+  "mini-coerced": { mini: true, coercion: true },
+  compiled: { compile: { strict: true } },
+  "mini-compiled": { mini: true, compile: { strict: true } },
+  "coerced-compiled": { coercion: true, compile: { strict: true } },
+};
+
+for (const [mode, zod] of Object.entries(modes)) {
+  test(`${mode}: allOf members that only constrain, document or say nothing are applied or left out`, async () => {
+    const root = path.join(dir, mode);
+    mkdirSync(root);
+    writeFileSync(
+      path.join(root, "specmint.config.json"),
+      JSON.stringify({
+        input: "../spec.yaml",
+        output: { path: "gen", defaultBanner: false, extension: { ".ts": ".ts" } },
+        plugins: { ts: true, faker: true, zod },
+      }),
+    );
+    const generated = spawnSync(process.execPath, [cli, "--force"], { cwd: root, encoding: "utf8" });
+    assert.equal(generated.status, 0, generated.stderr);
+    const checked = spawnSync(
+      tsc,
+      ["--noEmit", "--strict", "--module", "nodenext", "--target", "es2023", "--lib", "es2023,dom", "--allowImportingTsExtensions", "--verbatimModuleSyntax", "--skipLibCheck", "--types", "", "--pretty", "false", "gen/types.ts", "gen/zod.ts", "gen/factories.ts"],
+      { cwd: root, encoding: "utf8" },
+    );
+    assert.equal(checked.stdout + checked.stderr, "");
+    const schemas = await import(pathToFileURL(path.join(root, "gen", "zod.ts")).href);
+    const factories = await import(pathToFileURL(path.join(root, "gen", "factories.ts")).href);
+    const coerces = "coercion" in zod;
+    for (const [name, , accepted, rejected] of cases) {
+      const schema = schemas[`${name[0]?.toLowerCase()}${name.slice(1)}Schema`];
+      for (const value of accepted) {
+        assert.equal(schema.safeParse(value).success, true, `${name} accepts ${JSON.stringify(value)}`);
+      }
+      for (const value of rejected.filter((value) => !(coerces && value === null))) {
+        assert.equal(schema.safeParse(value).success, false, `${name} rejects ${JSON.stringify(value)}`);
+      }
+      if (["Minimum", "Described", "Empty", "Beside", "BesideNamed", "Chosen", "Documented"].includes(name)) {
+        assert.equal(schema.safeParse(factories[`create${name}`]()).success, true, `create${name}`);
+      }
+    }
+  });
+}

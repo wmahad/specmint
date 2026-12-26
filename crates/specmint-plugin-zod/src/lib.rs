@@ -1379,6 +1379,7 @@ fn schema_to_zod(schema: &SchemaNode, ctx: ZodCtx<'_>) -> Result<String> {
             }
             expr
         }
+        SchemaNode::Object { untyped: true, .. } => unknown_expr(ctx.mapping.unknown),
         SchemaNode::Object { .. } => object_to_zod(schema, ObjectStyle::Open, &[], ctx)?,
         SchemaNode::AllOf { items, nullable } => all_of_to_zod(items, *nullable, ctx)?,
         SchemaNode::OneOf { .. } | SchemaNode::AnyOf { .. } => union_to_zod(schema, ctx)?,
@@ -2138,7 +2139,7 @@ fn object_arm<'s>(item: &'s SchemaNode, ctx: &ZodCtx<'s>) -> Option<ObjectArm<'s
         _ => None,
     };
     resolve(item, ctx)
-        .filter(|object| matches!(object, SchemaNode::Object { .. }))
+        .filter(|object| matches!(object, SchemaNode::Object { untyped: false, .. }))
         .map(|object| ObjectArm { object, via_ref })
 }
 
@@ -2282,7 +2283,7 @@ impl Leaf<'_> {
 
 fn merge_leaves<'s>(part: &'s SchemaNode, ctx: &ZodCtx<'s>) -> Option<Vec<Leaf<'s>>> {
     match part {
-        SchemaNode::Unknown { .. } => Some(Vec::new()),
+        SchemaNode::Unknown { .. } | SchemaNode::Object { untyped: true, .. } => Some(Vec::new()),
         SchemaNode::AllOf {
             items,
             nullable: false,

@@ -1439,7 +1439,14 @@ fn convert_any_schema(
         min_properties: any_schema.min_properties,
         max_properties: any_schema.max_properties,
     };
-    convert_object(&object_type, hint_name, nullable, description)
+    let mut object = convert_object(&object_type, hint_name, nullable, description)?;
+    if let SchemaNode::Object { untyped, .. } = &mut object {
+        *untyped = any_schema.typ.is_none()
+            && any_schema.properties.is_empty()
+            && any_schema.required.is_empty()
+            && any_schema.additional_properties.is_none();
+    }
+    Ok(object)
 }
 
 fn shared_properties(any_schema: &openapiv3::AnySchema, hint_name: &str) -> Result<SchemaNode> {
@@ -1524,6 +1531,7 @@ fn convert_object(
         additional_properties,
         nullable,
         description,
+        untyped: false,
     })
 }
 

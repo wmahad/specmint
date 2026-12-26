@@ -224,6 +224,7 @@ mod tests {
             additional_properties: None,
             nullable: false,
             description: None,
+            untyped: false,
         }
     }
 
@@ -270,6 +271,7 @@ mod tests {
                 additional_properties: None,
                 nullable: false,
                 description: None,
+                untyped: false,
             },
         );
         let cycles = Cycles::new(&schemas);
