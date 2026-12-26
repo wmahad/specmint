@@ -69,6 +69,15 @@ fn type_imports<'t>(names: &'t OperationTypeNames<'_>) -> impl Iterator<Item = &
         .chain(names.success_alias_name())
 }
 
+fn reply(data: &str, fallback: &str, init: &str, may_be_blob: bool) -> String {
+    let json = format!("HttpResponse.json({data}{fallback}, {init})");
+    if may_be_blob {
+        format!("{data} instanceof Blob ? new HttpResponse({data}, {init}) : {json}")
+    } else {
+        json
+    }
+}
+
 fn success_status_type<'t>(names: &'t OperationTypeNames<'_>) -> Option<&'t TypeName> {
     let success = names.success_status()?;
     names
@@ -295,6 +304,7 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
             .success_status()
             .map(|code| (code, &op.responses[code]));
         let success_data_type = names.success_data_type();
+        let success_may_be_blob = primary.is_some_and(|(code, _)| names.may_be_blob(code));
         let success_factory = primary.and_then(|(_code, schema)| {
             if matches!(schema, SchemaNode::Unknown { .. }) {
                 None
@@ -377,14 +387,36 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
                         );
                         let _ = writeln!(
                             out,
-                            "        return HttpResponse.json(body, {{ status: {status_num} }});"
+                            "        return {};",
+                            reply(
+                                "body",
+                                "",
+                                &format!("{{ status: {status_num} }}"),
+                                names.may_be_blob(code)
+                            )
                         );
                     } else {
                         let _ = writeln!(
                             out,
-                            "        return HttpResponse.json(normalized.data, {{ status: {status_num} }});"
+                            "        return {};",
+                            reply(
+                                "normalized.data",
+                                "",
+                                &format!("{{ status: {status_num} }}"),
+                                names.may_be_blob(code)
+                            )
                         );
                     }
+                } else if names.may_be_blob(code) {
+                    let _ = writeln!(
+                        out,
+                        "        const data = normalized.data as {type_name} | undefined;"
+                    );
+                    let _ = writeln!(
+                        out,
+                        "        return {};",
+                        reply("data", "", &format!("{{ status: {status_num} }}"), true)
+                    );
                 } else {
                     let _ = writeln!(
                         out,
@@ -396,7 +428,13 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
             let _ = writeln!(out, "      default: {{");
             let _ = writeln!(
                 out,
-                "        return HttpResponse.json(normalized.data ?? null, {{ status: Number(status) }});"
+                "        return {};",
+                reply(
+                    "normalized.data",
+                    " ?? null",
+                    "{ status: Number(status) }",
+                    success_may_be_blob
+                )
             );
             let _ = writeln!(out, "      }}");
             let _ = writeln!(out, "    }}");
@@ -420,7 +458,8 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
                 let fallback = range_fallback_status(code);
                 let _ = writeln!(
                     out,
-                    "  {key}: (data: {type_name}, status = {fallback}) => HttpResponse.json(data, {{ status }}),"
+                    "  {key}: (data: {type_name}, status = {fallback}) => {},",
+                    reply("data", "", "{ status }", names.may_be_blob(code))
                 );
             } else if status_num == 204 {
                 let _ = writeln!(
@@ -430,7 +469,13 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
             } else {
                 let _ = writeln!(
                     out,
-                    "  {code}: (data: {type_name}) => HttpResponse.json(data, {{ status: {status_num} }}),"
+                    "  {code}: (data: {type_name}) => {},",
+                    reply(
+                        "data",
+                        "",
+                        &format!("{{ status: {status_num} }}"),
+                        names.may_be_blob(code)
+                    )
                 );
             }
         }

@@ -86,6 +86,15 @@ impl OperationNode {
     pub fn default_request_content(&self) -> Option<&MediaContent> {
         default_content(&self.request_content)
     }
+
+    pub fn status_content(&self, code: &str) -> Option<&MediaContent> {
+        let typed = |content: &&MediaContent| content.schema.is_some();
+        let contents = self.response_content.get(code)?;
+        contents
+            .iter()
+            .find(|content| content.content_type == "application/json" && typed(content))
+            .or_else(|| contents.iter().find(typed))
+    }
 }
 
 pub(crate) fn default_content(contents: &[MediaContent]) -> Option<&MediaContent> {
@@ -221,6 +230,46 @@ pub enum ParameterLocation {
     Path,
     Header,
     Cookie,
+}
+
+impl ParameterLocation {
+    pub const ALL: [Self; 4] = [Self::Path, Self::Query, Self::Header, Self::Cookie];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Path => "path",
+            Self::Query => "query",
+            Self::Header => "header",
+            Self::Cookie => "cookie",
+        }
+    }
+
+    pub fn options_key(self) -> &'static str {
+        match self {
+            Self::Path => "path",
+            Self::Query => "query",
+            Self::Header => "headers",
+            Self::Cookie => "cookies",
+        }
+    }
+
+    pub fn type_word(self) -> &'static str {
+        match self {
+            Self::Path => "Path",
+            Self::Query => "Query",
+            Self::Header => "Header",
+            Self::Cookie => "Cookie",
+        }
+    }
+
+    pub fn group_word(self) -> &'static str {
+        match self {
+            Self::Path => "Path",
+            Self::Query => "Query",
+            Self::Header => "Headers",
+            Self::Cookie => "Cookies",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

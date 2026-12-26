@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::LazyLock;
 
 use indexmap::{IndexMap, IndexSet};
 
@@ -837,43 +838,15 @@ impl Allocator<'_> {
         type_name
     }
 
-    fn assign(&mut self, part: impl Into<String>, base: String) -> String {
-        self.declare(part.into(), base, Declares::Type).name
-    }
-
     fn assign_enum(&mut self, part: String, base: String) -> String {
         self.declare(part, base, Declares::InlineEnum).name
-    }
-}
-
-const PARAM_GROUPS: [ParameterLocation; 4] = [
-    ParameterLocation::Path,
-    ParameterLocation::Query,
-    ParameterLocation::Header,
-    ParameterLocation::Cookie,
-];
-
-fn param_group_suffix(location: ParameterLocation) -> &'static str {
-    match location {
-        ParameterLocation::Path => "Path",
-        ParameterLocation::Query => "Query",
-        ParameterLocation::Header => "Headers",
-        ParameterLocation::Cookie => "Cookies",
-    }
-}
-
-fn options_key(location: ParameterLocation) -> &'static str {
-    match location {
-        ParameterLocation::Path => "path",
-        ParameterLocation::Query => "query",
-        ParameterLocation::Header => "headers",
-        ParameterLocation::Cookie => "cookies",
     }
 }
 
 struct ParamGroup {
     location: ParameterLocation,
     name: String,
+    type_name: TypeName,
     required: bool,
     enums: IndexMap<String, String>,
 }
@@ -885,10 +858,12 @@ struct StatusType<'a> {
     error_code: Option<String>,
     schema: &'a SchemaNode,
     variants: Vec<ContentVariant<'a>>,
+    blob: bool,
     headers: Option<ResponseHeaders<'a>>,
 }
 
-enum BodyShape<'a> {
+#[derive(Clone, Copy)]
+pub enum BodyShape<'a> {
     Schema(&'a SchemaNode),
     Form(&'a SchemaNode),
     Unknown,
@@ -900,6 +875,7 @@ struct ContentVariant<'a> {
     media_type: MediaType,
     content_type: &'a str,
     name: String,
+    type_name: TypeName,
     shape: BodyShape<'a>,
 }
 
@@ -1005,7 +981,7 @@ impl<'a> OperationTypeNames<'a> {
         };
         let base = naming.operation_type_base(&operation.operation_id);
         let mut param_groups = Vec::new();
-        for location in PARAM_GROUPS {
+        for location in ParameterLocation::ALL {
             let params: Vec<_> = operation
                 .parameters
                 .iter()
@@ -1014,14 +990,20 @@ impl<'a> OperationTypeNames<'a> {
             if params.is_empty() {
                 continue;
             }
-            let suffix = param_group_suffix(location);
-            let kind = format!("{} parameter", options_key(location));
-            let name = taken.assign(format!("{kind} type"), format!("{base}{suffix}"));
+            let suffix = location.group_word();
+            let kind = format!("{} parameter", location.options_key());
+            let type_name = taken.declare(
+                format!("{kind} type"),
+                format!("{base}{suffix}"),
+                Declares::Type,
+            );
+            let name = type_name.name.clone();
             let enums = param_enum_names(&name, &kind, params.iter().copied(), &mut taken);
             param_groups.push(ParamGroup {
                 location,
                 required: params_required(location, params.iter().copied()),
                 name,
+                type_name,
                 enums,
             });
         }
@@ -1029,6 +1011,7 @@ impl<'a> OperationTypeNames<'a> {
             .responses
             .iter()
             .map(|(code, schema)| {
+                let schema = returned_schema(operation, code, schema);
                 let type_name = taken.declare(
                     format!("status {code} response type"),
                     format!("{base}Status{}", naming.status_code_name(code)),
@@ -1055,7 +1038,8 @@ impl<'a> OperationTypeNames<'a> {
             .responses
             .iter()
             .find(|(code, _)| code.starts_with('2'))
-            .filter(|(_, schema)| {
+            .map(|(code, schema)| returned_schema(operation, code, schema))
+            .filter(|schema| {
                 !matches!(
                     schema,
                     SchemaNode::Ref { name }
@@ -1097,10 +1081,12 @@ impl<'a> OperationTypeNames<'a> {
                     .response_headers
                     .get(*code)
                     .filter(|headers| !headers.is_empty())?;
-                let name = taken.assign(
+                let type_name = taken.declare(
                     format!("status {code} headers type"),
                     format!("{base}Status{}Headers", naming.status_code_name(code)),
+                    Declares::Type,
                 );
+                let name = type_name.name.clone();
                 let alias_of = header_sets
                     .iter()
                     .find(|(seen, _)| *seen == headers.as_slice())
@@ -1122,6 +1108,7 @@ impl<'a> OperationTypeNames<'a> {
                         location: ParameterLocation::Header,
                         required: false,
                         name,
+                        type_name,
                         enums,
                     },
                     alias_of,
@@ -1139,6 +1126,10 @@ impl<'a> OperationTypeNames<'a> {
                     type_name,
                     error_code,
                     schema,
+                    blob: matches!(
+                        returned_shape(operation, code, &operation.responses[code]),
+                        Some(BodyShape::Blob)
+                    ),
                     variants,
                     headers,
                 },
@@ -1321,6 +1312,72 @@ impl<'a> OperationTypeNames<'a> {
         &self.responses
     }
 
+    pub fn params_name(&self, location: ParameterLocation) -> Option<&TypeName> {
+        self.param_group(location).map(|group| &group.type_name)
+    }
+
+    pub fn status_variants(
+        &self,
+        code: &str,
+    ) -> impl Iterator<Item = (&'a str, &TypeName, BodyShape<'a>)> + '_ {
+        self.statuses
+            .iter()
+            .find(|status| status.code == code)
+            .into_iter()
+            .flat_map(|status| &status.variants)
+            .map(|variant| (variant.content_type, &variant.type_name, variant.shape))
+    }
+
+    pub fn body_variants(&self) -> impl Iterator<Item = (&'a str, &TypeName, BodyShape<'a>)> + '_ {
+        self.body_variants
+            .iter()
+            .map(|variant| (variant.content_type, &variant.type_name, variant.shape))
+    }
+
+    pub fn is_blob_status(&self, code: &str) -> bool {
+        self.statuses
+            .iter()
+            .any(|status| status.code == code && status.blob)
+    }
+
+    pub fn may_be_blob(&self, code: &str) -> bool {
+        self.is_blob_status(code)
+            || self
+                .status_variants(code)
+                .any(|(_, _, shape)| matches!(shape, BodyShape::Blob))
+    }
+
+    pub fn status_value_name(&self, code: &str) -> Option<&TypeName> {
+        let status = self.statuses.iter().find(|status| status.code == code)?;
+        let default = self.operation.status_content(code);
+        let variant = status.variants.iter().find(|variant| {
+            default.is_some_and(|content| content.content_type == variant.content_type)
+        });
+        Some(variant.map_or(&status.type_name, |variant| &variant.type_name))
+    }
+
+    pub fn success_value_name(&self) -> Option<&TypeName> {
+        let code = self.success_status()?;
+        match self.status_variants(code).next() {
+            Some(_) => self.status_value_name(code),
+            None => self.success_alias_name(),
+        }
+    }
+
+    pub fn response_headers_name(&self, code: &str) -> Option<ResponseHeadersName<'_, 'a>> {
+        let headers = self
+            .statuses
+            .iter()
+            .find(|status| status.code == code)?
+            .headers
+            .as_ref()?;
+        Some(ResponseHeadersName {
+            type_name: &headers.group.type_name,
+            headers: headers.headers,
+            alias_of: headers.alias_of.as_deref(),
+        })
+    }
+
     pub fn response_headers(&self, code: &str) -> Option<&str> {
         self.statuses
             .iter()
@@ -1328,6 +1385,12 @@ impl<'a> OperationTypeNames<'a> {
             .and_then(|status| status.headers.as_ref())
             .map(|headers| headers.group.name.as_str())
     }
+}
+
+pub struct ResponseHeadersName<'n, 'a> {
+    pub type_name: &'n TypeName,
+    pub headers: &'a [ParameterNode],
+    pub alias_of: Option<&'n str>,
 }
 
 fn param_enum_names<'p>(
@@ -1368,10 +1431,12 @@ fn content_variants<'a>(
             let media_type = content.media_type();
             let suffix = naming.content_type_name(&media_type);
             let part = format!("`{}` {part_of} type", content.content_type);
+            let type_name = taken.declare(part, format!("{base_name}{suffix}"), Declares::Type);
             ContentVariant {
                 media_type,
                 content_type: &content.content_type,
-                name: taken.assign(part, format!("{base_name}{suffix}")),
+                name: type_name.name.clone(),
+                type_name,
                 shape,
             }
         })
@@ -1389,7 +1454,7 @@ fn is_binary_string(schema: &SchemaNode) -> bool {
     )
 }
 
-fn request_body_shape(content: &MediaContent) -> BodyShape<'_> {
+pub fn request_body_shape(content: &MediaContent) -> BodyShape<'_> {
     let media_type = content.media_type();
     let sends_bytes = !media_type.is_json()
         && !media_type.is_form_urlencoded()
@@ -1565,7 +1630,7 @@ pub fn shared_binary_types(
     found.into_iter().collect()
 }
 
-fn recursive_read_only_types(operation: &OperationNode, schemas: &SchemaMap) -> Vec<String> {
+pub fn recursive_read_only_types(operation: &OperationNode, schemas: &SchemaMap) -> Vec<String> {
     let circular = find_circular_names(&build_ref_graph(schemas));
     let roots = operation
         .request_content
@@ -1579,10 +1644,7 @@ fn recursive_read_only_types(operation: &OperationNode, schemas: &SchemaMap) -> 
                 && schemas
                     .get(name)
                     .is_some_and(ref_should_expand_for_strip_readonly)
-                && reachable(vec![&SchemaNode::Ref { name: name.clone() }], schemas)
-                    .iter()
-                    .filter_map(|reached| schemas.get(reached))
-                    .any(has_read_only)
+                && reaches_read_only(name, schemas)
         })
         .collect()
 }
@@ -1602,10 +1664,44 @@ pub fn request_body_as_typed(
     schemas: &SchemaMap,
     blobs: Option<&IndexSet<String>>,
 ) -> SchemaNode {
+    written_out(schema, schemas, &|name| {
+        blobs.is_some_and(|blobs| {
+            reached_from(name, schemas)
+                .iter()
+                .any(|reached| keeps_binary_as_string(reached, schemas, blobs))
+        })
+    })
+}
+
+pub fn request_body_without_read_only(schema: &SchemaNode, schemas: &SchemaMap) -> SchemaNode {
+    written_out(schema, schemas, &|name| reaches_read_only(name, schemas))
+}
+
+fn reached_from(name: &str, schemas: &SchemaMap) -> IndexSet<String> {
+    reachable(
+        vec![&SchemaNode::Ref {
+            name: name.to_string(),
+        }],
+        schemas,
+    )
+}
+
+fn reaches_read_only(name: &str, schemas: &SchemaMap) -> bool {
+    reached_from(name, schemas)
+        .iter()
+        .filter_map(|reached| schemas.get(reached))
+        .any(has_read_only)
+}
+
+fn written_out(
+    schema: &SchemaNode,
+    schemas: &SchemaMap,
+    differs: &dyn Fn(&str) -> bool,
+) -> SchemaNode {
     fn rewrite<'s>(
         schema: &mut SchemaNode,
         schemas: &'s SchemaMap,
-        blobs: Option<&IndexSet<String>>,
+        differs: &dyn Fn(&str) -> bool,
         open: &mut Vec<&'s str>,
     ) {
         match schema {
@@ -1613,20 +1709,13 @@ pub fn request_body_as_typed(
                 let Some((name, resolved)) = schemas.get_key_value(name) else {
                     return;
                 };
-                let differs = || {
-                    blobs.is_some_and(|blobs| {
-                        reachable(vec![&SchemaNode::Ref { name: name.clone() }], schemas)
-                            .iter()
-                            .any(|reached| keeps_binary_as_string(reached, schemas, blobs))
-                    })
-                };
                 if !open.contains(&name.as_str())
                     && ref_should_expand_for_strip_readonly(resolved)
-                    && differs()
+                    && differs(name)
                 {
                     *schema = resolved.clone();
                     open.push(name);
-                    rewrite(schema, schemas, blobs, open);
+                    rewrite(schema, schemas, differs, open);
                     open.pop();
                 }
             }
@@ -1642,20 +1731,54 @@ pub fn request_body_as_typed(
                 properties
                     .values_mut()
                     .chain(additional_properties.as_deref_mut())
-                    .for_each(|child| rewrite(child, schemas, blobs, open));
+                    .for_each(|child| rewrite(child, schemas, differs, open));
             }
-            SchemaNode::Array { items, .. } => rewrite(items, schemas, blobs, open),
+            SchemaNode::Array { items, .. } => rewrite(items, schemas, differs, open),
             SchemaNode::AllOf { items, .. }
             | SchemaNode::OneOf { items, .. }
             | SchemaNode::AnyOf { items, .. } => items
                 .iter_mut()
-                .for_each(|child| rewrite(child, schemas, blobs, open)),
+                .for_each(|child| rewrite(child, schemas, differs, open)),
             _ => {}
         }
     }
     let mut typed = schema.clone();
-    rewrite(&mut typed, schemas, blobs, &mut Vec::new());
+    rewrite(&mut typed, schemas, differs, &mut Vec::new());
     typed
+}
+
+fn returned_schema<'a>(
+    operation: &'a OperationNode,
+    code: &str,
+    declared: &'a SchemaNode,
+) -> &'a SchemaNode {
+    static TEXT: LazyLock<SchemaNode> = LazyLock::new(|| string_node(None));
+    static BINARY: LazyLock<SchemaNode> = LazyLock::new(|| string_node(Some("binary")));
+    match returned_shape(operation, code, declared) {
+        Some(BodyShape::Text) => &TEXT,
+        Some(BodyShape::Blob) => &BINARY,
+        _ => declared,
+    }
+}
+
+fn returned_shape<'a>(
+    operation: &'a OperationNode,
+    code: &str,
+    declared: &'a SchemaNode,
+) -> Option<BodyShape<'a>> {
+    let content = operation.status_content(code)?;
+    let schema = content.schema.as_ref().unwrap_or(declared);
+    Some(response_body_shape(&content.media_type(), schema))
+}
+
+fn string_node(format: Option<&str>) -> SchemaNode {
+    SchemaNode::Primitive {
+        primitive: PrimitiveKind::String,
+        format: format.map(str::to_string),
+        constraints: Default::default(),
+        nullable: false,
+        description: None,
+    }
 }
 
 pub fn body_types_binary_as_blob(operation: &OperationNode) -> bool {
@@ -1677,7 +1800,7 @@ fn is_vendor_json(media_type: &MediaType) -> bool {
             .any(|suffix| essence.ends_with(suffix))
 }
 
-fn response_body_shape<'a>(media_type: &MediaType, schema: &'a SchemaNode) -> BodyShape<'a> {
+pub fn response_body_shape<'a>(media_type: &MediaType, schema: &'a SchemaNode) -> BodyShape<'a> {
     let essence = media_type.essence();
     if media_type.is_binary() {
         return BodyShape::Blob;
@@ -2102,8 +2225,8 @@ fn write_options_type(
 ) {
     let op = op_names.operation();
     let mut groups = Vec::new();
-    for location in PARAM_GROUPS {
-        let key = options_key(location);
+    for location in ParameterLocation::ALL {
+        let key = location.options_key();
         match op_names.param_group(location) {
             Some(group) => groups.push(format!(
                 "{};",
@@ -2233,23 +2356,48 @@ fn write_response_type(
 ) -> Result<()> {
     let type_name = &status.name;
     let export = emit.export;
-    if let (Some(values), Some(error_code_name), false) = (
+    let error_code = match (
         collect_error_code_values(status.schema),
         &status.error_code,
         emit.inline_enums,
     ) {
-        let reference = write_inline_enum(out, error_code_name, &values, schema_types, emit)?;
-        out.push('\n');
-        let rewritten = rewrite_error_code_refs(status.schema, &reference);
-        let rewritten = rewritten.without_write_only();
-        let ts = schema_to_ts(&rewritten, schema_types, false)?;
-        let _ = writeln!(out, "{export}type {type_name} = {ts};");
-        out.push('\n');
-        return Ok(());
-    }
-
-    let schema = status.schema.without_write_only();
-    let ts = schema_to_ts(&schema, schema_types, false)?;
+        (Some(values), Some(error_code_name), false) => {
+            let reference = write_inline_enum(out, error_code_name, &values, schema_types, emit)?;
+            out.push('\n');
+            Some(reference)
+        }
+        _ => None,
+    };
+    let written = |schema: &SchemaNode, schema_types: &SchemaTypeNames<'_>| {
+        let schema = match &error_code {
+            Some(reference) => rewrite_error_code_refs(schema, reference).without_write_only(),
+            None => schema.without_write_only(),
+        };
+        schema_to_ts(&schema, schema_types, false)
+    };
+    let ts = if status.variants.is_empty() {
+        if status.blob {
+            written(status.schema, &schema_types.with_binary_as_blob())?
+        } else {
+            written(status.schema, schema_types)?
+        }
+    } else {
+        let members = status
+            .variants
+            .iter()
+            .map(|variant| {
+                Ok(match variant.shape {
+                    BodyShape::Schema(schema) | BodyShape::Form(schema) => {
+                        written(schema, schema_types)?
+                    }
+                    BodyShape::Unknown => "unknown".to_string(),
+                    BodyShape::Text => "string".to_string(),
+                    BodyShape::Blob => "Blob".to_string(),
+                })
+            })
+            .collect::<Result<IndexSet<String>>>()?;
+        Vec::from_iter(members).join(" | ")
+    };
     let _ = writeln!(out, "{export}type {type_name} = {ts};");
     out.push('\n');
     Ok(())
