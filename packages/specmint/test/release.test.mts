@@ -29,7 +29,9 @@ function job(name: string): Job {
   return found;
 }
 
-const matrix = (name: string, key: string) => job(name).strategy?.matrix.settings.map((entry) => entry[key]) ?? [];
+const settings = (name: string) => job(name).strategy?.matrix.settings ?? [];
+const matrix = (name: string, key: string) =>
+  settings(name).flatMap((entry) => [entry[key], entry[`extra_${key}`]].filter((value) => value !== undefined));
 
 const sorted = (list: readonly string[]) => [...list].sort();
 
@@ -44,6 +46,18 @@ test("the release workflow builds every napi target", () => {
 
 test("the release workflow installs on every supported platform", () => {
   assert.deepEqual(sorted(matrix("test", "platform")), sorted(SUPPORTED_TARGETS));
+});
+
+test("macOS takes one build job and one install job, each covering both architectures", () => {
+  for (const name of ["build", "test"]) {
+    assert.deepEqual(settings(name).map((entry) => entry.host).filter((host) => host.startsWith("macos")), ["macos-15"]);
+  }
+  const build = job("build").steps;
+  assert.ok(build.some((step) => step.run?.endsWith("--target ${{ matrix.settings.extra_target }}")));
+  assert.ok(build.some((step) => step.with?.name === "bindings-${{ matrix.settings.extra_target }}"));
+  const install = job("test").steps;
+  assert.ok(install.some((step) => step.with?.architecture === "${{ matrix.settings.extra_arch }}"));
+  assert.ok(install.some((step) => step.env?.PLATFORM === "${{ matrix.settings.extra_platform }}" && step.run === 'bash -c "$SMOKE"'));
 });
 
 test("changesets/action is given its v2 input names", () => {
