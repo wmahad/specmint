@@ -866,3 +866,31 @@ components:
         ]
     );
 }
+
+#[test]
+fn factories_write_only_the_helpers_they_call() {
+    let factories = one_file(&FakerPlugin, &spec(TINY), &config(json!({})));
+    assert!(!factories.contains("withSyncedPagination"), "{factories}");
+    assert!(!factories.contains("function readPath"), "{factories}");
+    assert!(
+        factories.contains("function applyOverrides<T>"),
+        "{factories}"
+    );
+    assert!(factories.contains("export function configureFaker("));
+
+    let enums_only = one_file(
+        &FakerPlugin,
+        &spec(
+            "openapi: 3.0.3\ninfo: { title: t, version: '1' }\npaths: {}\ncomponents:\n  schemas:\n    Kind: { type: string, enum: [a, b] }\n",
+        ),
+        &config(json!({})),
+    );
+    for helper in [
+        "DeepPartial",
+        "arrayOf",
+        "applyOverrides",
+        "withSyncedPagination",
+    ] {
+        assert!(!enums_only.contains(helper), "{helper}:\n{enums_only}");
+    }
+}

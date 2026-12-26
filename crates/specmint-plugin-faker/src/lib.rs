@@ -233,20 +233,6 @@ fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<Strin
         .collect();
 
     let mut out = String::new();
-    let _ = writeln!(
-        out,
-        "import {{ {} as faker }} from '@faker-js/faker';",
-        cfg.locale.import_name()
-    );
-    let _ = writeln!(out, "import type {{");
-    for name in &type_names {
-        let _ = writeln!(out, "  {name},");
-    }
-    let _ = writeln!(out, "}} from {};", quote(&types_file));
-    let _ = writeln!(out, "faker.seed({});", cfg.seed);
-    out.push('\n');
-    out.push_str(&prelude());
-    out.push('\n');
 
     let blobs = blob_schema_names(spec);
     let blob_types = schema_types.with_binary_as_blob();
@@ -316,7 +302,25 @@ fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<Strin
         }
     }
 
-    Ok(out)
+    let mut header = String::new();
+    let _ = writeln!(
+        header,
+        "import {{ {} as faker }} from '@faker-js/faker';",
+        cfg.locale.import_name()
+    );
+    if !type_names.is_empty() {
+        let _ = writeln!(header, "import type {{");
+        for name in &type_names {
+            let _ = writeln!(header, "  {name},");
+        }
+        let _ = writeln!(header, "}} from {};", quote(&types_file));
+    }
+    let _ = writeln!(header, "faker.seed({});", cfg.seed);
+    header.push('\n');
+    header.push_str(&prelude(&out));
+    header.push('\n');
+    header.push_str(&out);
+    Ok(header)
 }
 
 const PRELUDE_NAMES: [&str; 18] = [
@@ -505,18 +509,48 @@ fn write_schema_factory(
     Ok(())
 }
 
-fn prelude() -> String {
-    r#"type DeepPartial<T> = T extends Array<infer U>
+fn uses(body: &str, name: &str) -> bool {
+    let is_ident = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$';
+    body.match_indices(name).any(|(at, _)| {
+        !body[..at].chars().next_back().is_some_and(is_ident)
+            && !body[at + name.len()..].chars().next().is_some_and(is_ident)
+    })
+}
+
+fn prelude(body: &str) -> String {
+    let pagination = uses(body, "withSyncedPagination");
+    let mut prelude = String::new();
+    if pagination || uses(body, "DeepPartial") {
+        prelude.push_str(DEEP_PARTIAL);
+    }
+    if uses(body, "arrayOf") {
+        prelude.push_str(ARRAY_OF);
+    }
+    if uses(body, "applyOverrides") {
+        prelude.push_str(APPLY_OVERRIDES);
+    }
+    if pagination {
+        prelude.push_str(PAGINATION);
+    }
+    prelude.push_str(CONFIGURE_FAKER);
+    prelude
+}
+
+const DEEP_PARTIAL: &str = r#"type DeepPartial<T> = T extends Array<infer U>
   ? Array<DeepPartial<U>>
   : T extends object
     ? { [K in keyof T]?: DeepPartial<T[K]> }
     : T;
 
-function arrayOf<T>(item: () => T, count: { min: number; max: number } = { min: 1, max: 3 }): T[] {
+"#;
+
+const ARRAY_OF: &str = r#"function arrayOf<T>(item: () => T, count: { min: number; max: number } = { min: 1, max: 3 }): T[] {
   return faker.helpers.multiple(item, { count });
 }
 
-function applyOverrides<T>(base: T, overrides: DeepPartial<T>): T {
+"#;
+
+const APPLY_OVERRIDES: &str = r#"function applyOverrides<T>(base: T, overrides: DeepPartial<T>): T {
   if (overrides === null || overrides === undefined) return base;
   if (Array.isArray(overrides)) return overrides as T;
   if (typeof overrides !== 'object') return overrides as T;
@@ -524,7 +558,9 @@ function applyOverrides<T>(base: T, overrides: DeepPartial<T>): T {
   return { ...(base as Record<string, unknown>), ...(overrides as Record<string, unknown>) } as T;
 }
 
-type PaginationPaths = {
+"#;
+
+const PAGINATION: &str = r#"type PaginationPaths = {
   list: string[];
   count: string[][];
   page: string[][];
@@ -573,9 +609,9 @@ function withSyncedPagination<T>(value: T, paths: PaginationPaths, overrides?: D
   return result as T;
 }
 
-export function configureFaker(opts: { seed?: number }): void {
+"#;
+
+const CONFIGURE_FAKER: &str = r#"export function configureFaker(opts: { seed?: number }): void {
   if (opts.seed !== undefined) faker.seed(opts.seed);
 }
-"#
-    .into()
-}
+"#;
