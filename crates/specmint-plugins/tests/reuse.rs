@@ -289,3 +289,34 @@ paths:
     );
     assert_eq!(report.notes.len(), 1, "{:?}", report.notes);
 }
+
+#[test]
+fn nullable_items_in_a_reused_body_are_noted_once_for_each_place_they_are_written() {
+    let schema = r##"
+      type: object
+      properties:
+        tags: { type: array, items: { type: string, nullable: true } }
+"##;
+    let run = run(
+        &spec_with(schema, schema, schema),
+        serde_json::json!("strict"),
+    );
+
+    let nullable = |location: &str| {
+        SpecNote {
+        message: "array items are nullable, so the array can hold `null` entries; if the array itself can be null, put `nullable: true` on the array instead of on its `items`".into(),
+        location: format!("{location}.properties.tags.items"),
+    }
+    };
+    assert_eq!(
+        run.report().notes,
+        [
+            nullable(r#"paths["/pets"].post.requestBody.content["application/json"].schema"#),
+            nullable(r#"paths["/pets"].post.responses["200"].content["application/json"].schema"#),
+            nullable("components.schemas.ListPetsBody"),
+            nullable("components.schemas.ListPetsResponse"),
+            reuse_note("request body", "ListPetsBody"),
+            reuse_note("200 response", "ListPetsResponse"),
+        ]
+    );
+}
