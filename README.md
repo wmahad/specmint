@@ -116,7 +116,7 @@ The ts plugin also writes kubb v5's `<Op>Options` and `<Op>Responses` types and 
 
 ### Validation
 
-specmint checks the spec for spec problems: duplicate operation ids, unresolved local `$ref`s, path templates with no matching path parameter, an `openapi` version other than 3.0.x, and discriminators that cannot work as written (a mapping to a missing schema or to a schema outside the union, a mapping key the member's own enum rules out, a member that is not an object). Each one says where in the spec it is, such as `paths["/pets"].get.operationId`. `adapter.validate` (as in kubb v5's OAS adapter) picks what a spec problem does when you generate:
+specmint checks the spec for spec problems: duplicate operation ids, unresolved local `$ref`s, path templates with no matching path parameter, an `openapi` version other than 3.0.x (a `swagger: "2.0"` spec is converted to 3.0 first, as kubb does, and anything that doesn't convert is reported), and discriminators that cannot work as written (a mapping to a missing schema or to a schema outside the union, a mapping key the member's own enum rules out, a member that is not an object). Each one says where in the spec it is, such as `paths["/pets"].get.operationId`. `adapter.validate` (as in kubb v5's OAS adapter) picks what a spec problem does when you generate:
 
 - `true` (default): the run still generates and prints each spec problem to stderr as a warning. `-l silent` hides them. The generated files may not compile: a `$ref` to a missing schema, for example, leaves a type that nothing declares.
 - `"strict"`: the run fails, lists every spec problem and writes nothing.

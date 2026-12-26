@@ -63,7 +63,9 @@ pub fn validate(opts: ValidateOptions) -> Result<ValidateReport> {
             let registry = PluginRegistry::new(opts.plugins)?;
             let selection = registry.select(config, None, None)?;
             let naming = registry.naming(config, &spec, &selection)?;
-            findings.problems.extend(naming_problems(&naming));
+            let mut collisions = naming_problems(&naming);
+            findings.origins.locate_problems(&mut collisions);
+            findings.problems.extend(collisions);
             selection.warnings(&PluginContext {
                 config,
                 naming: &naming,
@@ -79,7 +81,9 @@ pub fn validate(opts: ValidateOptions) -> Result<ValidateReport> {
             let defaults = Config::for_plugins(serde_json::json!({ "plugins": every_plugin }))?;
             let selection = registry.select(&defaults, None, None)?;
             let naming = registry.naming(&defaults, &spec, &selection)?;
-            findings.problems.extend(naming_problems(&naming));
+            let mut collisions = naming_problems(&naming);
+            findings.origins.locate_problems(&mut collisions);
+            findings.problems.extend(collisions);
             Vec::new()
         }
     };

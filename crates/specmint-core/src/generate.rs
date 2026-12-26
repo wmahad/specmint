@@ -122,7 +122,8 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
     let spec = spec_filter.apply(spec);
     let naming = registry.naming(&config, &spec, &selection)?;
     if config.adapter.validate != Validation::Off {
-        let collisions = naming_problems(&naming);
+        let mut collisions = naming_problems(&naming);
+        findings.origins.locate_problems(&mut collisions);
         if config.adapter.validate == Validation::Strict && !collisions.is_empty() {
             return Err(Error::adapter(problems_message(&collisions)));
         }

@@ -2,6 +2,7 @@ mod discriminator;
 mod filter;
 mod model;
 mod parse;
+mod swagger;
 mod validate;
 
 pub use discriminator::{MemberTag, declared_property, fixed_values, propagate_discriminators};

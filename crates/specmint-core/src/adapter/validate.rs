@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use openapiv3::{OpenAPI, Operation, Parameter, PathItem, ReferenceOr};
@@ -40,7 +40,7 @@ pub struct SpecNote {
 }
 
 impl SpecNote {
-    fn new(message: impl Into<String>, location: impl Into<String>) -> Self {
+    pub(crate) fn new(message: impl Into<String>, location: impl Into<String>) -> Self {
         Self {
             message: message.into(),
             location: location.into(),
@@ -58,9 +58,77 @@ impl fmt::Display for SpecNote {
 pub struct SpecFindings {
     pub problems: Vec<SpecProblem>,
     pub notes: Vec<SpecNote>,
+    pub(crate) origins: Origins,
+}
+
+impl SpecFindings {
+    pub(crate) fn merge(&mut self, other: SpecFindings) {
+        self.problems.extend(other.problems);
+        self.notes.extend(other.notes);
+    }
+
+    pub(crate) fn dedup(&mut self) {
+        dedup(&mut self.problems);
+        dedup(&mut self.notes);
+    }
+}
+
+fn dedup<T: PartialEq>(items: &mut Vec<T>) {
+    let mut kept = Vec::with_capacity(items.len());
+    for item in items.drain(..) {
+        if !kept.contains(&item) {
+            kept.push(item);
+        }
+    }
+    *items = kept;
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Origins(BTreeMap<String, String>);
+
+impl Origins {
+    pub(crate) fn record(&mut self, converted: impl Into<String>, source: impl Into<String>) {
+        self.0.insert(converted.into(), source.into());
+    }
+
+    pub(crate) fn source(&self, converted: &str) -> String {
+        let ends = converted
+            .char_indices()
+            .rev()
+            .filter(|(_, c)| matches!(c, '.' | '['))
+            .map(|(end, _)| end);
+        std::iter::once(converted.len())
+            .chain(ends)
+            .find_map(|end| {
+                let source = self.0.get(&converted[..end])?;
+                Some(format!("{source}{}", &converted[end..]))
+            })
+            .unwrap_or_else(|| converted.to_string())
+    }
+
+    pub(crate) fn locate_problems(&self, problems: &mut [SpecProblem]) {
+        for problem in problems {
+            problem.location = self.source(&problem.location);
+        }
+    }
+
+    pub(crate) fn locate(&self, findings: &mut SpecFindings) {
+        if self.0.is_empty() {
+            return;
+        }
+        self.locate_problems(&mut findings.problems);
+        for note in &mut findings.notes {
+            note.location = self.source(&note.location);
+        }
+        findings.dedup();
+    }
 }
 
 pub fn validate_openapi(spec: &OpenAPI, doc: &Value) -> SpecFindings {
+    validate_located(spec, doc, &Origins::default())
+}
+
+pub(crate) fn validate_located(spec: &OpenAPI, doc: &Value, origins: &Origins) -> SpecFindings {
     let mut problems = Vec::new();
 
     if !spec.openapi.starts_with("3.0") {
@@ -75,11 +143,17 @@ pub fn validate_openapi(spec: &OpenAPI, doc: &Value) -> SpecFindings {
 
     check_duplicate_operation_ids(spec, &mut problems);
     check_path_parameters(spec, &mut problems);
-    check_security_schemes(spec, &mut problems);
+    check_security_schemes(
+        spec,
+        &origins.source("components.securitySchemes"),
+        &mut problems,
+    );
     let mut findings = SpecFindings {
         problems,
         notes: unused_server_notes(spec),
+        origins: Origins::default(),
     };
+    origins.locate(&mut findings);
     check_refs(doc, &mut findings);
     findings
 }
@@ -103,7 +177,7 @@ pub fn problems_message(problems: &[SpecProblem]) -> String {
     msg
 }
 
-fn key(base: &str, name: &str) -> String {
+pub(crate) fn key(base: &str, name: &str) -> String {
     let plain = is_identifier_name(name);
     if plain && base.is_empty() {
         name.to_string()
@@ -114,7 +188,7 @@ fn key(base: &str, name: &str) -> String {
     }
 }
 
-fn index(base: &str, i: usize) -> String {
+pub(crate) fn index(base: &str, i: usize) -> String {
     format!("{base}[{i}]")
 }
 
@@ -137,7 +211,7 @@ fn check_duplicate_operation_ids(spec: &OpenAPI, problems: &mut Vec<SpecProblem>
     }
 }
 
-fn check_security_schemes(spec: &OpenAPI, problems: &mut Vec<SpecProblem>) {
+fn check_security_schemes(spec: &OpenAPI, section: &str, problems: &mut Vec<SpecProblem>) {
     let declared = |name: &str| {
         spec.components
             .as_ref()
@@ -156,7 +230,7 @@ fn check_security_schemes(spec: &OpenAPI, problems: &mut Vec<SpecProblem>) {
             for name in requirement.keys().filter(|name| !declared(name)) {
                 problems.push(SpecProblem::new(
                     format!(
-                        "security requirement names the scheme `{name}`, which components.securitySchemes does not declare"
+                        "security requirement names the scheme `{name}`, which {section} does not declare"
                     ),
                     key(&index(&location, position), name),
                 ));
@@ -471,7 +545,11 @@ pub(crate) fn inheritance_findings(inheritance: &Inheritance) -> SpecFindings {
             )
         })
         .collect();
-    SpecFindings { problems, notes }
+    SpecFindings {
+        problems,
+        notes,
+        origins: Origins::default(),
+    }
 }
 
 fn schema_location(name: &str) -> String {
@@ -494,13 +572,7 @@ pub(crate) fn discriminator_findings(doc: &Value, spec: &ParsedSpec) -> SpecFind
     visit_schema_nodes(doc, String::new(), false, &mut |map, loc| {
         check_discriminator(map, loc, spec, &mut findings);
     });
-    let mut problems = Vec::new();
-    for problem in findings.problems.drain(..) {
-        if !problems.contains(&problem) {
-            problems.push(problem);
-        }
-    }
-    findings.problems = problems;
+    dedup(&mut findings.problems);
     findings
 }
 
@@ -896,8 +968,9 @@ mod tests {
     }
 
     fn validate_bytes(bytes: &[u8]) -> SpecFindings {
-        let (doc, spec) = crate::adapter::parse::load_openapi_with_document(bytes).unwrap();
-        validate_openapi(&spec, &doc)
+        crate::adapter::parse_and_validate(bytes, crate::config::Validation::Warn)
+            .unwrap()
+            .1
     }
 
     fn unresolved(reference: &str, location: &str) -> SpecProblem {
