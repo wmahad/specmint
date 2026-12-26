@@ -16,7 +16,7 @@ fn notes(yaml: &str) -> Vec<String> {
 
 fn keyword_note(keyword: &str, location: &str) -> String {
     format!(
-        "array items are nullable, so the array can hold `null` entries; if the array itself can be null, move `{keyword}: true` from its `items` onto the array (at {location})"
+        "array items are nullable, so the array can hold `null` entries; if the array itself can be null, put `{keyword}: true` on the array instead of on its `items` (at {location})"
     )
 }
 
@@ -33,6 +33,18 @@ fn type_note(location: &str) -> String {
 fn union_note(keyword: &str, location: &str) -> String {
     format!(
         "array items allow `null` through a `{keyword}` member, so the array can hold `null` entries; if the array itself can be null, make the array nullable instead (at {location})"
+    )
+}
+
+fn enum_note(location: &str) -> String {
+    format!(
+        "array items list `null` in their `enum`, so the array can hold `null` entries; if the array itself can be null, make the array nullable instead (at {location})"
+    )
+}
+
+fn all_of_note(location: &str) -> String {
+    format!(
+        "array items allow `null` through every `allOf` member, so the array can hold `null` entries; if the array itself can be null, make the array nullable instead (at {location})"
     )
 }
 
@@ -368,4 +380,186 @@ fn swagger_2_0_x_nullable_items_are_a_note_at_the_2_0_location() {
             keyword_note("x-nullable", "definitions.Pet.properties.tags.items"),
         ]
     );
+}
+
+#[test]
+fn nullable_beside_a_ref_is_ignored_in_3_0_so_it_has_no_note() {
+    let yaml = r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:
+    Tag:
+      type: object
+      properties:
+        name: { type: string }
+    Tags:
+      type: array
+      items: { $ref: "#/components/schemas/Tag", nullable: true }
+    Mixed:
+      type: array
+      items:
+        oneOf: [{ type: string }, { $ref: "#/components/schemas/Tag", nullable: true }]
+"##;
+    assert_eq!(notes(yaml), Vec::<String>::new());
+}
+
+#[test]
+fn null_in_the_enum_or_const_of_items_is_a_note_unless_null_is_all_they_allow() {
+    let yaml = r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:
+    Sizes:
+      type: array
+      items: { type: string, enum: [small, null] }
+    EnumMember:
+      type: array
+      items: { oneOf: [{ type: string }, { enum: [null] }] }
+    ConstMember:
+      type: array
+      items: { anyOf: [{ type: string }, { const: null }] }
+    OnlyNullEnum:
+      type: array
+      items: { enum: [null] }
+    OnlyNullType:
+      type: array
+      items: { type: "null" }
+"##;
+    assert_eq!(
+        notes(yaml),
+        [
+            enum_note("components.schemas.Sizes.items"),
+            union_note("oneOf", "components.schemas.EnumMember.items"),
+            union_note("anyOf", "components.schemas.ConstMember.items"),
+        ]
+    );
+}
+
+#[test]
+fn all_of_items_are_a_note_only_when_every_member_allows_null() {
+    let yaml = r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:
+    One:
+      type: array
+      items: { allOf: [{ type: string, nullable: true }] }
+    Every:
+      type: array
+      items:
+        allOf:
+          - { type: object, nullable: true, properties: { a: { type: string } } }
+          - { type: object, nullable: true, properties: { b: { type: string } } }
+    Some:
+      type: array
+      items:
+        allOf:
+          - { type: object, nullable: true, properties: { a: { type: string } } }
+          - { type: object, properties: { b: { type: string } } }
+"##;
+    assert_eq!(
+        notes(yaml),
+        [
+            all_of_note("components.schemas.One.items"),
+            all_of_note("components.schemas.Every.items"),
+        ]
+    );
+}
+
+#[test]
+fn extensions_among_paths_and_responses_are_not_schemas() {
+    let yaml = r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths:
+  x-shared:
+    items: { type: string, nullable: true }
+    discriminator: { propertyName: kind, mapping: { a: Missing } }
+  /pets:
+    get:
+      operationId: listPets
+      responses:
+        x-shared:
+          items: { type: string, nullable: true }
+        "200": { description: ok }
+components:
+  schemas:
+    x-tags:
+      type: array
+      items: { type: string, nullable: true }
+"##;
+    assert_eq!(
+        notes(yaml),
+        [nullable_note(r#"components.schemas["x-tags"].items"#)]
+    );
+}
+
+#[test]
+fn swagger_2_0_shared_parts_and_bodies_are_noted_once_where_they_are_declared() {
+    let yaml = r##"
+swagger: "2.0"
+info: { title: t, version: "1" }
+consumes: [application/json]
+produces: [application/json, application/xml]
+paths:
+  /pets:
+    post:
+      operationId: addPets
+      parameters:
+        - name: body
+          in: body
+          schema:
+            type: array
+            items: { type: string, x-nullable: true }
+        - $ref: "#/parameters/Ids"
+      responses:
+        "200": { $ref: "#/responses/Pets" }
+    get:
+      operationId: listPets
+      produces: [text/csv]
+      responses:
+        "200": { $ref: "#/responses/Pets" }
+parameters:
+  Ids:
+    name: ids
+    in: query
+    type: array
+    items:
+      type: array
+      items: { type: integer, x-nullable: true }
+responses:
+  Pets:
+    description: ok
+    headers:
+      X-Tags:
+        type: array
+        items: { type: string, x-nullable: true }
+    schema:
+      type: array
+      items: { type: [string, "null"] }
+definitions:
+  Tag: { type: string, x-nullable: true }
+  Tags:
+    type: array
+    items: { $ref: "#/definitions/Tag" }
+"##;
+    let mut found = notes(yaml);
+    found.sort();
+    let mut expected = [
+        keyword_note(
+            "x-nullable",
+            r#"paths["/pets"].post.parameters[0].schema.items"#,
+        ),
+        keyword_note("x-nullable", "parameters.Ids.items.items"),
+        keyword_note("x-nullable", r#"responses.Pets.headers["X-Tags"].items"#),
+        type_note("responses.Pets.schema.items"),
+    ];
+    expected.sort();
+    assert_eq!(found, expected);
 }

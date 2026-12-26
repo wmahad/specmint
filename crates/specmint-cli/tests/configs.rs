@@ -46,6 +46,8 @@ const TWO: &str = r#"[
   {"name":"store","input":"store.yaml","cache":{"dir":".cache"},"output":{"path":"gen/store"},"plugins":{"ts":true}}
 ]"#;
 
+const TYPE_IDS_NOTE: &str = "array items are nullable, so the array can hold `null` entries; if the array itself can be null, put `nullable: true` on the array instead of on its `items` (at components.schemas.Entity.properties.type_ids.items)";
+
 #[test]
 fn an_array_config_generates_every_config_and_names_each_one() {
     let dir = project(TWO);
@@ -56,7 +58,7 @@ fn an_array_config_generates_every_config_and_names_each_one() {
     assert_eq!(first.stdout, "gen/pets/types.ts\ngen/store/types.ts\n");
     assert_eq!(
         first.stderr,
-        "specmint: generating pets\nspecmint: generating store\n"
+        format!("specmint: generating pets\nspecmint: generating store\nnote: {TYPE_IDS_NOTE}\n")
     );
     let pets = std::fs::read_to_string(dir.path().join("gen/pets/types.ts")).unwrap();
     let store = std::fs::read_to_string(dir.path().join("gen/store/types.ts")).unwrap();

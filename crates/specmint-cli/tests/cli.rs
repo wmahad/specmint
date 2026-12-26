@@ -119,7 +119,7 @@ fn validate_exits_0_on_a_valid_spec_and_silent_prints_nothing() {
 
 const EXTENSION_NOTE: &str = r#"unresolved $ref `#/components/x-docs/Pets` in extension `x-docs` (no components/x-docs/Pets) (at paths["/pets"].get["x-docs"])"#;
 const EXAMPLE_NOTE: &str = "$ref `#/components/schemas/Pet` inside example data is literal; OpenAPI doesn't follow it (at components.schemas.Pet.example)";
-const NULLABLE_ITEMS_NOTE: &str = "array items are nullable, so the array can hold `null` entries; if the array itself can be null, move `nullable: true` from its `items` onto the array (at components.schemas.Pet.properties.tags.items)";
+const NULLABLE_ITEMS_NOTE: &str = "array items are nullable, so the array can hold `null` entries; if the array itself can be null, put `nullable: true` on the array instead of on its `items` (at components.schemas.Pet.properties.tags.items)";
 
 #[test]
 fn generate_prints_each_note_and_strict_still_writes_the_files() {

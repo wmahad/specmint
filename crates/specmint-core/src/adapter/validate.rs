@@ -569,7 +569,7 @@ fn shown_values(values: &[EnumValue]) -> String {
 
 pub(crate) fn discriminator_findings(doc: &Value, spec: &ParsedSpec) -> SpecFindings {
     let mut findings = SpecFindings::default();
-    visit_schema_nodes(doc, String::new(), false, &mut |map, loc| {
+    visit_schema_nodes(doc, String::new(), None, &mut |map, loc| {
         check_discriminator(map, loc, spec, &mut findings);
     });
     dedup(&mut findings.problems);
@@ -579,7 +579,7 @@ pub(crate) fn discriminator_findings(doc: &Value, spec: &ParsedSpec) -> SpecFind
 pub(crate) fn nullable_item_findings(doc: &Value, swagger: bool) -> SpecFindings {
     let keyword = if swagger { "x-nullable" } else { "nullable" };
     let mut findings = SpecFindings::default();
-    visit_schema_nodes(doc, String::new(), false, &mut |map, loc| {
+    visit_schema_nodes(doc, String::new(), None, &mut |map, loc| {
         let Some(items) = map.get("items").and_then(Value::as_object) else {
             return;
         };
@@ -593,27 +593,38 @@ pub(crate) fn nullable_item_findings(doc: &Value, swagger: bool) -> SpecFindings
 }
 
 fn nullable_items_message(items: &Map<String, Value>, keyword: &str) -> Option<String> {
-    const CONSEQUENCE: &str =
-        "so the array can hold `null` entries; if the array itself can be null";
-    if declares_nullable(items) {
-        return Some(format!(
-            "array items are nullable, {CONSEQUENCE}, move `{keyword}: true` from its `items` onto the array"
-        ));
-    }
-    if lists_null_type(items) {
-        return Some(format!(
-            "array items list `\"null\"` in their `type`, {CONSEQUENCE}, move `\"null\"` from the items' `type` into the array's `type`"
-        ));
-    }
-    let union = ["oneOf", "anyOf"].into_iter().find(|union| {
-        items
-            .get(*union)
-            .and_then(Value::as_array)
-            .is_some_and(|members| members.iter().any(allows_null))
-    })?;
+    let (cause, fix) = if is_reference(items) {
+        return None;
+    } else if declares_nullable(items) {
+        (
+            "are nullable".to_string(),
+            format!("put `{keyword}: true` on the array instead of on its `items`"),
+        )
+    } else if lists_null_type(items) {
+        (
+            "list `\"null\"` in their `type`".to_string(),
+            "move `\"null\"` from the items' `type` into the array's `type`".to_string(),
+        )
+    } else if lists_null_value(items) && !listed(items, "enum").iter().all(Value::is_null) {
+        (
+            "list `null` in their `enum`".to_string(),
+            "make the array nullable instead".to_string(),
+        )
+    } else {
+        let combiner = null_through(items)?;
+        let members = if combiner == "allOf" { "every" } else { "a" };
+        (
+            format!("allow `null` through {members} `{combiner}` member"),
+            "make the array nullable instead".to_string(),
+        )
+    };
     Some(format!(
-        "array items allow `null` through a `{union}` member, {CONSEQUENCE}, make the array nullable instead"
+        "array items {cause}, so the array can hold `null` entries; if the array itself can be null, {fix}"
     ))
+}
+
+fn is_reference(schema: &Map<String, Value>) -> bool {
+    schema.get("$ref").is_some_and(Value::is_string)
 }
 
 fn declares_nullable(schema: &Map<String, Value>) -> bool {
@@ -621,51 +632,77 @@ fn declares_nullable(schema: &Map<String, Value>) -> bool {
 }
 
 fn lists_null_type(schema: &Map<String, Value>) -> bool {
+    listed(schema, "type").iter().any(|kind| kind == "null")
+}
+
+fn lists_null_value(schema: &Map<String, Value>) -> bool {
+    listed(schema, "enum").iter().any(Value::is_null)
+}
+
+fn listed<'a>(schema: &'a Map<String, Value>, keyword: &str) -> &'a [Value] {
     schema
-        .get("type")
+        .get(keyword)
         .and_then(Value::as_array)
-        .is_some_and(|types| types.iter().any(|kind| kind == "null"))
+        .map_or(&[], Vec::as_slice)
+}
+
+fn null_through(schema: &Map<String, Value>) -> Option<&'static str> {
+    let all_of = listed(schema, "allOf");
+    ["oneOf", "anyOf"]
+        .into_iter()
+        .find(|union| listed(schema, union).iter().any(allows_null))
+        .or_else(|| (!all_of.is_empty() && all_of.iter().all(allows_null)).then_some("allOf"))
 }
 
 fn allows_null(member: &Value) -> bool {
-    let Some(member) = member.as_object() else {
+    let Some(member) = member.as_object().filter(|member| !is_reference(member)) else {
         return false;
     };
     member.get("type").is_some_and(|kind| kind == "null")
+        || member.get("const").is_some_and(Value::is_null)
         || declares_nullable(member)
         || lists_null_type(member)
-        || ["oneOf", "anyOf"].into_iter().any(|union| {
-            member
-                .get(union)
-                .and_then(Value::as_array)
-                .is_some_and(|members| members.iter().any(allows_null))
-        })
+        || lists_null_value(member)
+        || null_through(member).is_some()
 }
 
-fn visit_schema_nodes<'a, F>(value: &'a Value, loc: String, names: bool, visit: &mut F)
-where
+fn visit_schema_nodes<'a, F>(
+    value: &'a Value,
+    loc: String,
+    names: Option<&'static str>,
+    visit: &mut F,
+) where
     F: FnMut(&'a Map<String, Value>, &str),
 {
     match value {
         Value::Object(map) => {
-            if !names {
+            if names.is_none() {
                 visit(map, &loc);
             }
             for (name, child) in map {
-                let literal = matches!(
-                    name.as_str(),
-                    "example" | "examples" | "default" | "enum" | "const"
-                ) || name.starts_with("x-");
-                if !names && literal {
+                let extension = name.starts_with("x-");
+                let skipped = match names {
+                    Some(kind) => extension && matches!(kind, "paths" | "responses"),
+                    None => {
+                        extension
+                            || matches!(
+                                name.as_str(),
+                                "example" | "examples" | "default" | "enum" | "const"
+                            )
+                    }
+                };
+                if skipped {
                     continue;
                 }
-                let child_names = !names && child.is_object() && NAME_MAPS.contains(&name.as_str());
+                let child_names = NAME_MAPS
+                    .into_iter()
+                    .find(|kind| names.is_none() && child.is_object() && kind == name);
                 visit_schema_nodes(child, key(&loc, name), child_names, visit);
             }
         }
         Value::Array(items) => {
             for (i, child) in items.iter().enumerate() {
-                visit_schema_nodes(child, index(&loc, i), false, visit);
+                visit_schema_nodes(child, index(&loc, i), None, visit);
             }
         }
         _ => {}

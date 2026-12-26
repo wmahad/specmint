@@ -163,7 +163,7 @@ fn notes_spec_notes() -> Vec<SpecNote> {
             location: "components.schemas.Pet.example".into(),
         },
         SpecNote {
-            message: "array items are nullable, so the array can hold `null` entries; if the array itself can be null, move `nullable: true` from its `items` onto the array".into(),
+            message: "array items are nullable, so the array can hold `null` entries; if the array itself can be null, put `nullable: true` on the array instead of on its `items`".into(),
             location: "components.schemas.Pet.properties.tags.items".into(),
         },
     ]
