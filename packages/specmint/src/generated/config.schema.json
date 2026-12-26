@@ -164,6 +164,9 @@
         },
         "extension": {
           "$ref": "#/$defs/ExtensionMap"
+        },
+        "barrel": {
+          "$ref": "#/$defs/RootBarrel"
         }
       },
       "required": [
@@ -194,6 +197,36 @@
         ".ts"
       ],
       "default": ""
+    },
+    "RootBarrel": {
+      "anyOf": [
+        {
+          "const": false
+        },
+        {
+          "$ref": "#/$defs/RootBarrelOptions"
+        }
+      ],
+      "default": false
+    },
+    "RootBarrelOptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/BarrelType"
+        }
+      },
+      "required": [
+        "type"
+      ]
+    },
+    "BarrelType": {
+      "type": "string",
+      "enum": [
+        "named",
+        "all"
+      ]
     },
     "AdapterConfig": {
       "type": "object",
@@ -473,10 +506,43 @@
         "footer": {
           "type": "string",
           "default": null
+        },
+        "barrel": {
+          "$ref": "#/$defs/PluginBarrel"
         }
       },
       "required": [
         "path"
+      ]
+    },
+    "PluginBarrel": {
+      "anyOf": [
+        {
+          "const": false
+        },
+        {
+          "$ref": "#/$defs/PluginBarrelOptions"
+        }
+      ]
+    },
+    "PluginBarrelOptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/BarrelType"
+        },
+        "nested": {
+          "type": "boolean",
+          "default": false
+        },
+        "namespace": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "type"
       ]
     },
     "EnumOptions": {

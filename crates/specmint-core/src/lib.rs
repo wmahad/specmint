@@ -1,5 +1,6 @@
 pub mod adapter;
 pub mod banner;
+pub mod barrel;
 pub mod config;
 pub mod cycles;
 pub mod error;

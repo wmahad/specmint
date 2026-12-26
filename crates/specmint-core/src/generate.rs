@@ -247,7 +247,7 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
         naming: &naming,
         spec: &spec,
     };
-    let warnings = selection.warnings(&ctx)?;
+    let mut warnings = selection.warnings(&ctx)?;
 
     let fingerprint = GenerateFingerprint::for_config(&config.cache.dir, config.name.as_deref());
     let run_hash = run_hash(&spec_hash, &config, &selection);
@@ -257,6 +257,9 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
         && outputs_exist(&config.output.path, &expected_files)
     {
         info!("parsed spec and config unchanged and outputs present; skipping emit");
+        if selection.asks_for_barrels(&config)? {
+            warnings.extend(selection.run(&ctx)?.warnings);
+        }
         return Ok(GenerateReport {
             written: expected_files
                 .into_iter()
@@ -278,7 +281,9 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
     }
 
     let t2 = Instant::now();
-    let files = selection.run(&ctx)?;
+    let emitted = selection.run(&ctx)?;
+    warnings.extend(emitted.warnings);
+    let files = emitted.files;
     timings.emit = t2.elapsed();
 
     let t3 = Instant::now();
