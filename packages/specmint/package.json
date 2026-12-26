@@ -1,6 +1,6 @@
 {
   "name": "specmint",
-  "version": "1.0.3",
+  "version": "0.0.0",
   "description": "OpenAPI → TypeScript artifacts generator (types, faker factories, MSW handlers)",
   "keywords": [
     "codegen",
@@ -54,6 +54,7 @@
     "oxlint": "^1.99.0",
     "tsdown": "0.23.11",
     "typescript": "7.1.2",
+    "yaml": "^2.9.1",
     "zod": "4.6.7"
   },
   "napi": {

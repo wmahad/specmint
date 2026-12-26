@@ -81,7 +81,7 @@ function loadBinding(): typeof Binding {
     return require(packageName) as typeof Binding;
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== "MODULE_NOT_FOUND") throw err;
-    fail(`the native binding package ${packageName} is not installed. Reinstall specmint without --no-optional or --omit=optional.`);
+    fail(`the platform package ${packageName} is not installed. Reinstall specmint without --no-optional or --omit=optional.`);
   }
 }
 

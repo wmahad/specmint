@@ -32,6 +32,8 @@ jobs:
       pull-requests: write
     outputs:
       publish: ${{ steps.plan.outputs.publish }}
+      untagged: ${{ steps.plan.outputs.untagged }}
+      version: ${{ steps.manifest.outputs.version }}
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: pnpm/action-setup@v6.1.1
@@ -40,35 +42,50 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Read the version to release
+        id: manifest
+        run: echo "version=$(node -p "require('./packages/specmint/package.json').version")" >> "$GITHUB_OUTPUT"
       - name: Open or update the Version Packages PR
         id: changesets
         uses: changesets/action@v2.2.0
         with:
-          version: pnpm changeset version
-          title: Version Packages
-          commit: Version Packages
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      - name: Decide whether to publish
+          version-script: pnpm changeset version
+          pr-title: Version Packages
+          commit-message: Version Packages
+      - name: Decide whether to publish and whether a release is missing
         id: plan
         env:
-          HAS_CHANGESETS: ${{ steps.changesets.outputs.hasChangesets }}
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+          VERSION: ${{ steps.manifest.outputs.version }}
+          HAS_CHANGESETS: ${{ steps.changesets.outputs.has-changesets }}
+          HAS_NPM_TOKEN: ${{ secrets.NPM_TOKEN != '' }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          version=$(node -p "require('./packages/specmint/package.json').version")
-          if [ "$HAS_CHANGESETS" = "true" ]; then
-            echo "Changesets are pending, so the Version Packages PR publishes once merged."
-            echo "publish=false" >> "$GITHUB_OUTPUT"
-          elif [ -z "$NPM_TOKEN" ]; then
-            echo "::notice::NPM_TOKEN is not set, so specmint@$version is not published."
-            echo "publish=false" >> "$GITHUB_OUTPUT"
-          elif npm view "specmint@$version" version > /dev/null 2>&1; then
-            echo "specmint@$version is already on npm."
-            echo "publish=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "Publishing specmint@$version."
-            echo "publish=true" >> "$GITHUB_OUTPUT"
+          published=false
+          if npm view "specmint@$VERSION" version > /dev/null 2>&1; then
+            published=true
           fi
+
+          untagged=false
+          if [ "$published" = "true" ] && ! gh release view "specmint@$VERSION" > /dev/null 2>&1; then
+            untagged=true
+          fi
+          echo "untagged=$untagged" >> "$GITHUB_OUTPUT"
+
+          publish=false
+          if [ "$published" = "true" ]; then
+            echo "specmint@$VERSION is already on npm."
+          elif [ "$HAS_CHANGESETS" = "true" ]; then
+            echo "Changesets are pending, so the Version Packages PR publishes once merged."
+          elif [ "$HAS_CHANGESETS" != "false" ]; then
+            echo "::error::changesets/action did not report has-changesets, so specmint@$VERSION is not published."
+            exit 1
+          elif [ "$HAS_NPM_TOKEN" != "true" ]; then
+            echo "::notice::NPM_TOKEN is not set, so specmint@$VERSION is not published."
+          else
+            echo "Publishing specmint@$VERSION."
+            publish=true
+          fi
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
 
   build:
     name: Build ${{ matrix.settings.target }}
@@ -250,10 +267,9 @@ jobs:
     if: ${{ !cancelled() && needs.plan.outputs.publish == 'true' && needs.test.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v7.0.1
       - uses: actions/setup-node@v7.2.0
         with:
           node-version: 22
@@ -274,15 +290,33 @@ jobs:
               npm publish "$tarball" --provenance --access public
             fi
           done
-      - name: Tag the release
+
+  release:
+    name: Tag and GitHub release
+    needs: [plan, publish]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.publish.result == 'success' || needs.plan.outputs.untagged == 'true') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Tag the published commit and create its release
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          PUBLISH_RESULT: ${{ needs.publish.result }}
         run: |
-          version=$(node -p "require('./packages/specmint/package.json').version")
-          tag="specmint@$version"
+          tag="specmint@$VERSION"
           if gh release view "$tag" > /dev/null 2>&1; then
             echo "$tag is already released."
-          else
-            awk -v heading="## $version" '$0 == heading { found = 1; next } found && /^## / { exit } found' packages/specmint/CHANGELOG.md > notes.md
-            gh release create "$tag" --target "$GITHUB_SHA" --title "$tag" --notes-file notes.md
+            exit 0
           fi
+          if [ "$PUBLISH_RESULT" = "success" ]; then
+            commit=$GITHUB_SHA
+          else
+            url=$(npm view "$tag" dist.attestations.url)
+            commit=$(curl -fsSL "$url" | node -p "const a = JSON.parse(require('fs').readFileSync(0, 'utf8')).attestations.find((a) => a.predicateType === 'https://slsa.dev/provenance/v1'); JSON.parse(Buffer.from(a.bundle.dsseEnvelope.payload, 'base64')).predicate.buildDefinition.resolvedDependencies[0].digest.gitCommit")
+          fi
+          awk -v heading="## $VERSION" '$0 == heading { found = 1; next } found && /^## / { exit } found' packages/specmint/CHANGELOG.md > notes.md
+          gh release create "$tag" --target "$commit" --title "$tag" --notes-file notes.md

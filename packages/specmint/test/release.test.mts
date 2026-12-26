@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { parseTriple } from "@napi-rs/cli";
+import { parse } from "yaml";
 
 import { SUPPORTED_TARGETS, platformPackageName } from "../src/platform.mts";
 
@@ -14,20 +15,20 @@ const packageDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const manifest = JSON.parse(readFileSync(path.join(packageDir, "package.json"), "utf8")) as {
   napi: { packageName: string; targets: string[] };
 };
-const workflow = readFileSync(path.join(packageDir, "..", "..", ".github", "workflows", "release.yml"), "utf8");
+type Step = { id?: string; uses?: string; with?: Record<string, unknown>; env?: Record<string, string>; run?: string };
+type Job = { strategy?: { matrix: { settings: Record<string, string>[] } }; steps: Step[] };
+const workflow = parse(readFileSync(path.join(packageDir, "..", "..", ".github", "workflows", "release.yml"), "utf8")) as {
+  jobs: Record<string, Job>;
+};
 const napi = path.join(packageDir, "node_modules", ".bin", process.platform === "win32" ? "napi.cmd" : "napi");
 
-function job(name: string): string {
-  const start = workflow.indexOf(`\n  ${name}:\n`);
-  assert.notEqual(start, -1, `release.yml has no ${name} job`);
-  const rest = workflow.slice(start + 1);
-  const end = rest.slice(1).search(/\n {2}[a-z-]+:\n/);
-  return end === -1 ? rest : rest.slice(0, end + 1);
+function job(name: string): Job {
+  const found = workflow.jobs[name];
+  assert.ok(found, `release.yml has no ${name} job`);
+  return found;
 }
 
-function values(text: string, key: string): string[] {
-  return [...text.matchAll(new RegExp(`^\\s+(?:- )?${key}: (\\S+)$`, "gm"))].map((match) => match[1]);
-}
+const matrix = (name: string, key: string) => job(name).strategy?.matrix.settings.map((entry) => entry[key]) ?? [];
 
 const sorted = (list: readonly string[]) => [...list].sort();
 
@@ -37,11 +38,23 @@ test("napi builds exactly the supported platforms", () => {
 });
 
 test("the release workflow builds every napi target", () => {
-  assert.deepEqual(sorted(values(job("build"), "target")), sorted(manifest.napi.targets));
+  assert.deepEqual(sorted(matrix("build", "target")), sorted(manifest.napi.targets));
 });
 
 test("the release workflow installs on every supported platform", () => {
-  assert.deepEqual(sorted(values(job("test"), "platform")), sorted(SUPPORTED_TARGETS));
+  assert.deepEqual(sorted(matrix("test", "platform")), sorted(SUPPORTED_TARGETS));
+});
+
+test("changesets/action is given its v2 input names", () => {
+  const step = job("plan").steps.find((candidate) => candidate.uses?.startsWith("changesets/action@"));
+  assert.match(step?.uses ?? "", /^changesets\/action@v2\./);
+  assert.deepEqual(sorted(Object.keys(step?.with ?? {})), ["commit-message", "pr-title", "version-script"]);
+});
+
+test("the publish gate reads the has-changesets output and needs it to be false", () => {
+  const step = job("plan").steps.find((candidate) => candidate.id === "plan");
+  assert.equal(step?.env?.HAS_CHANGESETS, "${{ steps.changesets.outputs.has-changesets }}");
+  assert.match(step?.run ?? "", /\[ "\$HAS_CHANGESETS" != "false" \]/);
 });
 
 test("the loader requires the package napi creates for each platform", () => {
