@@ -11,18 +11,6 @@ const cli = path.join(packageDir, "dist", "cli.mjs");
 const tsc = path.join(packageDir, "node_modules", ".bin", process.platform === "win32" ? "tsc.cmd" : "tsc");
 const fixture = path.join(packageDir, "..", "..", "crates", "specmint-core", "tests", "fixtures", "discriminators.openapi.yaml");
 
-const mswStub = [
-  "declare module 'msw' {",
-  "  export type HttpHandler = object;",
-  "  export type Info = { request: Request; params: Record<string, string> };",
-  "  type Resolver = (info: Info) => Response | Promise<Response>;",
-  "  export const http: { get(path: string, resolver: Resolver): HttpHandler; post(path: string, resolver: Resolver): HttpHandler };",
-  "  export const HttpResponse: { json(body: unknown, init?: { status?: number }): Response };",
-  "  export function delay(ms?: number): Promise<void>;",
-  "}",
-  "",
-].join("\n");
-
 const narrowing = (enumType: string) => `
 import * as z from "zod";
 import type { Bike, Car, Event, Payment, Pet, Shape } from "./gen/types";
@@ -143,7 +131,6 @@ for (const { mode, enumType } of cases) {
   test(`every plugin narrows on the discriminator under ${mode} with the ${enumType} enum style`, () => {
     mkdirSync(project);
     copyFileSync(fixture, path.join(project, "spec.yaml"));
-    writeFileSync(path.join(project, "stubs.d.ts"), mswStub);
     writeFileSync(path.join(project, "narrowing.ts"), narrowing(enumType));
     writeFileSync(
       path.join(project, "specmint.config.json"),
@@ -169,7 +156,6 @@ for (const { mode, enumType } of cases) {
         "--skipLibCheck",
         "--types", "",
         "--pretty", "false",
-        path.join(project, "stubs.d.ts"),
         path.join(project, "narrowing.ts"),
         ...["types", "zod", "factories", "handlers"].map((file) => path.join(project, "gen", `${file}.ts`)),
       ],

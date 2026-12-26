@@ -121,11 +121,11 @@ fn plugin_naming_options_rename_what_each_plugin_writes_and_importers_follow() {
 
     let factories = &files["factories.ts"];
     assert!(
-        factories.contains("export function buildPetFake("),
+        factories.contains("export function buildPetFake<"),
         "{factories}"
     );
     assert!(
-        factories.contains("export function makeErrorFake("),
+        factories.contains("export function makeErrorFake<"),
         "{factories}"
     );
     assert!(!factories.contains("function create"), "{factories}");
@@ -173,12 +173,13 @@ fn types_factories_and_handlers_share_the_kubb_v5_operation_type_names() {
         assert!(types.contains(declared), "missing {declared}:\n{types}");
     }
     for factory in [
-        "export function createListPetsStatus200(",
-        "export function createListPetsResponse(",
-        "export function createCreatePetBody(",
+        "export function createListPetsStatus200",
+        "export function createListPetsResponse",
+        "export function createCreatePetBody",
     ] {
         assert!(
-            factories.contains(factory),
+            factories.contains(&format!("{factory}("))
+                || factories.contains(&format!("{factory}<")),
             "missing {factory}:\n{factories}"
         );
     }

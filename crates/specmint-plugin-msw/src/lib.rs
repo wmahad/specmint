@@ -15,6 +15,9 @@ use specmint::naming::{
     is_identifier_name, property_key, quote,
 };
 use specmint::plugin::{ActiveDependency, OutputFile, Plugin, PluginContext};
+
+mod examples;
+mod responses;
 use specmint_plugin_faker::FakerOptions;
 use specmint_plugin_ts::{OperationTypeNames, OperationTypes, TsOptions, TypeName};
 
@@ -235,6 +238,35 @@ impl Plugin for MswPlugin {
         Ok(declarations)
     }
 
+    fn warnings(&self, ctx: &PluginContext<'_>, _selected: &[&str]) -> Result<Vec<String>> {
+        let use_faker = MswOptions::from_config(ctx.config)?.parser == MswParser::Faker;
+        let operation_types = OperationTypes::new(ctx.naming, ctx.spec);
+        Ok(operation_types
+            .iter()
+            .flat_map(|names| {
+                let operation = names.operation();
+                let primary = names.success_status();
+                names
+                    .statuses()
+                    .filter(|(code, _, _)| *code != "204")
+                    .flat_map(move |(code, _, schema)| {
+                        let faker = use_faker
+                            && Some(code) == primary
+                            && !matches!(schema, SchemaNode::Unknown { .. });
+                        responses::plan(
+                            operation,
+                            code,
+                            schema,
+                            &ctx.spec.schemas,
+                            fallback_note(faker),
+                        )
+                        .warnings
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect())
+    }
+
     fn generate(&self, ctx: &PluginContext<'_>) -> Result<Vec<OutputFile>> {
         let options = MswOptions::from_config(ctx.config)?;
         let body = render_msw(ctx, &options)?;
@@ -340,47 +372,91 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
             for (code, type_name, schema) in names.statuses().filter(|(c, _, _)| is_status_code(c))
             {
                 let status_num: u16 = code.parse().unwrap_or(200);
+                let primary_case = code == primary_code;
+                let fallback_note =
+                    fallback_note(primary_case && use_faker && success_factory.is_some());
+                let plan = responses::plan(op, code, schema, &spec.schemas, fallback_note).plan;
+                let status = status_num.to_string();
                 let _ = writeln!(out, "      case {code}: {{");
                 if status_num == 204 {
-                    let _ = writeln!(
-                        out,
-                        "        return new HttpResponse(null, {{ status: {status_num} }});"
-                    );
-                } else if matches!(schema, SchemaNode::Unknown { .. }) {
-                    let _ = writeln!(
-                        out,
-                        "        return HttpResponse.json(normalized.data ?? null, {{ status: {status_num} }});"
-                    );
-                } else if code == primary_code && use_faker {
-                    if let Some(ref factory) = success_factory {
+                    let _ = writeln!(out, "        return {};", plan.empty(&status));
+                    let _ = writeln!(out, "      }}");
+                    continue;
+                }
+                let unknown = matches!(schema, SchemaNode::Unknown { .. });
+                let given = if (primary_case && !unknown) || (unknown && plan.sends_json()) {
+                    "normalized.data".to_string()
+                } else {
+                    format!("(normalized.data as {type_name} | undefined)")
+                };
+                let factory = success_factory
+                    .as_ref()
+                    .filter(|_| primary_case && use_faker && !unknown);
+                let fallback = match (&plan.example, factory) {
+                    (Some(example), _) => Some(format!("({example} as {type_name})")),
+                    (None, Some(factory)) => {
                         factory_imports.insert(factory.clone());
+                        Some(format!("{factory}()"))
+                    }
+                    (None, None) if unknown && plan.sends_json() => Some("null".to_string()),
+                    (None, None) => None,
+                };
+                match fallback {
+                    Some(fallback) if unknown => {
+                        let _ = writeln!(out, "        const body = {given} ?? {fallback};");
+                    }
+                    Some(fallback) => {
                         let _ = writeln!(
                             out,
-                            "        const body: {type_name} = normalized.data ?? {factory}();"
-                        );
-                        let _ = writeln!(
-                            out,
-                            "        return HttpResponse.json(body, {{ status: {status_num} }});"
-                        );
-                    } else {
-                        let _ = writeln!(
-                            out,
-                            "        return HttpResponse.json(normalized.data, {{ status: {status_num} }});"
+                            "        const body: {type_name} = {given} ?? {fallback};"
                         );
                     }
-                } else {
-                    let _ = writeln!(
-                        out,
-                        "        return HttpResponse.json(normalized.data as {type_name} | undefined, {{ status: {status_num} }});"
-                    );
+                    None => {
+                        let _ = writeln!(
+                            out,
+                            "        const body = {};",
+                            given.trim_start_matches('(').trim_end_matches(')')
+                        );
+                    }
                 }
+                let _ = writeln!(out, "        return {};", plan.send("body", &status));
                 let _ = writeln!(out, "      }}");
             }
             let _ = writeln!(out, "      default: {{");
-            let _ = writeln!(
-                out,
-                "        return HttpResponse.json(normalized.data ?? null, {{ status: Number(status) }});"
-            );
+            match names.statuses().find(|(code, _, _)| *code == "default") {
+                Some((code, type_name, schema)) => {
+                    let plan =
+                        responses::plan(op, code, schema, &spec.schemas, fallback_note(false)).plan;
+                    let fallback = plan
+                        .example
+                        .as_ref()
+                        .map(|example| format!("({example} as {type_name})"))
+                        .or_else(|| plan.sends_json().then(|| "null".to_string()));
+                    let given = format!("(normalized.data as {type_name} | undefined)");
+                    match fallback {
+                        Some(fallback) => {
+                            let _ = writeln!(out, "        const body = {given} ?? {fallback};");
+                        }
+                        None => {
+                            let _ = writeln!(
+                                out,
+                                "        const body = normalized.data as {type_name} | undefined;"
+                            );
+                        }
+                    }
+                    let _ = writeln!(
+                        out,
+                        "        return {};",
+                        plan.send("body", "Number(status)")
+                    );
+                }
+                None => {
+                    let _ = writeln!(
+                        out,
+                        "        return HttpResponse.json(normalized.data ?? null, {{ status: Number(status) }});"
+                    );
+                }
+            }
             let _ = writeln!(out, "      }}");
             let _ = writeln!(out, "    }}");
         } else {
@@ -395,25 +471,29 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
         out.push('\n');
 
         let _ = writeln!(out, "{handler}.response = {{");
-        for (code, type_name, _) in names.statuses() {
+        for (code, type_name, schema) in names.statuses() {
             imported_types.insert(type_name.to_string());
             let status_num: u16 = code.parse().unwrap_or(200);
             let key = response_key(code);
+            let plan = responses::plan(op, code, schema, &spec.schemas, fallback_note(false)).plan;
             if !is_status_code(code) {
                 let fallback = range_fallback_status(code);
                 let _ = writeln!(
                     out,
-                    "  {key}: (data: {type_name}, status = {fallback}) => HttpResponse.json(data, {{ status }}),"
+                    "  {key}: (data: {type_name}, status = {fallback}) => {},",
+                    plan.send("data", "status")
                 );
             } else if status_num == 204 {
                 let _ = writeln!(
                     out,
-                    "  {code}: (_data?: {type_name}) => new HttpResponse(null, {{ status: {status_num} }}),"
+                    "  {code}: (_data?: {type_name}) => {},",
+                    plan.empty(code)
                 );
             } else {
                 let _ = writeln!(
                     out,
-                    "  {code}: (data: {type_name}) => HttpResponse.json(data, {{ status: {status_num} }}),"
+                    "  {code}: (data: {type_name}) => {},",
+                    plan.send("data", code)
                 );
             }
         }
@@ -505,8 +585,6 @@ function isResolver(value: unknown): value is Resolver {
 function isHandlerOptions<TBody, TStatus extends number | string>(
   value: object,
 ): value is HandlerOptions<TBody, TStatus> {
-  // Only treat plain option bags as options. Many API bodies have a `status` or
-  // `data` field — those must still be returned as the response body.
   if (Array.isArray(value)) return false;
   const keys = Object.keys(value);
   return (
@@ -526,6 +604,14 @@ function normalizeHandlerInput<TBody, TStatus extends number | string>(
   return { data: input };
 }
 "#;
+
+fn fallback_note(faker: bool) -> &'static str {
+    if faker {
+        "falls back to faker data"
+    } else {
+        "falls back to the data it is given"
+    }
+}
 
 fn is_status_code(code: &str) -> bool {
     code.parse::<u16>().is_ok()

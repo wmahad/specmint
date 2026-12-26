@@ -239,13 +239,6 @@ test("schemas that sanitise to one identifier are suffixed, reported, and pass t
   writeFileSync(path.join(project, "spec.yaml"), collidingSpec);
   writeFileSync(path.join(project, "stubs.d.ts"), [
       "declare module 'zod';",
-      "declare module 'msw' {",
-      "  export type HttpHandler = object;",
-      "  export type Info = { request: Request; params: Record<string, string> };",
-      "  export const http: { get(path: string, resolver: (info: Info) => Response | Promise<Response>): HttpHandler };",
-      "  export const HttpResponse: { json(body: unknown, init?: { status?: number }): Response };",
-      "  export function delay(ms?: number): Promise<void>;",
-      "}",
       "",
     ].join("\n"));
   writeFileSync(
@@ -321,8 +314,8 @@ components:
   assert.equal(generated.status, 0, generated.stderr);
   assert.match(generated.stderr, /schemas `Pet` and `APet` both name the identifier `createAPet`/);
   const factories = readFileSync(path.join(project, "gen", "factories.ts"), "utf8");
-  assert.match(factories, /export function createAPet_2\(/);
-  assert.match(factories, /export function createString\(/);
+  assert.match(factories, /export function createAPet_2[<(]/);
+  assert.match(factories, /export function createString[<(]/);
 
   const checked = spawnSync(
     tsc,
@@ -565,13 +558,6 @@ for (const style of ["asConst", "enum", "literal"]) {
     writeFileSync(path.join(project, "spec.json"), JSON.stringify(awkwardSpec));
     writeFileSync(path.join(project, "stubs.d.ts"), [
         "declare module 'zod';",
-        "declare module 'msw' {",
-        "  export type HttpHandler = object;",
-        "  export type Info = { request: Request; params: Record<string, string> };",
-        "  export const http: { get(path: string, resolver: (info: Info) => Response | Promise<Response>): HttpHandler };",
-        "  export const HttpResponse: { json(body: unknown, init?: { status?: number }): Response };",
-        "  export function delay(ms?: number): Promise<void>;",
-        "}",
         "",
       ].join("\n"));
     writeFileSync(

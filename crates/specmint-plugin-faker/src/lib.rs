@@ -3,15 +3,16 @@ mod helpers;
 mod locale;
 mod names;
 mod pagination;
+mod patterns;
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use indexmap::IndexSet;
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-use crate::faker_expr::{FakerCtx, TypePath, enum_literal_list, faker_expr};
+use crate::faker_expr::{FakerCtx, TypePath, ValueOptions, enum_literal_list, faker_expr};
 use crate::helpers::{Helper, Helpers};
 pub use crate::locale::FakerLocale;
 use crate::pagination::Pagination;
@@ -19,7 +20,7 @@ use specmint::adapter::{SchemaMap, SchemaNode};
 use specmint::config::{
     AffixNamingPatch, AffixNamingRule, CaseStyle, Config, OutputConfig, OverrideKind, PluginOutput,
 };
-use specmint::cycles::Cycles;
+use specmint::cycles::{Cycles, resolve_ref_name};
 use specmint::error::Result;
 use specmint::naming::{
     AffixNames, AffixOverride, Declaration, Naming, Scope, Slot, apply_affix_rule_with_suffix,
@@ -38,14 +39,84 @@ pub struct FakerPlugin;
 pub struct FakerOptions {
     #[serde(default = "default_output")]
     pub output: PluginOutput,
-    #[serde(default = "default_seed")]
-    pub seed: u64,
+    #[serde(default)]
+    pub seed: FakerSeed,
     #[serde(default)]
     pub locale: FakerLocale,
+    #[serde(default)]
+    pub type_mode: TypeMode,
+    #[serde(default)]
+    pub date_parser: DateParser,
+    #[serde(default)]
+    pub regex_generator: RegexGenerator,
     #[serde(default)]
     pub naming: AffixNamingPatch,
     #[serde(default)]
     pub overrides: Vec<AffixOverride>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum FakerSeed {
+    One(u64),
+    Many(Vec<u64>),
+}
+
+impl Default for FakerSeed {
+    fn default() -> Self {
+        Self::One(2)
+    }
+}
+
+impl FakerSeed {
+    fn literal(&self) -> String {
+        match self {
+            Self::One(seed) => seed.to_string(),
+            Self::Many(seeds) => format!(
+                "[{}]",
+                seeds
+                    .iter()
+                    .map(u64::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum TypeMode {
+    #[default]
+    Inferred,
+    Schema,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum DateParser {
+    #[default]
+    Faker,
+    Dayjs,
+    Moment,
+}
+
+impl DateParser {
+    pub fn library(self) -> Option<&'static str> {
+        match self {
+            Self::Faker => None,
+            Self::Dayjs => Some("dayjs"),
+            Self::Moment => Some("moment"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum RegexGenerator {
+    #[default]
+    Faker,
+    Randexp,
 }
 
 #[derive(Debug)]
@@ -84,16 +155,15 @@ fn default_output() -> PluginOutput {
     PluginOutput::new("factories.ts")
 }
 
-fn default_seed() -> u64 {
-    2
-}
-
 impl Default for FakerOptions {
     fn default() -> Self {
         Self {
             output: default_output(),
-            seed: default_seed(),
+            seed: FakerSeed::default(),
             locale: FakerLocale::default(),
+            type_mode: TypeMode::default(),
+            date_parser: DateParser::default(),
+            regex_generator: RegexGenerator::default(),
             naming: AffixNamingPatch::default(),
             overrides: Vec::new(),
         }
@@ -103,6 +173,14 @@ impl Default for FakerOptions {
 impl FakerOptions {
     pub fn from_config(config: &Config) -> Result<Self> {
         config.plugins.section_or_default(FakerPlugin.name())
+    }
+
+    fn value_options(&self) -> ValueOptions {
+        ValueOptions {
+            type_mode: self.type_mode,
+            date_parser: self.date_parser,
+            regex_generator: self.regex_generator,
+        }
     }
 
     pub fn import_path(&self, output: &OutputConfig) -> String {
@@ -181,9 +259,10 @@ impl Plugin for FakerPlugin {
     }
 
     fn warnings(&self, ctx: &PluginContext<'_>, _selected: &[&str]) -> Result<Vec<String>> {
+        let options = FakerOptions::from_config(ctx.config)?;
         let strip_readonly = TsOptions::from_config(ctx.config)?.strip_readonly;
         let blobs = blob_schema_names(ctx.spec);
-        Ok(ctx
+        let binary = ctx
             .spec
             .operations
             .iter()
@@ -197,6 +276,13 @@ impl Plugin for FakerPlugin {
                         )
                     })
             })
+            .collect::<Vec<_>>();
+        Ok(binary
+            .into_iter()
+            .chain(patterns::pattern_warnings(
+                ctx.spec,
+                options.regex_generator,
+            ))
             .collect())
     }
 
@@ -223,6 +309,7 @@ fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<Strin
     let helpers = Helpers::default();
     let write_ctx = FactoryWriteCtx {
         helpers: &helpers,
+        values: cfg.value_options(),
         naming,
         schemas,
         cycles: &cycles,
@@ -280,13 +367,9 @@ fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<Strin
             let type_name = &alias.name;
             let factory = factory_names.operation(alias);
             let status_factory = factory_names.operation(status_type);
-            let deep_partial = helpers.name(Helper::DeepPartial);
-            let _ = writeln!(
-                out,
-                "export function {factory}(\n  overrides?: {deep_partial}<{type_name}>,\n): {type_name} {{"
-            );
-            let _ = writeln!(out, "  return {status_factory}(overrides);");
-            let _ = writeln!(out, "}}");
+            let target = schema_of_status(names, status_type);
+            let param = factory_param(&target, schemas, cfg.type_mode);
+            write_forwarding_factory(&mut out, &factory, type_name, &status_factory, param);
             out.push('\n');
         }
         if let (Some(declared), Some(request_body)) = (names.body_name(), &operation.request_body) {
@@ -313,6 +396,14 @@ fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<Strin
         "import {{ {} as faker }} from '@faker-js/faker';",
         cfg.locale.import_name()
     );
+    if let Some(library) = cfg.date_parser.library()
+        && helpers.uses(Helper::DateLibrary)
+    {
+        let _ = writeln!(header, "import {library} from '{library}';");
+    }
+    if helpers.uses(Helper::FromPattern) {
+        let _ = writeln!(header, "import RandExp from 'randexp';");
+    }
     if !type_names.is_empty() {
         let _ = writeln!(header, "import type {{");
         for name in &type_names {
@@ -320,7 +411,7 @@ fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<Strin
         }
         let _ = writeln!(header, "}} from {};", quote(&types_file));
     }
-    let _ = writeln!(header, "faker.seed({});", cfg.seed);
+    let _ = writeln!(header, "faker.seed({});", cfg.seed.literal());
     header.push('\n');
     header.push_str(&helpers.prelude());
     header.push('\n');
@@ -328,18 +419,26 @@ fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<Strin
     Ok(header)
 }
 
-const PRELUDE_NAMES: [&str; 18] = [
+const PRELUDE_NAMES: [&str; 26] = [
     "Array",
     "Blob",
     "Extract",
     "Math",
+    "NoInfer",
     "NonNullable",
     "Number",
     "Object",
+    "Omit",
+    "Partial",
     "ReadonlyArray",
     "Record",
+    "RegExp",
+    "ReturnType",
     "faker",
-    "DeepPartial",
+    "dayjs",
+    "moment",
+    "RandExp",
+    "fromPattern",
     "arrayOf",
     "applyOverrides",
     "PaginationPaths",
@@ -390,6 +489,100 @@ struct FactoryWriteCtx<'a> {
     factory_names: &'a FactoryNames,
     schema_types: &'a SchemaTypeNames<'a>,
     helpers: &'a Helpers,
+    values: ValueOptions,
+}
+
+impl<'a> FactoryWriteCtx<'a> {
+    fn faker_ctx(&self, root_schema: Option<&'a str>) -> FakerCtx<'a> {
+        FakerCtx::for_schema(
+            root_schema,
+            self.cycles,
+            self.factory_names,
+            self.schema_types,
+            self.helpers,
+            self.values,
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FactoryParam {
+    Generic,
+    Partial,
+    Whole,
+    Value,
+}
+
+pub(crate) fn factory_param(
+    schema: &SchemaNode,
+    schemas: &SchemaMap,
+    mode: TypeMode,
+) -> FactoryParam {
+    match schema {
+        SchemaNode::Enum { .. } => FactoryParam::Value,
+        SchemaNode::Ref { name } => match schemas.get(resolve_ref_name(name, schemas)) {
+            Some(SchemaNode::Ref { .. }) | None => FactoryParam::Partial,
+            Some(target) => factory_param(target, schemas, mode),
+        },
+        SchemaNode::Array { .. } | SchemaNode::Primitive { .. } | SchemaNode::Unknown { .. } => {
+            FactoryParam::Whole
+        }
+        SchemaNode::Object {
+            properties,
+            additional_properties: None,
+            nullable: false,
+            ..
+        } if mode == TypeMode::Inferred && !properties.is_empty() => FactoryParam::Generic,
+        _ => FactoryParam::Partial,
+    }
+}
+
+fn schema_of_status(names: &OperationTypeNames<'_>, status: &TypeName) -> SchemaNode {
+    names
+        .status_names()
+        .find(|(_, type_name, _)| type_name.name == status.name)
+        .map(|(_, _, schema)| schema.without_write_only())
+        .unwrap_or(SchemaNode::Unknown { description: None })
+}
+
+fn write_forwarding_factory(
+    out: &mut String,
+    factory: &str,
+    type_name: &str,
+    target: &str,
+    param: FactoryParam,
+) {
+    match param {
+        FactoryParam::Generic => {
+            let _ = writeln!(
+                out,
+                "export function {factory}<TData extends Partial<{type_name}> = object>(\n  data?: TData,\n) {{"
+            );
+        }
+        FactoryParam::Partial => {
+            let _ = writeln!(
+                out,
+                "export function {factory}(\n  data?: Partial<{type_name}>,\n): {type_name} {{"
+            );
+        }
+        FactoryParam::Whole => {
+            let _ = writeln!(
+                out,
+                "export function {factory}(data?: {type_name}): {type_name} {{"
+            );
+        }
+        FactoryParam::Value => {
+            let _ = writeln!(
+                out,
+                "export function {factory}(value?: {type_name}): {type_name} {{"
+            );
+            let _ = writeln!(out, "  return {target}(value);");
+            let _ = writeln!(out, "}}");
+            return;
+        }
+    }
+    let _ = writeln!(out, "  return {target}(data);");
+    let _ = writeln!(out, "}}");
 }
 
 fn write_schema_factory(
@@ -427,8 +620,7 @@ fn write_schema_factory(
         }
         SchemaNode::Ref { name } => {
             let target_factory = ctx.factory_names.schema(naming, name);
-            let is_enum = matches!(schemas.get(name), Some(SchemaNode::Enum { .. }));
-            if is_enum {
+            if matches!(schemas.get(name), Some(SchemaNode::Enum { .. })) {
                 let _ = writeln!(
                     out,
                     "export function {factory}(value?: {type_name}): {type_name} {{"
@@ -443,30 +635,17 @@ fn write_schema_factory(
                 }
                 let _ = writeln!(out, "}}");
             } else {
-                let deep_partial = ctx.helpers.name(Helper::DeepPartial);
-                let _ = writeln!(
-                    out,
-                    "export function {factory}(\n  overrides?: {deep_partial}<{type_name}>,\n): {type_name} {{"
-                );
-                let _ = writeln!(out, "  return {target_factory}(overrides);");
-                let _ = writeln!(out, "}}");
+                let param = factory_param(schema, schemas, ctx.values.type_mode);
+                write_forwarding_factory(out, factory, type_name, &target_factory, param);
             }
         }
         SchemaNode::Array { items, .. } => {
-            let deep_partial = ctx.helpers.name(Helper::DeepPartial);
             let _ = writeln!(
                 out,
-                "export function {factory}(\n  overrides?: {deep_partial}<{type_name}>,\n): {type_name} {{"
+                "export function {factory}(data?: {type_name}): {type_name} {{"
             );
             let item_path = TypePath::new(type_name).item();
-            let faker_ctx = FakerCtx::for_schema(
-                root_schema_name,
-                ctx.cycles,
-                ctx.factory_names,
-                ctx.schema_types,
-                ctx.helpers,
-            )
-            .with_type(Some(&item_path));
+            let faker_ctx = ctx.faker_ctx(root_schema_name).with_type(Some(&item_path));
             let item_expr = match items.as_ref() {
                 SchemaNode::Ref { name } => {
                     let item_factory = ctx.factory_names.schema(naming, name);
@@ -479,44 +658,80 @@ fn write_schema_factory(
                 out,
                 "  const defaults: {type_name} = {array_of}(() => ({item_expr}));"
             );
-            let _ = writeln!(
-                out,
-                "  return overrides === undefined ? defaults : (overrides as {type_name});"
-            );
+            let _ = writeln!(out, "  return data === undefined ? defaults : data;");
             let _ = writeln!(out, "}}");
         }
         _ => {
             let type_path = TypePath::new(type_name);
-            let faker_ctx = FakerCtx::for_schema(
-                root_schema_name,
-                ctx.cycles,
-                ctx.factory_names,
-                ctx.schema_types,
-                ctx.helpers,
-            )
-            .with_type(Some(&type_path));
+            let faker_ctx = ctx.faker_ctx(root_schema_name).with_type(Some(&type_path));
             let defaults = faker_expr(schema, naming, schemas, faker_ctx);
-            let pagination = Pagination::detect(schema, schemas);
-            let deep_partial = ctx.helpers.name(Helper::DeepPartial);
-            let _ = writeln!(
-                out,
-                "export function {factory}(\n  overrides?: {deep_partial}<{type_name}>,\n): {type_name} {{"
-            );
-            let _ = writeln!(out, "  const defaults: {type_name} = {defaults};");
-            if let Some(pagination) = pagination {
-                let paths = pagination.literal();
-                let synced = ctx.helpers.name(Helper::SyncedPagination);
-                let apply = ctx.helpers.name(Helper::ApplyOverrides);
+            let pagination = Pagination::detect(schema, schemas).map(|pagination| {
+                (
+                    ctx.helpers.name(Helper::SyncedPagination),
+                    pagination.literal(),
+                )
+            });
+            let param = factory_param(schema, schemas, ctx.values.type_mode);
+            if param == FactoryParam::Generic {
+                let circular = root_schema_name.is_some_and(|name| ctx.cycles.is_circular(name));
+                let base = if circular {
+                    type_name
+                } else {
+                    "typeof defaults"
+                };
+                let result = format!("Omit<{base}, keyof NoInfer<TData>> & NoInfer<TData>");
+                let annotation = if circular {
+                    format!(": {result}")
+                } else {
+                    String::new()
+                };
                 let _ = writeln!(
                     out,
-                    "  return overrides === undefined ? {synced}(defaults, {paths}) : {synced}({apply}<{type_name}>(defaults, overrides), {paths}, overrides);"
+                    "export function {factory}<TData extends Partial<{type_name}> = object>(\n  data?: TData,\n){annotation} {{"
                 );
+                if circular {
+                    let _ = writeln!(out, "  const defaults: {type_name} = {defaults};");
+                } else {
+                    let _ = writeln!(out, "  const defaults = {defaults} satisfies {type_name};");
+                }
+                let merged = format!(
+                    "(data === undefined ? defaults : {{ ...defaults, ...data }}) as {result}"
+                );
+                match pagination {
+                    Some((synced, paths)) => {
+                        let _ = writeln!(out, "  return {synced}({merged}, {paths}, data);");
+                    }
+                    None => {
+                        let _ = writeln!(out, "  return {merged};");
+                    }
+                }
+            } else if param == FactoryParam::Whole {
+                let _ = writeln!(
+                    out,
+                    "export function {factory}(data?: {type_name}): {type_name} {{"
+                );
+                let _ = writeln!(out, "  const defaults: {type_name} = {defaults};");
+                let _ = writeln!(out, "  return data === undefined ? defaults : data;");
             } else {
-                let apply = ctx.helpers.name(Helper::ApplyOverrides);
                 let _ = writeln!(
                     out,
-                    "  return overrides === undefined ? defaults : {apply}<{type_name}>(defaults, overrides);"
+                    "export function {factory}(\n  data?: Partial<{type_name}>,\n): {type_name} {{"
                 );
+                let _ = writeln!(out, "  const defaults: {type_name} = {defaults};");
+                let apply = ctx.helpers.name(Helper::ApplyOverrides);
+                let applied = format!("{apply}<{type_name}>(defaults, data)");
+                match pagination {
+                    Some((synced, paths)) => {
+                        let _ = writeln!(
+                            out,
+                            "  return data === undefined ? {synced}(defaults, {paths}) : {synced}({applied}, {paths}, data);"
+                        );
+                    }
+                    None => {
+                        let _ =
+                            writeln!(out, "  return data === undefined ? defaults : {applied};");
+                    }
+                }
             }
             let _ = writeln!(out, "}}");
         }

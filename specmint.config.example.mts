@@ -31,7 +31,7 @@ export default defineConfig({
       syntaxType: "type",
       overrides: [{ match: { kind: "schemaName", pattern: "Discriminator$" }, enum: { type: "literal" } }],
     },
-    faker: { seed: 2, locale: "de" },
+    faker: { seed: 2, locale: "de", typeMode: "inferred", dateParser: "faker", regexGenerator: "faker" },
     msw: { parser: "faker", baseURL: "*" },
     zod: false,
     client: { baseURL: "https://petstore3.swagger.io/api/v3", throwOnErrorDefault: true, returnType: "full" },

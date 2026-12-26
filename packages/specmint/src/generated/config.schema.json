@@ -515,13 +515,23 @@
           "$ref": "#/$defs/PluginOutput"
         },
         "seed": {
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0,
+          "$ref": "#/$defs/FakerSeed",
           "default": 2
         },
         "locale": {
           "$ref": "#/$defs/FakerLocale"
+        },
+        "typeMode": {
+          "$ref": "#/$defs/TypeMode",
+          "default": "inferred"
+        },
+        "dateParser": {
+          "$ref": "#/$defs/DateParser",
+          "default": "faker"
+        },
+        "regexGenerator": {
+          "$ref": "#/$defs/RegexGenerator",
+          "default": "faker"
         },
         "naming": {
           "$ref": "#/$defs/AffixNamingPatch"
@@ -533,6 +543,23 @@
           }
         }
       }
+    },
+    "FakerSeed": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          }
+        }
+      ]
     },
     "FakerLocale": {
       "type": "string",
@@ -613,6 +640,28 @@
         "zh_CN",
         "zh_TW",
         "zu_ZA"
+      ]
+    },
+    "TypeMode": {
+      "type": "string",
+      "enum": [
+        "inferred",
+        "schema"
+      ]
+    },
+    "DateParser": {
+      "type": "string",
+      "enum": [
+        "faker",
+        "dayjs",
+        "moment"
+      ]
+    },
+    "RegexGenerator": {
+      "type": "string",
+      "enum": [
+        "faker",
+        "randexp"
       ]
     },
     "AffixNamingPatch": {

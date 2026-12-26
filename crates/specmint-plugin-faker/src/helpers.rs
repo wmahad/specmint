@@ -3,10 +3,11 @@ use std::collections::HashSet;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Helper {
-    DeepPartial,
     ArrayOf,
     ApplyOverrides,
     SyncedPagination,
+    FromPattern,
+    DateLibrary,
 }
 
 #[derive(Default)]
@@ -16,26 +17,25 @@ impl Helpers {
     pub fn name(&self, helper: Helper) -> &'static str {
         self.0.borrow_mut().insert(helper);
         match helper {
-            Helper::DeepPartial => "DeepPartial",
             Helper::ArrayOf => "arrayOf",
-            Helper::ApplyOverrides => {
-                self.name(Helper::DeepPartial);
-                "applyOverrides"
-            }
-            Helper::SyncedPagination => {
-                self.name(Helper::DeepPartial);
-                "withSyncedPagination"
-            }
+            Helper::ApplyOverrides => "applyOverrides",
+            Helper::SyncedPagination => "withSyncedPagination",
+            Helper::FromPattern => "fromPattern",
+            Helper::DateLibrary => "",
         }
+    }
+
+    pub fn uses(&self, helper: Helper) -> bool {
+        self.0.borrow().contains(&helper)
     }
 
     pub fn prelude(&self) -> String {
         let used = self.0.borrow();
         let mut prelude: String = [
-            (Helper::DeepPartial, DEEP_PARTIAL),
             (Helper::ArrayOf, ARRAY_OF),
             (Helper::ApplyOverrides, APPLY_OVERRIDES),
             (Helper::SyncedPagination, PAGINATION),
+            (Helper::FromPattern, FROM_PATTERN),
         ]
         .into_iter()
         .filter(|(helper, _)| used.contains(helper))
@@ -46,21 +46,13 @@ impl Helpers {
     }
 }
 
-const DEEP_PARTIAL: &str = r#"type DeepPartial<T> = T extends Array<infer U>
-  ? Array<DeepPartial<U>>
-  : T extends object
-    ? { [K in keyof T]?: DeepPartial<T[K]> }
-    : T;
-
-"#;
-
 const ARRAY_OF: &str = r#"function arrayOf<T>(item: () => T, count: { min: number; max: number } = { min: 1, max: 3 }): T[] {
   return faker.helpers.multiple(item, { count });
 }
 
 "#;
 
-const APPLY_OVERRIDES: &str = r#"function applyOverrides<T>(base: T, overrides: DeepPartial<T>): T {
+const APPLY_OVERRIDES: &str = r#"function applyOverrides<T>(base: T, overrides: Partial<T>): T {
   if (overrides === null || overrides === undefined) return base;
   if (Array.isArray(overrides)) return overrides as T;
   if (typeof overrides !== 'object') return overrides as T;
@@ -97,7 +89,7 @@ function writePath(value: unknown, path: string[], next: unknown): unknown {
   return { ...record, [key]: writePath(record[key], rest, next) };
 }
 
-function withSyncedPagination<T>(value: T, paths: PaginationPaths, overrides?: DeepPartial<T>): T {
+function withSyncedPagination<T>(value: T, paths: PaginationPaths, overrides?: unknown): T {
   const list = readPath(value, paths.list);
   if (!Array.isArray(list)) return value;
   let result: unknown = value;
@@ -121,7 +113,15 @@ function withSyncedPagination<T>(value: T, paths: PaginationPaths, overrides?: D
 
 "#;
 
-const CONFIGURE_FAKER: &str = r#"export function configureFaker(opts: { seed?: number }): void {
+const FROM_PATTERN: &str = r#"function fromPattern(pattern: RegExp): string {
+  const generator = new RandExp(pattern);
+  generator.randInt = (min, max) => faker.number.int({ min, max });
+  return generator.gen();
+}
+
+"#;
+
+const CONFIGURE_FAKER: &str = r#"export function configureFaker(opts: { seed?: number | number[] }): void {
   if (opts.seed !== undefined) faker.seed(opts.seed);
 }
 "#;

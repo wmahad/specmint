@@ -74,6 +74,7 @@ fn a_locale_keeps_the_seed_so_output_stays_reproducible() {
 fn factory_body<'a>(factories: &'a str, name: &str) -> &'a str {
     let start = factories
         .find(&format!("export function {name}("))
+        .or_else(|| factories.find(&format!("export function {name}<")))
         .unwrap_or_else(|| panic!("no {name} in\n{factories}"));
     let len = factories[start..].find("\n}\n").unwrap();
     &factories[start..start + len]
@@ -87,9 +88,8 @@ fn writes_a_seeded_factory_per_schema() {
         &config(json!({ "plugins": { "faker": { "seed": 2 } } })),
     );
 
-    assert!(factories.contains("export function createPet("));
+    assert!(factories.contains("export function createPet<TData extends Partial<Pet> = object>("));
     assert!(factories.contains("export function createAccountTypeEnum("));
-    assert!(factories.contains("DeepPartial"));
     assert!(factories.contains("configureFaker"));
     let seed_lines: Vec<&str> = factories
         .lines()
@@ -127,7 +127,7 @@ fn writes_a_seeded_factory_per_schema() {
         "defaults are typed with `const defaults: Pet =`, not cast with a trailing `}} as Pet`:\n{factories}"
     );
     assert!(!factories.contains("} as Announcement;"));
-    assert!(factories.contains("const defaults: Pet ="));
+    assert!(factories.contains("} satisfies Pet;"));
 }
 
 #[test]
@@ -140,8 +140,8 @@ fn cycles_and_all_of_merges_from_the_parity_fixture() {
             "faker": { "seed": 2 }
         } })),
     );
-    assert!(factories.contains("export function createNode("));
-    assert!(factories.contains("export function createNodeChild("));
+    assert!(factories.contains("export function createNode<"));
+    assert!(factories.contains("export function createNodeChild<"));
     assert!(
         factories.contains("undefined")
             || factories.contains("get ")
@@ -266,13 +266,13 @@ components:
 
     assert!(
         factories.contains(
-            "  return overrides === undefined ? defaults : applyOverrides<Flag>(defaults, overrides);"
+            "export function createFlag(data?: Flag): Flag {\n  const defaults: Flag = faker.datatype.boolean();\n  return data === undefined ? defaults : data;"
         ),
-        "`defaults` narrows to `boolean`; without `<Flag>` TypeScript would infer `T = boolean` and reject `DeepPartial<boolean | null>` overrides:\n{factories}"
+        "a scalar factory returns `null` when the caller passes it:\n{factories}"
     );
     assert!(
         factories.contains(
-            "  return overrides === undefined ? defaults : applyOverrides<Settings>(defaults, overrides);"
+            "  return (data === undefined ? defaults : { ...defaults, ...data }) as Omit<typeof defaults, keyof NoInfer<TData>> & NoInfer<TData>;"
         ),
         "{factories}"
     );
@@ -421,11 +421,11 @@ fn awkward_names_give_valid_factory_keys_and_type_names() {
     assert!(factories.contains("    'it\\'s': "), "{factories}");
     assert!(factories.contains("    ñandú: "), "{factories}");
     assert!(
-        factories.contains("overrides?: DeepPartial<_409>"),
+        factories.contains("export function create409(data?: _409): _409 {"),
         "{factories}"
     );
     assert!(
-        factories.contains("overrides?: DeepPartial<_Date>"),
+        factories.contains("export function createDate(data?: _Date): _Date {"),
         "{factories}"
     );
 }
@@ -666,14 +666,14 @@ components:
     let page = factory_body(&factories, "createPetPage");
     assert!(
         page.contains(
-            "withSyncedPagination(defaults, { list: ['results'], count: [['_meta', 'pagination', 'count']], page: [['_meta', 'pagination', 'page']], pages: [['_meta', 'pagination', 'pages']], pageSize: [['_meta', 'pagination', 'page_size']], offset: [] }"
+            "withSyncedPagination((data === undefined ? defaults : { ...defaults, ...data }) as Omit<typeof defaults, keyof NoInfer<TData>> & NoInfer<TData>, { list: ['results'], count: [['_meta', 'pagination', 'count']], page: [['_meta', 'pagination', 'page']], pages: [['_meta', 'pagination', 'pages']], pageSize: [['_meta', 'pagination', 'page_size']], offset: [] }"
         ),
         "{page}"
     );
     let list = factory_body(&factories, "createPetList");
     assert!(
         list.contains(
-            "withSyncedPagination(defaults, { list: ['items'], count: [['totalCount']], page: [['currentPage']], pages: [['totalPages']], pageSize: [['perPage']], offset: [['offset']] }"
+            "withSyncedPagination((data === undefined ? defaults : { ...defaults, ...data }) as Omit<typeof defaults, keyof NoInfer<TData>> & NoInfer<TData>, { list: ['items'], count: [['totalCount']], page: [['currentPage']], pages: [['totalPages']], pageSize: [['perPage']], offset: [['offset']] }"
         ),
         "{list}"
     );
@@ -845,7 +845,7 @@ components:
     );
     let factories = one_file_with_defaults(&FakerPlugin, &shared);
     assert!(
-        factories.contains("const defaults: SendBody = {\n    file: new Blob("),
+        factories.contains("const defaults = {\n    file: new Blob("),
         "{factories}"
     );
 
@@ -873,10 +873,19 @@ fn factories_write_only_the_helpers_they_call() {
     assert!(!factories.contains("withSyncedPagination"), "{factories}");
     assert!(!factories.contains("function readPath"), "{factories}");
     assert!(
-        factories.contains("function applyOverrides<T>"),
+        !factories.contains("function applyOverrides<T>"),
         "{factories}"
     );
     assert!(factories.contains("export function configureFaker("));
+    let schema_mode = one_file(
+        &FakerPlugin,
+        &spec(TINY),
+        &config(json!({ "plugins": { "faker": { "typeMode": "schema" } } })),
+    );
+    assert!(
+        schema_mode.contains("function applyOverrides<T>"),
+        "{schema_mode}"
+    );
 
     let enums_only = one_file(
         &FakerPlugin,
@@ -885,12 +894,7 @@ fn factories_write_only_the_helpers_they_call() {
         ),
         &config(json!({})),
     );
-    for helper in [
-        "DeepPartial",
-        "arrayOf",
-        "applyOverrides",
-        "withSyncedPagination",
-    ] {
+    for helper in ["arrayOf", "applyOverrides", "withSyncedPagination"] {
         assert!(!enums_only.contains(helper), "{helper}:\n{enums_only}");
     }
 }
@@ -905,7 +909,6 @@ fn a_helper_name_in_an_enum_value_or_property_key_writes_no_helper() {
         &config(json!({})),
     );
     for helper in [
-        "type DeepPartial",
         "function arrayOf",
         "function applyOverrides",
         "function withSyncedPagination",
@@ -928,4 +931,171 @@ fn a_helper_name_in_an_enum_value_or_property_key_writes_no_helper() {
     ] {
         assert!(!keys.contains(helper), "{helper}:\n{keys}");
     }
+}
+
+const MOCK_OPTIONS: &str = r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:
+    Slug:
+      type: object
+      required: [slug, born, day, at]
+      properties:
+        slug: { type: string, pattern: "^[a-z]+(-[a-z]+)?$" }
+        born: { type: string, format: date-time }
+        day: { type: string, format: date }
+        at: { type: string, format: time }
+"##;
+
+fn warnings_for(yaml: &str, faker: serde_json::Value) -> Vec<String> {
+    let parsed = spec(yaml);
+    let cfg = config(json!({ "plugins": { "faker": faker } }));
+    let naming = specmint::naming::Naming::new(cfg.naming.clone()).unwrap();
+    let ctx = specmint::plugin::PluginContext {
+        config: &cfg,
+        naming: &naming,
+        spec: &parsed,
+    };
+    specmint::plugin::Plugin::warnings(&FakerPlugin, &ctx, &["ts", "faker"]).unwrap()
+}
+
+#[test]
+fn an_array_seed_is_passed_to_faker_as_written() {
+    let factories = one_file(
+        &FakerPlugin,
+        &spec(TINY),
+        &config(json!({ "plugins": { "faker": { "seed": [100, 7] } } })),
+    );
+    assert!(
+        factories.contains("\nfaker.seed([100, 7]);\n"),
+        "{factories}"
+    );
+    assert!(
+        factories.contains("configureFaker(opts: { seed?: number | number[] })"),
+        "{factories}"
+    );
+    let err =
+        FakerOptions::from_config(&config(json!({ "plugins": { "faker": { "seed": "x" } } })))
+            .unwrap_err()
+            .to_string();
+    assert!(err.contains("plugins.faker.seed"), "{err}");
+}
+
+#[test]
+fn the_regex_generator_picks_faker_or_randexp_for_patterns() {
+    let faker = one_file(&FakerPlugin, &spec(MOCK_OPTIONS), &config(json!({})));
+    assert!(
+        faker.contains("slug: faker.helpers.fromRegExp(/^[a-z]+(-[a-z]+)?$/),"),
+        "{faker}"
+    );
+    assert!(!faker.contains("randexp"), "{faker}");
+
+    let randexp = one_file(
+        &FakerPlugin,
+        &spec(MOCK_OPTIONS),
+        &config(json!({ "plugins": { "faker": { "regexGenerator": "randexp" } } })),
+    );
+    assert!(
+        randexp.contains("import RandExp from 'randexp';\n"),
+        "{randexp}"
+    );
+    assert!(
+        randexp.contains("slug: fromPattern(/^[a-z]+(-[a-z]+)?$/),"),
+        "{randexp}"
+    );
+    assert!(
+        randexp.contains("generator.randInt = (min, max) => faker.number.int({ min, max });"),
+        "{randexp}"
+    );
+}
+
+#[test]
+fn a_pattern_the_generator_cannot_produce_is_a_warning_with_its_location() {
+    assert_eq!(
+        warnings_for(MOCK_OPTIONS, json!(true)),
+        [
+            "components.schemas.Slug.properties.slug has the pattern `^[a-z]+(-[a-z]+)?$`, which faker.helpers.fromRegExp can't generate (groups), so its factory values may not match it; set plugins.faker.regexGenerator to \"randexp\""
+        ]
+    );
+    assert!(warnings_for(MOCK_OPTIONS, json!({ "regexGenerator": "randexp" })).is_empty());
+    let lookahead = MOCK_OPTIONS.replace("^[a-z]+(-[a-z]+)?$", "^(?!x)[a-z]+$");
+    assert_eq!(
+        warnings_for(&lookahead, json!({ "regexGenerator": "randexp" })),
+        [
+            "components.schemas.Slug.properties.slug has the pattern `^(?!x)[a-z]+$`, which randexp can't generate (lookarounds), so its factory values may not match it"
+        ]
+    );
+}
+
+#[test]
+fn a_date_parser_formats_dates_and_imports_its_library() {
+    let faker = one_file(&FakerPlugin, &spec(MOCK_OPTIONS), &config(json!({})));
+    assert!(
+        faker.contains("born: faker.date.anytime().toISOString(),"),
+        "{faker}"
+    );
+    for library in ["dayjs", "moment"] {
+        let factories = one_file(
+            &FakerPlugin,
+            &spec(MOCK_OPTIONS),
+            &config(json!({ "plugins": { "faker": { "dateParser": library } } })),
+        );
+        assert!(
+            factories.contains(&format!("import {library} from '{library}';\n")),
+            "{factories}"
+        );
+        for line in [
+            format!("born: {library}(faker.date.anytime()).format('YYYY-MM-DDTHH:mm:ssZ'),"),
+            format!("day: {library}(faker.date.anytime()).format('YYYY-MM-DD'),"),
+            format!("at: {library}(faker.date.anytime()).format('HH:mm:ss'),"),
+        ] {
+            assert!(factories.contains(&line), "{line}\n{factories}");
+        }
+    }
+    let no_dates = one_file(
+        &FakerPlugin,
+        &spec(TINY),
+        &config(json!({ "plugins": { "faker": { "dateParser": "dayjs" } } })),
+    );
+    assert!(!no_dates.contains("import dayjs"), "{no_dates}");
+}
+
+#[test]
+fn type_mode_schema_returns_the_declared_type_and_inferred_returns_the_overridden_shape() {
+    let inferred = one_file(&FakerPlugin, &spec(MOCK_OPTIONS), &config(json!({})));
+    assert!(
+        inferred.contains(
+            "export function createSlug<TData extends Partial<Slug> = object>(\n  data?: TData,\n) {\n  const defaults = {"
+        ),
+        "{inferred}"
+    );
+    assert!(
+        inferred.contains("  } satisfies Slug;\n  return (data === undefined ? defaults : { ...defaults, ...data }) as Omit<typeof defaults, keyof NoInfer<TData>> & NoInfer<TData>;"),
+        "{inferred}"
+    );
+    let schema = one_file(
+        &FakerPlugin,
+        &spec(MOCK_OPTIONS),
+        &config(json!({ "plugins": { "faker": { "typeMode": "schema" } } })),
+    );
+    assert!(
+        schema.contains(
+            "export function createSlug(\n  data?: Partial<Slug>,\n): Slug {\n  const defaults: Slug = {"
+        ),
+        "{schema}"
+    );
+    assert!(
+        schema.contains(
+            "  return data === undefined ? defaults : applyOverrides<Slug>(defaults, data);"
+        ),
+        "{schema}"
+    );
+    let err = FakerOptions::from_config(&config(
+        json!({ "plugins": { "faker": { "typeMode": "loose" } } }),
+    ))
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("expected `inferred` or `schema`"), "{err}");
 }
