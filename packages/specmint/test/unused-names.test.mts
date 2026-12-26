@@ -40,12 +40,36 @@ function tsFiles(root: string): string[] {
 const invalid = new Set(["broken.openapi.yaml"]);
 const specs = readdirSync(fixtures).filter((file) => file.endsWith(".openapi.yaml") && !invalid.has(file));
 
-for (const [spec, parser] of specs.flatMap((spec) => ["data", "faker"].map((parser) => [spec, parser] as const))) {
-  const name = `${spec.replace(/\.openapi\.yaml$/, "")}-${parser}`;
+const inline = {
+  "helper-names": [
+    "openapi: 3.0.3",
+    "info: { title: t, version: '1' }",
+    "paths: {}",
+    "components:",
+    "  schemas:",
+    "    Kind: { type: string, enum: [DeepPartial, arrayOf, applyOverrides, withSyncedPagination] }",
+    "",
+  ].join("\n"),
+  "no-schemas": "openapi: 3.0.3\ninfo: { title: t, version: '1' }\npaths: {}\n",
+};
+
+const cases = [
+  ...specs.map((spec) => ({
+    label: spec.replace(/\.openapi\.yaml$/, ""),
+    write: (target: string) => copyFileSync(path.join(fixtures, spec), target),
+  })),
+  ...Object.entries(inline).map(([label, source]) => ({
+    label,
+    write: (target: string) => writeFileSync(target, source),
+  })),
+];
+
+for (const [{ label, write }, parser] of cases.flatMap((spec) => ["data", "faker"].map((parser) => [spec, parser] as const))) {
+  const name = `${label}-${parser}`;
   test(`${name} with every plugin, msw parser ${parser} and no banner passes tsc --strict --noUnusedLocals --noUnusedParameters`, () => {
     const project = path.join(dir, name);
     mkdirSync(project);
-    copyFileSync(path.join(fixtures, spec), path.join(project, "spec.yaml"));
+    write(path.join(project, "spec.yaml"));
     writeFileSync(path.join(project, "stubs.d.ts"), mswStub);
     writeFileSync(
       path.join(project, "specmint.config.json"),

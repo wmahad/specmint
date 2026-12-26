@@ -362,6 +362,9 @@ fn render_zod(plugin: &PluginContext<'_>, zod: &ZodOptions) -> Result<(String, V
 
     let findings: RefCell<Vec<Finding>> = RefCell::new(Vec::new());
     let mut out = String::new();
+    if spec.schemas.is_empty() {
+        return Ok((out, Vec::new()));
+    }
     let _ = writeln!(out, "{}", zod.import_line(output));
     let types_on = plugin.config.plugins.is_on(TsPlugin.name());
     let (imported, declared): (Vec<&str>, Vec<&str>) = annotated
