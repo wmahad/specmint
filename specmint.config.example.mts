@@ -27,7 +27,7 @@ export default defineConfig({
     contentType: "application/json",
     enums: "inline",
     pathParamsCasing: "camelcase",
-    server: { index: 0, variables: { region: "eu" } },
+    server: { index: 0, variables: {} },
   },
 
   include: [{ type: "tag", pattern: "pet" }],
