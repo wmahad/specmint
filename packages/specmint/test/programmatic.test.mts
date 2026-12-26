@@ -156,7 +156,7 @@ test("safeBuild resolves with the same result and the errors", async () => {
   assert.equal(result.configs[1].error, result.errors[0]);
 });
 
-test("a config value that can't reach the generator is an error, not dropped", async () => {
+test("a config value that can't reach specmint is an error, not dropped", async () => {
   const root = folder();
   const config = { input: "spec.yaml", output: { path: "gen", banner: () => "x" }, plugins: { ts: true } };
 
