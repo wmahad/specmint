@@ -5,7 +5,9 @@ use indexmap::IndexSet;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use specmint::adapter::SchemaNode;
+use crate::examples::Typing;
+use crate::responses::ExampleBody;
+use specmint::adapter::{SchemaMap, SchemaNode};
 use specmint::config::{
     AffixNamingPatch, AffixNamingRule, CaseStyle, Config, OverrideKind, PluginOutput,
 };
@@ -15,8 +17,13 @@ use specmint::naming::{
     is_identifier_name, property_key, quote,
 };
 use specmint::plugin::{ActiveDependency, OutputFile, Plugin, PluginContext};
+
+mod examples;
+mod responses;
 use specmint_plugin_faker::FakerOptions;
-use specmint_plugin_ts::{OperationTypeNames, OperationTypes, TsOptions, TypeName};
+use specmint_plugin_ts::{
+    EnumStyle, OperationTypeNames, OperationTypes, OptionalType, TsOptions, TypeName,
+};
 
 pub struct MswPlugin;
 
@@ -67,15 +74,6 @@ fn type_imports<'t>(names: &'t OperationTypeNames<'_>) -> impl Iterator<Item = &
         .status_names()
         .map(|(_, type_name, _)| type_name)
         .chain(names.success_alias_name())
-}
-
-fn reply(data: &str, fallback: &str, init: &str, may_be_blob: bool) -> String {
-    let json = format!("HttpResponse.json({data}{fallback}, {init})");
-    if may_be_blob {
-        format!("{data} instanceof Blob ? new HttpResponse({data}, {init}) : {json}")
-    } else {
-        json
-    }
 }
 
 fn success_status_type<'t>(names: &'t OperationTypeNames<'_>) -> Option<&'t TypeName> {
@@ -260,6 +258,26 @@ impl Plugin for MswPlugin {
         Ok(declarations)
     }
 
+    fn warnings(&self, ctx: &PluginContext<'_>, _selected: &[&str]) -> Result<Vec<String>> {
+        let use_faker = MswOptions::from_config(ctx.config)?.parser == MswParser::Faker;
+        let operation_types = OperationTypes::new(ctx.naming, ctx.spec);
+        let typing = typing(&TsOptions::from_config(ctx.config)?);
+        let typing = &typing;
+        Ok(operation_types
+            .iter()
+            .flat_map(|names| {
+                names
+                    .statuses()
+                    .flat_map(move |(code, _, schema)| {
+                        plan_status(names, code, schema, &ctx.spec.schemas, use_faker, typing)
+                            .0
+                            .warnings
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect())
+    }
+
     fn generate(&self, ctx: &PluginContext<'_>) -> Result<Vec<OutputFile>> {
         let options = MswOptions::from_config(ctx.config)?;
         let body = render_msw(ctx, &options)?;
@@ -267,6 +285,52 @@ impl Plugin for MswPlugin {
             relative_path: PathBuf::from(options.output.path),
             contents: body,
         }])
+    }
+}
+
+fn plan_status<'t>(
+    names: &'t OperationTypeNames<'_>,
+    code: &str,
+    schema: &SchemaNode,
+    schemas: &SchemaMap,
+    use_faker: bool,
+    typing: &Typing,
+) -> (responses::Planned, Option<&'t TypeName>) {
+    let factory_type = success_type(names).filter(|_| {
+        use_faker
+            && names.success_status() == Some(code)
+            && !matches!(schema, SchemaNode::Unknown { .. })
+    });
+    let fallback = if factory_type.is_some() {
+        "falls back to faker data"
+    } else {
+        "falls back to the data it is given"
+    };
+    let mut planned = responses::plan(names.operation(), code, schema, schemas, fallback, typing);
+    if names.may_be_blob(code) {
+        planned.plan.accept_blob();
+    }
+    (planned, factory_type)
+}
+
+fn typing(ts: &TsOptions) -> Typing {
+    Typing {
+        ts_enums: matches!(
+            ts.enum_options.style,
+            EnumStyle::Enum | EnumStyle::ConstEnum
+        ) || ts
+            .overrides
+            .iter()
+            .any(|entry| entry.enum_options.is_some()),
+        required_keys: ts.optional_type == OptionalType::Undefined,
+    }
+}
+
+fn typed_example(literal: &str, asserted: bool, type_name: &str) -> String {
+    if asserted {
+        format!("({literal} as {type_name})")
+    } else {
+        literal.to_string()
     }
 }
 
@@ -279,6 +343,7 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
     let factories = FakerOptions::from_config(ctx.config)?;
     let factories_file = factories.import_path(&ctx.config.output);
     let factory_names = factories.names()?;
+    let typing = typing(&ts_options);
     let handler_names_for = msw_cfg.handler_names()?;
 
     let mut imported_types: IndexSet<String> = IndexSet::new();
@@ -304,15 +369,6 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
             .success_status()
             .map(|code| (code, &op.responses[code]));
         let success_data_type = names.success_data_type();
-        let success_may_be_blob = primary.is_some_and(|(code, _)| names.may_be_blob(code));
-        let success_factory = primary.and_then(|(_code, schema)| {
-            if matches!(schema, SchemaNode::Unknown { .. }) {
-                None
-            } else {
-                self::success_type(names).map(|t| factory_names.operation(t))
-            }
-        });
-
         let success_ty = match success_data_type {
             Some(name) if !matches!(primary.map(|(_, s)| s), Some(SchemaNode::Unknown { .. })) => {
                 imported_types.insert(name.to_string());
@@ -353,11 +409,12 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
         let _ = writeln!(out, "      return normalized.data(info);");
         let _ = writeln!(out, "    }}");
 
-        if let Some((primary_code, _)) = primary {
-            let primary_status = if is_status_code(primary_code) {
-                primary_code.to_string()
-            } else {
-                range_fallback_status(primary_code)
+        let primary_code = primary.map(|(code, _)| code);
+        if !op.responses.is_empty() {
+            let primary_status = match primary_code {
+                Some(code) if !is_status_code(code) => range_fallback_status(code),
+                Some(code) => code.to_string(),
+                None => "200".to_string(),
             };
             let _ = writeln!(
                 out,
@@ -367,75 +424,103 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
             for (code, type_name, schema) in names.statuses().filter(|(c, _, _)| is_status_code(c))
             {
                 let status_num: u16 = code.parse().unwrap_or(200);
+                let primary_case = Some(code) == primary_code;
+                let (planned, factory_type) =
+                    plan_status(names, code, schema, &spec.schemas, use_faker, &typing);
+                let plan = planned.plan;
+                let status = status_num.to_string();
                 let _ = writeln!(out, "      case {code}: {{");
                 if status_num == 204 {
-                    let _ = writeln!(
-                        out,
-                        "        return new HttpResponse(null, {{ status: {status_num} }});"
-                    );
-                } else if matches!(schema, SchemaNode::Unknown { .. }) {
-                    let _ = writeln!(
-                        out,
-                        "        return HttpResponse.json(normalized.data ?? null, {{ status: {status_num} }});"
-                    );
-                } else if code == primary_code && use_faker {
-                    if let Some(ref factory) = success_factory {
-                        factory_imports.insert(factory.clone());
-                        let _ = writeln!(
-                            out,
-                            "        const body: {type_name} = normalized.data ?? {factory}();"
-                        );
-                        let _ = writeln!(
-                            out,
-                            "        return {};",
-                            reply(
-                                "body",
-                                "",
-                                &format!("{{ status: {status_num} }}"),
-                                names.may_be_blob(code)
-                            )
-                        );
-                    } else {
-                        let _ = writeln!(
-                            out,
-                            "        return {};",
-                            reply(
-                                "normalized.data",
-                                "",
-                                &format!("{{ status: {status_num} }}"),
-                                names.may_be_blob(code)
-                            )
-                        );
-                    }
-                } else if names.may_be_blob(code) {
-                    let _ = writeln!(
-                        out,
-                        "        const data = normalized.data as {type_name} | undefined;"
-                    );
-                    let _ = writeln!(
-                        out,
-                        "        return {};",
-                        reply("data", "", &format!("{{ status: {status_num} }}"), true)
-                    );
-                } else {
-                    let _ = writeln!(
-                        out,
-                        "        return HttpResponse.json(normalized.data as {type_name} | undefined, {{ status: {status_num} }});"
-                    );
+                    let _ = writeln!(out, "        return {};", plan.empty(&status));
+                    let _ = writeln!(out, "      }}");
+                    continue;
                 }
+                let unknown = matches!(schema, SchemaNode::Unknown { .. });
+                let typed = (primary_case && !unknown) || (unknown && plan.sends_json());
+                let given = GivenData::new((!typed).then_some(type_name));
+                let fallback = match (&plan.example, factory_type) {
+                    (Some(ExampleBody::Literal(literal)), _) => {
+                        write_literal_return(&mut out, &plan, &given, literal, &status);
+                        let _ = writeln!(out, "      }}");
+                        continue;
+                    }
+                    (Some(ExampleBody::Typed { literal, asserted }), _) => {
+                        Some(typed_example(literal, *asserted, type_name))
+                    }
+                    (None, Some(factory_type)) => {
+                        let factory = factory_names.operation(factory_type);
+                        factory_imports.insert(factory.clone());
+                        Some(format!("{factory}()"))
+                    }
+                    (None, None) if unknown && plan.sends_json() => Some("null".to_string()),
+                    (None, None) => None,
+                };
+                let annotation = (!unknown).then_some(type_name);
+                write_body(&mut out, &given, fallback.as_deref(), annotation);
+                let _ = writeln!(out, "        return {};", plan.send("body", &status));
                 let _ = writeln!(out, "      }}");
             }
             let _ = writeln!(out, "      default: {{");
-            let _ = writeln!(
-                out,
-                "        return {};",
-                reply(
-                    "normalized.data",
-                    " ?? null",
-                    "{ status: Number(status) }",
-                    success_may_be_blob
-                )
-            );
+            for (code, type_name, schema) in names.statuses() {
+                let Some(class) = range_class(code) else {
+                    continue;
+                };
+                if !op.response_headers.contains_key(code) {
+                    continue;
+                }
+                let plan = plan_status(names, code, schema, &spec.schemas, false, &typing)
+                    .0
+                    .plan;
+                let given = GivenData::new(Some(type_name));
+                let _ = writeln!(
+                    out,
+                    "        if (Math.floor(Number(status) / 100) === {class}) {{"
+                );
+                let _ = writeln!(out, "          const ranged = {};", given.expression);
+                let _ = writeln!(
+                    out,
+                    "          return {};",
+                    plan.send("ranged", "Number(status)")
+                );
+                let _ = writeln!(out, "        }}");
+            }
+            match names.statuses().find(|(code, _, _)| *code == "default") {
+                Some((code, type_name, schema)) => {
+                    let plan = plan_status(names, code, schema, &spec.schemas, false, &typing)
+                        .0
+                        .plan;
+                    let given = GivenData::new(Some(type_name));
+                    if let Some(ExampleBody::Literal(literal)) = &plan.example {
+                        write_literal_return(&mut out, &plan, &given, literal, "Number(status)");
+                    } else {
+                        let (annotation, fallback) = match &plan.example {
+                            Some(ExampleBody::Typed { literal, asserted }) => (
+                                Some(type_name),
+                                Some(typed_example(literal, *asserted, type_name)),
+                            ),
+                            _ => (None, plan.sends_json().then(|| "null".to_string())),
+                        };
+                        write_body(&mut out, &given, fallback.as_deref(), annotation);
+                        let _ = writeln!(
+                            out,
+                            "        return {};",
+                            plan.send("body", "Number(status)")
+                        );
+                    }
+                }
+                None => {
+                    let json =
+                        "HttpResponse.json(normalized.data ?? null, { status: Number(status) })";
+                    let reply = if primary_code.is_some_and(|code| names.may_be_blob(code)) {
+                        format!(
+                            "normalized.data instanceof Blob ? new HttpResponse(normalized.data, {{ status: Number(status) }}) : {json}"
+                        )
+                    } else {
+                        json.to_string()
+                    };
+                    let _ = writeln!(out, "        return {reply};");
+                }
+            }
             let _ = writeln!(out, "      }}");
             let _ = writeln!(out, "    }}");
         } else {
@@ -450,37 +535,36 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
         out.push('\n');
 
         let _ = writeln!(out, "{handler}.response = {{");
-        for (code, type_name, _) in names.statuses() {
+        for (code, type_name, schema) in names.statuses() {
             imported_types.insert(type_name.to_string());
             let status_num: u16 = code.parse().unwrap_or(200);
             let key = response_key(code);
+            let plan = plan_status(names, code, schema, &spec.schemas, false, &typing)
+                .0
+                .plan;
             if !is_status_code(code) {
                 let fallback = range_fallback_status(code);
                 let _ = writeln!(
                     out,
                     "  {key}: (data: {type_name}, status = {fallback}) => {},",
-                    reply("data", "", "{ status }", names.may_be_blob(code))
+                    plan.send("data", "status")
                 );
             } else if status_num == 204 {
                 let _ = writeln!(
                     out,
-                    "  {code}: (_data?: {type_name}) => new HttpResponse(null, {{ status: {status_num} }}),"
+                    "  {code}: (_data?: {type_name}) => {},",
+                    plan.empty(code)
                 );
             } else {
                 let _ = writeln!(
                     out,
                     "  {code}: (data: {type_name}) => {},",
-                    reply(
-                        "data",
-                        "",
-                        &format!("{{ status: {status_num} }}"),
-                        names.may_be_blob(code)
-                    )
+                    plan.send("data", code)
                 );
             }
         }
         let _ = writeln!(out, "}};");
-        if let Some((primary_code, _)) = primary {
+        if let Some(primary_code) = primary_code {
             let _ = writeln!(
                 out,
                 "{handler}.success = {handler}.response[{}];",
@@ -557,6 +641,69 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
     Ok(header)
 }
 
+struct GivenData {
+    expression: String,
+    is_cast: bool,
+}
+
+impl GivenData {
+    fn new(cast_to: Option<&str>) -> Self {
+        Self {
+            expression: match cast_to {
+                Some(type_name) => format!("normalized.data as {type_name} | undefined"),
+                None => "normalized.data".to_string(),
+            },
+            is_cast: cast_to.is_some(),
+        }
+    }
+
+    fn operand(&self) -> String {
+        if self.is_cast {
+            format!("({})", self.expression)
+        } else {
+            self.expression.clone()
+        }
+    }
+}
+
+fn write_body(
+    out: &mut String,
+    given: &GivenData,
+    fallback: Option<&str>,
+    annotation: Option<&str>,
+) {
+    let annotation = annotation.map_or(String::new(), |name| format!(": {name}"));
+    let _ = match fallback {
+        Some(fallback) => writeln!(
+            out,
+            "        const body{annotation} = {} ?? {fallback};",
+            given.operand()
+        ),
+        None => writeln!(out, "        const body = {};", given.expression),
+    };
+}
+
+fn range_class(code: &str) -> Option<char> {
+    let class = code.strip_suffix("XX")?.chars().next()?;
+    class.is_ascii_digit().then_some(class)
+}
+
+fn write_literal_return(
+    out: &mut String,
+    plan: &responses::ResponsePlan,
+    given: &GivenData,
+    literal: &str,
+    status: &str,
+) {
+    let _ = writeln!(out, "        const body = {};", given.expression);
+    let _ = writeln!(
+        out,
+        "        return body === undefined ? {} : {};",
+        plan.send_literal(literal, status),
+        plan.send("body", status)
+    );
+}
+
 const PRELUDE: &str = r#"type Resolver = (
   info: Parameters<Parameters<typeof http.get>[1]>[0],
 ) => Response | Promise<Response>;
@@ -583,8 +730,6 @@ function isResolver(value: unknown): value is Resolver {
 function isHandlerOptions<TBody, TStatus extends number | string>(
   value: object,
 ): value is HandlerOptions<TBody, TStatus> {
-  // Only treat plain option bags as options. Many API bodies have a `status` or
-  // `data` field — those must still be returned as the response body.
   if (Array.isArray(value)) return false;
   const keys = Object.keys(value);
   return (

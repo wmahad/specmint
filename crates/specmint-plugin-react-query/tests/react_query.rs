@@ -95,10 +95,10 @@ fn writes_one_file_per_query_and_mutation_and_a_barrel() {
 fn a_get_operation_gets_a_query_key_its_type_and_a_query_options_factory() {
     assert_eq!(
         generate(PETSTORE, json!(true))["hooks/getPetById.ts"],
-        "import type { Options, ResponseErrorOf, UnwrappedResult } from '../clients/index';
+        "import type { Options, ResponseErrorOf, UnwrappedResult } from '../.specmint/client';
 import type { GetPetByIdOptions, GetPetByIdResponses } from '../types';
 import { queryOptions } from '@tanstack/react-query';
-import { getPetById } from '../clients/index';
+import { getPetById } from '../clients/getPetById';
 
 export const getPetByIdQueryKey = (options: GetPetByIdOptions) => [{ url: '/pet/:petId', params: options.path }] as const;
 
@@ -133,10 +133,10 @@ fn a_query_key_holds_the_query_and_leaves_out_what_the_operation_does_not_take()
 fn a_post_operation_gets_a_mutation_key_and_a_mutation_options_factory() {
     assert_eq!(
         generate(PETSTORE, json!(true))["hooks/addPet.ts"],
-        "import type { Options, ResponseErrorOf, UnwrappedResult } from '../clients/index';
+        "import type { Options, ResponseErrorOf, UnwrappedResult } from '../.specmint/client';
 import type { AddPetOptions, AddPetResponses } from '../types';
 import { mutationOptions } from '@tanstack/react-query';
-import { addPet } from '../clients/index';
+import { addPet } from '../clients/addPet';
 
 export const addPetMutationKey = () => [{ url: '/pet' }] as const;
 
@@ -206,6 +206,7 @@ fn the_barrel_exports_every_helper_factory_hook_and_key_type() {
     let barrel = &generate(PETSTORE, json!({ "hooks": true }))["hooks/index.ts"];
     assert!(barrel.starts_with(
         "export { addPetMutationKey, addPetMutationOptions, useAddPet } from './addPet';
+export { deletePetMutationKey, deletePetMutationOptions, useDeletePet } from './deletePet';
 export { findPetsByStatusQueryKey, findPetsByStatusQueryOptions, useFindPetsByStatus } from './findPetsByStatus';
 export type { FindPetsByStatusQueryKey } from './findPetsByStatus';
 "
@@ -380,7 +381,7 @@ paths:
     );
     assert!(all.contains_key("clients/useQuery_2.ts"));
     let hooks = &all["hooks/useQuery.ts"];
-    assert!(hooks.contains("import { useQuery_2 } from '../clients/index';"));
+    assert!(hooks.contains("import { useQuery_2 } from '../clients/useQuery_2';"));
     assert!(hooks.contains("export function useUseQuery<"));
 }
 
@@ -440,7 +441,7 @@ fn a_cursor_query_gets_an_infinite_key_and_factory_reading_the_cursor_from_the_r
     let file = &generate(PAGES, json!({ "infinite": cursor_paging() }))["hooks/listPets.ts"];
     assert!(file.starts_with(
         "import type { InfiniteData } from '@tanstack/react-query';
-import type { Options, ResponseErrorOf, UnwrappedResult } from '../clients/index';
+import type { Options, ResponseErrorOf, UnwrappedResult } from '../.specmint/client';
 import type { ListPetsOptions, ListPetsResponses } from '../types';
 import { queryOptions, infiniteQueryOptions } from '@tanstack/react-query';
 "
@@ -594,7 +595,7 @@ fn hooks_add_suspense_and_infinite_hooks_with_their_own_keys() {
     let file = &files["hooks/listPets.ts"];
     assert!(file.starts_with(
         "import type { QueryClient, QueryKey, InfiniteData, UseQueryOptions, UseQueryResult, UseSuspenseQueryOptions, UseSuspenseQueryResult, UseInfiniteQueryOptions, UseInfiniteQueryResult, UseSuspenseInfiniteQueryOptions, UseSuspenseInfiniteQueryResult } from '@tanstack/react-query';
-import type { Options, ResponseErrorOf, UnwrappedResult } from '../clients/index';
+import type { Options, ResponseErrorOf, UnwrappedResult } from '../.specmint/client';
 import type { ListPetsOptions, ListPetsResponses } from '../types';
 import { queryOptions, infiniteQueryOptions, useQuery, useSuspenseQuery, useInfiniteQuery, useSuspenseInfiniteQuery } from '@tanstack/react-query';
 "
@@ -635,7 +636,7 @@ import { queryOptions, infiniteQueryOptions, useQuery, useSuspenseQuery, useInfi
     )));
     assert!(file.contains("export function useListPetsInfinite<"));
     assert!(file.contains("export const listPetsSuspenseInfiniteQueryKey = (options: ListPetsOptions = {}) => [{ url: '/pets', infinite: true }"));
-    assert!(files["hooks/index.ts"].starts_with(
+    assert!(files["hooks/index.ts"].contains(
         "export { listPetsQueryKey, listPetsQueryOptions, useListPets, listPetsSuspenseQueryKey, listPetsSuspenseQueryOptions, useListPetsSuspense, listPetsInfiniteQueryKey, listPetsInfiniteQueryOptions, useListPetsInfinite, listPetsSuspenseInfiniteQueryKey, listPetsSuspenseInfiniteQueryOptions, useListPetsSuspenseInfinite } from './listPets';
 export type { ListPetsQueryKey, ListPetsSuspenseQueryKey, ListPetsInfiniteQueryKey, ListPetsSuspenseInfiniteQueryKey } from './listPets';
 "
@@ -662,7 +663,7 @@ fn a_full_return_type_resolves_to_the_whole_result_with_typed_headers() {
     let login = &files["hooks/loginUser.ts"];
     assert!(login.starts_with(
         "import type { QueryClient, QueryKey, UseQueryOptions, UseQueryResult } from '@tanstack/react-query';
-import type { Options, ResponseErrorOf, RequestResult } from '../clients/index';
+import type { Options, ResponseErrorOf, RequestResult } from '../.specmint/client';
 import type { LoginUserOptions, LoginUserResponses, LoginUserStatus200Headers } from '../types';
 "
     ));

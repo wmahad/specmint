@@ -36,6 +36,7 @@ fn generates_every_plugins_file_with_its_banner_and_footer_and_skips_an_unchange
             plugin_filter: None,
             force,
             write_schema: None,
+            dry_run: false,
         })
         .unwrap()
     };
@@ -97,6 +98,7 @@ fn changing_a_filter_regenerates_an_unchanged_spec() {
             plugin_filter: None,
             force: false,
             write_schema: None,
+            dry_run: false,
         })
         .unwrap();
         let types = std::fs::read_to_string(out.join("types.ts")).unwrap();
@@ -138,6 +140,7 @@ fn changing_an_inline_response_body_regenerates() {
             plugin_filter: None,
             force: false,
             write_schema: None,
+            dry_run: false,
         })
         .unwrap();
         let types = std::fs::read_to_string(out.join("types.ts")).unwrap();
@@ -164,6 +167,7 @@ fn run_with_config(dir: &std::path::Path, config: serde_json::Value) -> (bool, S
         plugin_filter: None,
         force: false,
         write_schema: None,
+        dry_run: false,
     })
     .unwrap();
     let types = std::fs::read_to_string(dir.join("generated/types.ts")).unwrap();
@@ -238,6 +242,7 @@ fn changing_only_the_plugin_selection_regenerates_an_unchanged_spec() {
             plugin_filter: filter,
             force: false,
             write_schema: None,
+            dry_run: false,
         })
         .unwrap()
         .skipped
