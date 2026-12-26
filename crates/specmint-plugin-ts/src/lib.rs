@@ -833,8 +833,8 @@ impl TsOptions {
         })
     }
 
-    pub fn import_path(&self, output: &OutputConfig) -> String {
-        specmint::write::relative_import(output, &self.output.path)
+    pub fn import_path(&self, output: &OutputConfig, from_file: &str) -> String {
+        specmint::write::import_between(output, from_file, &self.output.path)
     }
 }
 

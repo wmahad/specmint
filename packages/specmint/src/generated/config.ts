@@ -119,6 +119,7 @@ export type ClientValidator =
       params?: "zod" | false;
       response?: "zod" | false;
     };
+export type ClientTransport = "fetch" | "axios";
 export type MethodGroupSetting = boolean | MethodGroupOptions;
 export type SuspenseSetting = boolean | SuspenseOptions;
 export type InfiniteSetting = boolean | InfiniteOptions;
@@ -320,6 +321,8 @@ export interface ClientOptions {
   throwOnErrorDefault?: boolean;
   returnType?: ClientReturnType;
   validator?: ClientValidator;
+  transport?: ClientTransport;
+  importPath?: string;
   naming?: AffixNamingPatch;
   overrides?: AffixOverride[];
 }

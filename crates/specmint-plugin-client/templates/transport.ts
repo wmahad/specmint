@@ -1,5 +1,7 @@
 import type { Transport } from './types{{ext}}';
 
+export type TransportOptions = RequestInit;
+
 export const defaultTransport: Transport = async (resolved) => {
   const init: RequestInit & { duplex?: 'half' } = {
     ...resolved.options,

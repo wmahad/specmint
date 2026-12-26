@@ -287,23 +287,28 @@ function tsFiles(root: string): string[] {
     .map((file) => path.join(root, file));
 }
 
+const runtimes = { gen: true, axios: { transport: "axios" } } as const;
+
 before(() => {
   symlinkSync(path.join(packageDir, "node_modules"), path.join(dir, "node_modules"), "dir");
   writeFileSync(path.join(dir, "package.json"), JSON.stringify({ type: "module" }));
   writeFileSync(path.join(dir, "bodies.yaml"), bodiesSpec);
-  writeFileSync(
-    path.join(dir, "specmint.config.json"),
-    JSON.stringify({
-      input: "bodies.yaml",
-      output: { path: "gen", extension: { ".ts": ".ts" } },
-      plugins: { ts: true, client: true },
-    }),
-  );
-  const generated = spawnSync(process.execPath, [cli, "--force"], { cwd: dir, encoding: "utf8" });
-  assert.equal(generated.status, 0, generated.stderr);
-  assert.doesNotMatch(generated.stderr + generated.stdout, /skipped/);
-  for (const file of tsFiles(path.join(dir, "gen"))) {
-    writeFileSync(file, readFileSync(file, "utf8").replace("// @ts-nocheck\n", ""));
+  for (const [output, client] of Object.entries(runtimes)) {
+    const config = `${output}.config.json`;
+    writeFileSync(
+      path.join(dir, config),
+      JSON.stringify({
+        input: "bodies.yaml",
+        output: { path: output, extension: { ".ts": ".ts" } },
+        plugins: { ts: true, client },
+      }),
+    );
+    const generated = spawnSync(process.execPath, [cli, "--config", config, "--force"], { cwd: dir, encoding: "utf8" });
+    assert.equal(generated.status, 0, generated.stderr);
+    assert.doesNotMatch(generated.stderr + generated.stdout, /skipped/);
+    for (const file of tsFiles(path.join(dir, output))) {
+      writeFileSync(file, readFileSync(file, "utf8").replace("// @ts-nocheck\n", ""));
+    }
   }
 });
 
@@ -358,6 +363,7 @@ export async function calls(): Promise<void> {
 
 test("call sites for every body kind type-check under tsc --strict", () => {
   writeFileSync(path.join(dir, "check.mts"), callSite);
+  writeFileSync(path.join(dir, "check-axios.mts"), callSite.replaceAll("./gen/", "./axios/"));
   const result = spawnSync(
     tsc,
     [
@@ -374,7 +380,9 @@ test("call sites for every body kind type-check under tsc --strict", () => {
       "--pretty", "false",
       "--types", "node",
       "check.mts",
+      "check-axios.mts",
       ...tsFiles(path.join(dir, "gen")),
+      ...tsFiles(path.join(dir, "axios")),
     ],
     { cwd: dir, encoding: "utf8" },
   );
@@ -384,7 +392,7 @@ test("call sites for every body kind type-check under tsc --strict", () => {
 
 type Received = { method: string; url: string; headers: Record<string, string | string[] | undefined>; body: Buffer };
 
-async function server(): Promise<{ api: any; received: Received[] }> {
+async function server(output: string): Promise<{ api: any; received: Received[] }> {
   const received: Received[] = [];
   const http = createServer((request, response) => {
     const chunks: Buffer[] = [];
@@ -403,7 +411,7 @@ async function server(): Promise<{ api: any; received: Received[] }> {
   await new Promise<void>((resolve) => http.listen(0, "127.0.0.1", resolve));
   after(() => http.close());
   const { port } = http.address() as AddressInfo;
-  const api = await import(pathToFileURL(path.join(dir, "gen", "clients", "index.ts")).href);
+  const api = await import(pathToFileURL(path.join(dir, output, "clients", "index.ts")).href);
   api.client.setConfig({ baseURL: `http://127.0.0.1:${port}` });
   return { api, received };
 }
@@ -416,250 +424,252 @@ async function formData(received: Received): Promise<FormData> {
   return new Request("http://local/", { method: "POST", headers, body: new Uint8Array(received.body) }).formData();
 }
 
-test("JSON bodies are sent with their media type for POST, PUT and PATCH, and other methods send none", async () => {
-  const { api, received } = await server();
-
-  const made = await api.createThing({ body: { name: "a", size: 1 } });
-  assert.equal(made.status, 201);
-  assert.deepEqual(made.data, { name: "a", size: 1 });
-  await api.replaceThing({ path: { id: 7 }, body: { name: "b" } });
-  await api.patchThing({ path: { id: 7 }, body: { name: "c" } });
-  await api.deleteThing({ path: { id: 7 } });
-  const head = await api.headThing({ path: { id: 7 } });
-  assert.equal(head.status, 200);
-  await api.thingOptions({ path: { id: 7 } });
-
-  assert.deepEqual(
-    received.map(({ method, url, headers, body }) => [method, url, headers["content-type"], body.toString()]),
-    [
-      ["POST", "/things", "application/json", '{"name":"a","size":1}'],
-      ["PUT", "/things/7", "application/json", '{"name":"b"}'],
-      ["PATCH", "/things/7", "application/merge-patch+json", '{"name":"c"}'],
-      ["DELETE", "/things/7", undefined, ""],
-      ["HEAD", "/things/7", undefined, ""],
-      ["OPTIONS", "/things/7", undefined, ""],
-    ],
-  );
-});
-
-test("urlencoded bodies follow the spec's encoding styles and default to exploded form", async () => {
-  const { api, received } = await server();
-
-  await api.search({
-    body: { ids: [1, 2], tags: ["a b", "c"], pipes: ["x", "y"], filter: { color: "red" }, meta: { deep: [1] }, q: "a&b=c", skip: undefined },
-  });
-  await api.login({ body: { user: "ada l", roles: ["x", "y"] } });
-  await api.search({ body: { ids: [3, 4] }, styles: { body: { ids: { explode: true } } } });
-
-  assert.deepEqual(
-    received.map(({ headers }) => headers["content-type"]),
-    ["application/x-www-form-urlencoded", "application/x-www-form-urlencoded", "application/x-www-form-urlencoded"],
-  );
-  const search = new URLSearchParams(received[0].body.toString());
-  assert.deepEqual([...search], [
-    ["ids", "1,2"],
-    ["tags", "a b"],
-    ["tags", "c"],
-    ["pipes", "x|y"],
-    ["filter[color]", "red"],
-    ["meta", '{"deep":[1]}'],
-    ["q", "a&b=c"],
-  ]);
-  assert.deepEqual([...new URLSearchParams(received[1].body.toString())], [
-    ["user", "ada l"],
-    ["roles", "x"],
-    ["roles", "y"],
-  ]);
-  assert.deepEqual([...new URLSearchParams(received[2].body.toString())], [
-    ["ids", "3"],
-    ["ids", "4"],
-  ]);
-});
-
-test("multipart bodies send files, arrays and JSON parts, and let the runtime set the boundary", async () => {
-  const { api, received } = await server();
-
-  await api.upload({
-    body: { file: new File(["hello"], "hello.txt", { type: "text/plain" }), name: "greeting", tags: ["a", "b"], meta: { a: 1 } },
-  });
-
-  assert.match(String(received[0].headers["content-type"]), /^multipart\/form-data; boundary=/);
-  const form = await formData(received[0]);
-  const file = form.get("file") as File;
-  assert.equal(file.name, "hello.txt");
-  assert.equal(await file.text(), "hello");
-  assert.equal(form.get("name"), "greeting");
-  assert.deepEqual(form.getAll("tags"), ["a", "b"]);
-  const meta = form.get("meta") as File;
-  assert.equal(meta.type, "application/json");
-  assert.deepEqual(JSON.parse(await meta.text()), { a: 1 });
-});
-
-test("binary and text bodies are sent as they are with their media type", async () => {
-  const { api, received } = await server();
-
-  await api.putRaw({ body: new Blob([new Uint8Array([0, 1, 254, 255])]) });
-  await api.putRaw({ body: new Uint8Array([9, 8]).buffer });
-  await api.postText({ body: "plain words" });
-
-  assert.equal(received[0].headers["content-type"], "application/octet-stream");
-  assert.deepEqual([...received[0].body], [0, 1, 254, 255]);
-  assert.deepEqual([...received[1].body], [9, 8]);
-  assert.equal(received[2].headers["content-type"], "text/plain");
-  assert.equal(received[2].body.toString(), "plain words");
-});
-
-test("an operation with several request content types sends the one the caller picks", async () => {
-  const { api, received } = await server();
-
-  await api.pick({ body: { name: "json" } });
-  await api.pick({ body: { file: new Blob(["x"]) }, contentType: "multipart/form-data" });
-  await api.pick({ body: { name: "form" }, contentType: { request: "application/x-www-form-urlencoded" } });
-
-  assert.equal(received[0].headers["content-type"], "application/json");
-  assert.equal(received[0].body.toString(), '{"name":"json"}');
-  assert.match(String(received[1].headers["content-type"]), /^multipart\/form-data; boundary=/);
-  assert.equal(await ((await formData(received[1])).get("file") as File).text(), "x");
-  assert.equal(received[2].headers["content-type"], "application/x-www-form-urlencoded");
-  assert.equal(received[2].body.toString(), "name=form");
-});
-
 function lastForm(received: Received[]): Promise<FormData> {
   return formData(received[received.length - 1]!);
 }
 
-test("an explicit undefined content type keeps the default one", async () => {
-  const { api, received } = await server();
+for (const output of Object.keys(runtimes)) {
+  test(`JSON bodies are sent with their media type for POST, PUT and PATCH, and other methods send none (${output})`, async () => {
+    const { api, received } = await server(output);
 
-  await api.upload({ body: { file: new Blob(["x"]) }, contentType: undefined });
+    const made = await api.createThing({ body: { name: "a", size: 1 } });
+    assert.equal(made.status, 201);
+    assert.deepEqual(made.data, { name: "a", size: 1 });
+    await api.replaceThing({ path: { id: 7 }, body: { name: "b" } });
+    await api.patchThing({ path: { id: 7 }, body: { name: "c" } });
+    await api.deleteThing({ path: { id: 7 } });
+    const head = await api.headThing({ path: { id: 7 } });
+    assert.equal(head.status, 200);
+    await api.thingOptions({ path: { id: 7 } });
 
-  assert.match(String(received[0]!.headers["content-type"]), /^multipart\/form-data; boundary=/);
-});
-
-test("a client made with createClient or setConfig still encodes forms", async () => {
-  const { api, received } = await server();
-  const baseURL = api.client.getConfig().baseURL;
-  const own = api.createClient({ baseURL });
-
-  await api.upload({ client: own, body: { file: new Blob(["x"]) } });
-  own.setConfig({ mediaTypes: {} });
-  await api.login({ client: own, body: { user: "ada" } });
-
-  assert.match(String(received[0]!.headers["content-type"]), /^multipart\/form-data; boundary=/);
-  assert.equal(await ((await formData(received[0]!)).get("file") as File).text(), "x");
-  assert.equal(received[1]!.body.toString(), "user=ada");
-});
-
-test("urlencoded objects are never sent as [object Object]", async () => {
-  const { api, received } = await server();
-
-  await api.nested({
-    body: { meta: { a: { b: 1 } }, rows: [{ n: 1 }, { n: 2 }], deep: { a: { b: "c" } }, flat: { x: { y: 1 } } },
+    assert.deepEqual(
+      received.map(({ method, url, headers, body }) => [method, url, headers["content-type"], body.toString()]),
+      [
+        ["POST", "/things", "application/json", '{"name":"a","size":1}'],
+        ["PUT", "/things/7", "application/json", '{"name":"b"}'],
+        ["PATCH", "/things/7", "application/merge-patch+json", '{"name":"c"}'],
+        ["DELETE", "/things/7", undefined, ""],
+        ["HEAD", "/things/7", undefined, ""],
+        ["OPTIONS", "/things/7", undefined, ""],
+      ],
+    );
   });
 
-  assert.deepEqual([...new URLSearchParams(received[0]!.body.toString())], [
-    ["meta", '{"a":{"b":1}}'],
-    ["rows", '{"n":1}'],
-    ["rows", '{"n":2}'],
-    ["deep[a][b]", "c"],
-    ["x", '{"y":1}'],
-  ]);
-});
+  test(`urlencoded bodies follow the spec's encoding styles and default to exploded form (${output})`, async () => {
+    const { api, received } = await server(output);
 
-test("each media type uses its own encoding", async () => {
-  const { api, received } = await server();
-  const body = { ids: [1, 2], meta: { a: 1 }, link: "a/b?c" };
+    await api.search({
+      body: { ids: [1, 2], tags: ["a b", "c"], pipes: ["x", "y"], filter: { color: "red" }, meta: { deep: [1] }, q: "a&b=c", skip: undefined },
+    });
+    await api.login({ body: { user: "ada l", roles: ["x", "y"] } });
+    await api.search({ body: { ids: [3, 4] }, styles: { body: { ids: { explode: true } } } });
 
-  await api.mixed({ body });
-  await api.mixed({ body, contentType: "multipart/form-data" });
+    assert.deepEqual(
+      received.map(({ headers }) => headers["content-type"]),
+      ["application/x-www-form-urlencoded", "application/x-www-form-urlencoded", "application/x-www-form-urlencoded"],
+    );
+    const search = new URLSearchParams(received[0].body.toString());
+    assert.deepEqual([...search], [
+      ["ids", "1,2"],
+      ["tags", "a b"],
+      ["tags", "c"],
+      ["pipes", "x|y"],
+      ["filter[color]", "red"],
+      ["meta", '{"deep":[1]}'],
+      ["q", "a&b=c"],
+    ]);
+    assert.deepEqual([...new URLSearchParams(received[1].body.toString())], [
+      ["user", "ada l"],
+      ["roles", "x"],
+      ["roles", "y"],
+    ]);
+    assert.deepEqual([...new URLSearchParams(received[2].body.toString())], [
+      ["ids", "3"],
+      ["ids", "4"],
+    ]);
+  });
 
-  assert.equal(received[0]!.body.toString(), "ids=1,2&meta=%7B%22a%22%3A1%7D&link=a/b?c");
-  const form = await formData(received[1]!);
-  assert.deepEqual(form.getAll("ids"), ["1", "2"]);
-  assert.equal(form.get("link"), "a/b?c");
-  assert.equal((form.get("meta") as File).type, "application/json");
-});
+  test(`multipart bodies send files, arrays and JSON parts, and let the runtime set the boundary (${output})`, async () => {
+    const { api, received } = await server(output);
 
-test("a multipart part is labelled with its encoding content type", async () => {
-  const { api, received } = await server();
+    await api.upload({
+      body: { file: new File(["hello"], "hello.txt", { type: "text/plain" }), name: "greeting", tags: ["a", "b"], meta: { a: 1 } },
+    });
 
-  await api.parts({ body: { image: new Blob(["png"]), note: "hi", doc: "<a/>" } });
-  const form = await lastForm(received);
-  assert.equal((form.get("image") as File).type, "image/png");
-  assert.equal(form.get("note"), "hi");
-  assert.equal((form.get("doc") as File).type, "application/xml");
-  assert.equal(await (form.get("doc") as File).text(), "<a/>");
+    assert.match(String(received[0].headers["content-type"]), /^multipart\/form-data; boundary=/);
+    const form = await formData(received[0]);
+    const file = form.get("file") as File;
+    assert.equal(file.name, "hello.txt");
+    assert.equal(await file.text(), "hello");
+    assert.equal(form.get("name"), "greeting");
+    assert.deepEqual(form.getAll("tags"), ["a", "b"]);
+    const meta = form.get("meta") as File;
+    assert.equal(meta.type, "application/json");
+    assert.deepEqual(JSON.parse(await meta.text()), { a: 1 });
+  });
 
-  await assert.rejects(api.parts({ body: { custom: { a: 1 } } }), /Cannot encode the body as application\/xml/);
-  assert.equal(received.length, 1);
+  test(`binary and text bodies are sent as they are with their media type (${output})`, async () => {
+    const { api, received } = await server(output);
 
-  await api.parts({ body: { custom: { a: 1 } }, mediaTypes: { "application/xml": { encode: () => "<a>1</a>" } } });
-  const custom = (await lastForm(received)).get("custom") as File;
-  assert.equal(custom.type, "application/xml");
-  assert.equal(await custom.text(), "<a>1</a>");
-});
+    await api.putRaw({ body: new Blob([new Uint8Array([0, 1, 254, 255])]) });
+    await api.putRaw({ body: new Uint8Array([9, 8]).buffer });
+    await api.postText({ body: "plain words" });
 
-test("a wildcard media type is never sent as the Content-Type", async () => {
-  const { api, received } = await server();
+    assert.equal(received[0].headers["content-type"], "application/octet-stream");
+    assert.deepEqual([...received[0].body], [0, 1, 254, 255]);
+    assert.deepEqual([...received[1].body], [9, 8]);
+    assert.equal(received[2].headers["content-type"], "text/plain");
+    assert.equal(received[2].body.toString(), "plain words");
+  });
 
-  await api.putImage({ body: new Blob(["x"], { type: "image/gif" }) });
-  await api.putImage({ body: new Blob(["y"]) });
-  await assert.rejects(api.putAny({ body: { name: "a" } }), /concrete contentType/);
-  await api.putAny({ body: { name: "a" }, contentType: "application/json" });
+  test(`an operation with several request content types sends the one the caller picks (${output})`, async () => {
+    const { api, received } = await server(output);
 
-  assert.deepEqual(
-    received.map(({ headers, body }) => [headers["content-type"], body.toString()]),
-    [
-      ["image/gif", "x"],
-      [undefined, "y"],
-      ["application/json", '{"name":"a"}'],
-    ],
-  );
-});
+    await api.pick({ body: { name: "json" } });
+    await api.pick({ body: { file: new Blob(["x"]) }, contentType: "multipart/form-data" });
+    await api.pick({ body: { name: "form" }, contentType: { request: "application/x-www-form-urlencoded" } });
 
-test("an object is not JSON-encoded for a media type the client has no encoder for", async () => {
-  const { api, received } = await server();
+    assert.equal(received[0].headers["content-type"], "application/json");
+    assert.equal(received[0].body.toString(), '{"name":"json"}');
+    assert.match(String(received[1].headers["content-type"]), /^multipart\/form-data; boundary=/);
+    assert.equal(await ((await formData(received[1])).get("file") as File).text(), "x");
+    assert.equal(received[2].headers["content-type"], "application/x-www-form-urlencoded");
+    assert.equal(received[2].body.toString(), "name=form");
+  });
 
-  await assert.rejects(api.sendVendor({ body: { name: "a" } }), /Cannot encode the body as text\/vnd\.x\+xml/);
-  assert.equal(received.length, 0);
-  await api.sendVendor({ body: "<a/>" });
-  assert.equal(received[0]!.headers["content-type"], "text/vnd.x+xml");
-});
+  test(`an explicit undefined content type keeps the default one (${output})`, async () => {
+    const { api, received } = await server(output);
 
-test("binary files of referenced and component request bodies are sent as bytes", async () => {
-  const { api, received } = await server();
+    await api.upload({ body: { file: new Blob(["x"]) }, contentType: undefined });
 
-  await api.refUpload({ body: { file: new Blob(["f"]), photo: new Blob(["p"]), tags: ["a", "b"] } });
+    assert.match(String(received[0]!.headers["content-type"]), /^multipart\/form-data; boundary=/);
+  });
 
-  const form = await formData(received[0]!);
-  assert.equal(await (form.get("file") as File).text(), "f");
-  assert.equal(await (form.get("photo") as File).text(), "p");
-  assert.deepEqual(form.getAll("tags"), ["a,b"]);
-});
+  test(`a client made with createClient or setConfig still encodes forms (${output})`, async () => {
+    const { api, received } = await server(output);
+    const baseURL = api.client.getConfig().baseURL;
+    const own = api.createClient({ baseURL });
 
-test("no function is written for TRACE, which fetch cannot send", async () => {
-  const { api } = await server();
+    await api.upload({ client: own, body: { file: new Blob(["x"]) } });
+    own.setConfig({ mediaTypes: {} });
+    await api.login({ client: own, body: { user: "ada" } });
 
-  assert.equal(api.traceThing, undefined);
-});
+    assert.match(String(received[0]!.headers["content-type"]), /^multipart\/form-data; boundary=/);
+    assert.equal(await ((await formData(received[0]!)).get("file") as File).text(), "x");
+    assert.equal(received[1]!.body.toString(), "user=ada");
+  });
 
-test("a Blob in a urlencoded or JSON value is refused instead of being sent as {}", async () => {
-  const { api, received } = await server();
-  const blob = new Blob(["x"]);
+  test(`urlencoded objects are never sent as [object Object] (${output})`, async () => {
+    const { api, received } = await server(output);
 
-  for (const body of [{ a: blob }, { a: [blob] }, { a: { b: blob } }, { deep: { b: blob } }, { a: new Uint8Array([1]) }]) {
-    await assert.rejects(api.sendBag({ body }), /binary data/);
-  }
-  await assert.rejects(api.createThing({ body: { name: "a", extra: blob } }), /binary data/);
-  assert.equal(received.length, 0);
-});
+    await api.nested({
+      body: { meta: { a: { b: 1 } }, rows: [{ n: 1 }, { n: 2 }], deep: { a: { b: "c" } }, flat: { x: { y: 1 } } },
+    });
 
-test("objects nested in path, header and cookie values are sent as JSON", async () => {
-  const { api, received } = await server();
+    assert.deepEqual([...new URLSearchParams(received[0]!.body.toString())], [
+      ["meta", '{"a":{"b":1}}'],
+      ["rows", '{"n":1}'],
+      ["rows", '{"n":2}'],
+      ["deep[a][b]", "c"],
+      ["x", '{"y":1}'],
+    ]);
+  });
 
-  await api.echo({ path: { id: { a: { b: 1 } } }, headers: { "X-Filter": { c: [1] } }, cookies: { pick: [{ d: 1 }] } });
+  test(`each media type uses its own encoding (${output})`, async () => {
+    const { api, received } = await server(output);
+    const body = { ids: [1, 2], meta: { a: 1 }, link: "a/b?c" };
 
-  assert.equal(decodeURIComponent(received[0]!.url), '/echo/a,{"b":1}');
-  assert.equal(received[0]!.headers["x-filter"], "c,[1]");
-  assert.equal(decodeURIComponent(String(received[0]!.headers["cookie"])), 'pick={"d":1}');
-});
+    await api.mixed({ body });
+    await api.mixed({ body, contentType: "multipart/form-data" });
+
+    assert.equal(received[0]!.body.toString(), "ids=1,2&meta=%7B%22a%22%3A1%7D&link=a/b?c");
+    const form = await formData(received[1]!);
+    assert.deepEqual(form.getAll("ids"), ["1", "2"]);
+    assert.equal(form.get("link"), "a/b?c");
+    assert.equal((form.get("meta") as File).type, "application/json");
+  });
+
+  test(`a multipart part is labelled with its encoding content type (${output})`, async () => {
+    const { api, received } = await server(output);
+
+    await api.parts({ body: { image: new Blob(["png"]), note: "hi", doc: "<a/>" } });
+    const form = await lastForm(received);
+    assert.equal((form.get("image") as File).type, "image/png");
+    assert.equal(form.get("note"), "hi");
+    assert.equal((form.get("doc") as File).type, "application/xml");
+    assert.equal(await (form.get("doc") as File).text(), "<a/>");
+
+    await assert.rejects(api.parts({ body: { custom: { a: 1 } } }), /Cannot encode the body as application\/xml/);
+    assert.equal(received.length, 1);
+
+    await api.parts({ body: { custom: { a: 1 } }, mediaTypes: { "application/xml": { encode: () => "<a>1</a>" } } });
+    const custom = (await lastForm(received)).get("custom") as File;
+    assert.equal(custom.type, "application/xml");
+    assert.equal(await custom.text(), "<a>1</a>");
+  });
+
+  test(`a wildcard media type is never sent as the Content-Type (${output})`, async () => {
+    const { api, received } = await server(output);
+
+    await api.putImage({ body: new Blob(["x"], { type: "image/gif" }) });
+    await api.putImage({ body: new Blob(["y"]) });
+    await assert.rejects(api.putAny({ body: { name: "a" } }), /concrete contentType/);
+    await api.putAny({ body: { name: "a" }, contentType: "application/json" });
+
+    assert.deepEqual(
+      received.map(({ headers, body }) => [headers["content-type"], body.toString()]),
+      [
+        ["image/gif", "x"],
+        [undefined, "y"],
+        ["application/json", '{"name":"a"}'],
+      ],
+    );
+  });
+
+  test(`an object is not JSON-encoded for a media type the client has no encoder for (${output})`, async () => {
+    const { api, received } = await server(output);
+
+    await assert.rejects(api.sendVendor({ body: { name: "a" } }), /Cannot encode the body as text\/vnd\.x\+xml/);
+    assert.equal(received.length, 0);
+    await api.sendVendor({ body: "<a/>" });
+    assert.equal(received[0]!.headers["content-type"], "text/vnd.x+xml");
+  });
+
+  test(`binary files of referenced and component request bodies are sent as bytes (${output})`, async () => {
+    const { api, received } = await server(output);
+
+    await api.refUpload({ body: { file: new Blob(["f"]), photo: new Blob(["p"]), tags: ["a", "b"] } });
+
+    const form = await formData(received[0]!);
+    assert.equal(await (form.get("file") as File).text(), "f");
+    assert.equal(await (form.get("photo") as File).text(), "p");
+    assert.deepEqual(form.getAll("tags"), ["a,b"]);
+  });
+
+  test(`no function is written for TRACE (${output})`, async () => {
+    const { api } = await server(output);
+
+    assert.equal(api.traceThing, undefined);
+  });
+
+  test(`a Blob in a urlencoded or JSON value is refused instead of being sent as {} (${output})`, async () => {
+    const { api, received } = await server(output);
+    const blob = new Blob(["x"]);
+
+    for (const body of [{ a: blob }, { a: [blob] }, { a: { b: blob } }, { deep: { b: blob } }, { a: new Uint8Array([1]) }]) {
+      await assert.rejects(api.sendBag({ body }), /binary data/);
+    }
+    await assert.rejects(api.createThing({ body: { name: "a", extra: blob } }), /binary data/);
+    assert.equal(received.length, 0);
+  });
+
+  test(`objects nested in path, header and cookie values are sent as JSON (${output})`, async () => {
+    const { api, received } = await server(output);
+
+    await api.echo({ path: { id: { a: { b: 1 } } }, headers: { "X-Filter": { c: [1] } }, cookies: { pick: [{ d: 1 }] } });
+
+    assert.equal(decodeURIComponent(received[0]!.url), '/echo/a,{"b":1}');
+    assert.equal(received[0]!.headers["x-filter"], "c,[1]");
+    assert.equal(decodeURIComponent(String(received[0]!.headers["cookie"])), 'pick={"d":1}');
+  });
+}

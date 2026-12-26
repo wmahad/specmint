@@ -183,9 +183,16 @@ fn plugins_expose_the_import_path_of_their_file() {
         ..TsOptions::default()
     };
     let output = specmint::config::OutputConfig::new("gen");
-    assert_eq!(types.import_path(&output), "./models/api");
-    assert_eq!(TsOptions::default().import_path(&output), "./types");
-    assert_eq!(FakerOptions::default().import_path(&output), "./factories");
+    assert_eq!(types.import_path(&output, "handlers.ts"), "./models/api");
+    assert_eq!(types.import_path(&output, "models/zod.ts"), "./api");
+    assert_eq!(
+        types.import_path(&output, "mocks/msw/handlers.ts"),
+        "../../models/api"
+    );
+    assert_eq!(
+        FakerOptions::default().import_path(&output, "handlers.ts"),
+        "./factories"
+    );
 }
 
 #[test]

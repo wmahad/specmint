@@ -13,7 +13,7 @@ use specmint::plugin::PluginContext;
 use specmint::write::file_in;
 use specmint_plugin_client::{
     ClientOptions, ClientReturnType, cannot_be_fetched, function_slot, options_required,
-    result_type_arguments, runtime_file, sends_body,
+    result_type_arguments, sends_body,
 };
 use specmint_plugin_ts::{
     LocalOperationTypes, OperationTypeNames, OperationTypes, SchemaTypeNames, TsOptions, TypeStyles,
@@ -723,7 +723,6 @@ pub struct HookCore<'a> {
     pub settings: HookSettings,
     pub client: ClientOptions,
     pub ts_file: String,
-    pub client_runtime: String,
     operation_types: OperationTypes<'a>,
     naming: &'a Naming,
     operations: &'a [OperationNode],
@@ -746,7 +745,6 @@ impl<'a> HookCore<'a> {
             ts_file: ts.output.path.clone(),
             styles: ts.styles()?,
             ts,
-            client_runtime: runtime_file("client.ts"),
             client,
             operation_types: OperationTypes::new(ctx.naming, ctx.spec),
             naming: ctx.naming,
