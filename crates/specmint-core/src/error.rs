@@ -20,6 +20,9 @@ pub enum Error {
     #[error("watch: {0}")]
     Watch(String),
 
+    #[error("{0}")]
+    Step(String),
+
     #[error("plugin[{plugin}]: {message}")]
     Plugin {
         plugin: &'static str,
@@ -52,6 +55,10 @@ impl Error {
 
     pub fn adapter(msg: impl Into<String>) -> Self {
         Self::Adapter(msg.into())
+    }
+
+    pub fn step(msg: impl Into<String>) -> Self {
+        Self::Step(msg.into())
     }
 
     pub fn plugin(plugin: &'static str, message: impl Into<String>) -> Self {

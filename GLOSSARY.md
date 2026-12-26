@@ -64,6 +64,14 @@ _Avoid_: diagnostic, issue, validation error
 Something in a spec worth knowing that isn't wrong, such as a `$ref` inside example data that OpenAPI treats as literal, with where in the spec it is. It is printed but never fails a run or changes an exit code.
 _Avoid_: info, hint, lint
 
+**Output pass**:
+A step run over the output folder after the files are written: the formatter (`output.format`), the linter (`output.lint`) and each `output.postGenerate` command. A dry run runs none.
+_Avoid_: hook, post-processing step
+
+**Dry run**:
+A run with `--dry-run`, which reports each file as created, changed, unchanged or removed and writes nothing.
+_Avoid_: preview, plan, check
+
 **Watched file**:
 A file whose save makes `--watch` generate again: the config file, and the spec when it is a local file.
 _Avoid_: watch target, dependency

@@ -1,0 +1,167 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "specmint generate --reporter json",
+  "type": "object",
+  "properties": {
+    "version": {
+      "$ref": "#/$defs/ReportVersion"
+    },
+    "status": {
+      "$ref": "#/$defs/RunStatus"
+    },
+    "dryRun": {
+      "type": "boolean"
+    },
+    "skipped": {
+      "type": "boolean"
+    },
+    "error": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/File"
+      }
+    },
+    "problems": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Finding"
+      }
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "notes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Finding"
+      }
+    },
+    "steps": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Step"
+      }
+    }
+  },
+  "required": [
+    "version",
+    "status",
+    "dryRun",
+    "skipped",
+    "error",
+    "files",
+    "problems",
+    "warnings",
+    "notes",
+    "steps"
+  ],
+  "$defs": {
+    "ReportVersion": {
+      "const": 1
+    },
+    "RunStatus": {
+      "type": "string",
+      "enum": [
+        "ok",
+        "error"
+      ]
+    },
+    "File": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/FileStatus"
+        }
+      },
+      "required": [
+        "path",
+        "status"
+      ],
+      "additionalProperties": false
+    },
+    "FileStatus": {
+      "type": "string",
+      "enum": [
+        "created",
+        "changed",
+        "unchanged",
+        "removed"
+      ]
+    },
+    "Finding": {
+      "type": "object",
+      "properties": {
+        "message": {
+          "type": "string"
+        },
+        "location": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "message",
+        "location"
+      ],
+      "additionalProperties": false
+    },
+    "Step": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/StepKind"
+        },
+        "name": {
+          "type": "string"
+        },
+        "command": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "detected": {
+          "type": "boolean"
+        },
+        "status": {
+          "$ref": "#/$defs/StepStatus"
+        }
+      },
+      "required": [
+        "kind",
+        "name",
+        "command",
+        "detected",
+        "status"
+      ],
+      "additionalProperties": false
+    },
+    "StepKind": {
+      "type": "string",
+      "enum": [
+        "format",
+        "lint",
+        "postGenerate"
+      ]
+    },
+    "StepStatus": {
+      "type": "string",
+      "enum": [
+        "ran",
+        "skipped"
+      ]
+    }
+  },
+  "additionalProperties": false
+}

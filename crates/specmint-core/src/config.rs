@@ -9,6 +9,7 @@ use serde::de::DeserializeOwned;
 use crate::adapter::SpecFilter;
 use crate::error::{Error, Result};
 use crate::input::Input;
+use crate::passes::Tool;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GenerateMode {
@@ -102,6 +103,129 @@ pub struct OutputConfig {
     pub default_banner: DefaultBanner,
     #[serde(default)]
     pub extension: ExtensionMap,
+    #[serde(default)]
+    pub format: FormatSetting,
+    #[serde(default)]
+    pub lint: LintSetting,
+    #[serde(default)]
+    pub post_generate: Vec<PostGenerateCommand>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ToolSetting {
+    #[default]
+    Off,
+    Auto,
+    Use(Tool),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FormatSetting(pub ToolSetting);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LintSetting(pub ToolSetting);
+
+fn tool_setting<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+    tools: &[Tool],
+) -> std::result::Result<ToolSetting, D::Error> {
+    let expected = || {
+        let names: Vec<String> = tools
+            .iter()
+            .map(|tool| format!("\"{}\"", tool.name()))
+            .collect();
+        format!("\"auto\", {} or false", names.join(", "))
+    };
+    match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::Bool(false) => Ok(ToolSetting::Off),
+        serde_json::Value::String(name) if name == "auto" => Ok(ToolSetting::Auto),
+        serde_json::Value::String(name) => tools
+            .iter()
+            .find(|tool| tool.name() == name)
+            .map(|tool| ToolSetting::Use(*tool))
+            .ok_or_else(|| {
+                serde::de::Error::custom(format!("expected {}, got {name:?}", expected()))
+            }),
+        other => Err(serde::de::Error::custom(format!(
+            "expected {}, got {other}",
+            expected()
+        ))),
+    }
+}
+
+fn tool_setting_schema(tools: &[Tool]) -> schemars::Schema {
+    let mut values: Vec<serde_json::Value> = vec!["auto".into()];
+    values.extend(tools.iter().map(|tool| tool.name().into()));
+    values.push(false.into());
+    schemars::json_schema!({ "enum": values, "default": false })
+}
+
+impl<'de> Deserialize<'de> for FormatSetting {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        tool_setting(deserializer, Tool::FORMATTERS).map(Self)
+    }
+}
+
+impl JsonSchema for FormatSetting {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "FormatSetting".into()
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        tool_setting_schema(Tool::FORMATTERS)
+    }
+}
+
+impl<'de> Deserialize<'de> for LintSetting {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        tool_setting(deserializer, Tool::LINTERS).map(Self)
+    }
+}
+
+impl JsonSchema for LintSetting {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "LintSetting".into()
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        tool_setting_schema(Tool::LINTERS)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum PostGenerateCommand {
+    Command(String),
+    Named(NamedCommand),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NamedCommand {
+    #[serde(default)]
+    pub name: Option<String>,
+    pub command: String,
+}
+
+impl PostGenerateCommand {
+    pub fn command(&self) -> &str {
+        match self {
+            Self::Command(command) | Self::Named(NamedCommand { command, .. }) => command,
+        }
+    }
+
+    pub fn label(&self) -> &str {
+        match self {
+            Self::Named(NamedCommand {
+                name: Some(name), ..
+            }) => name,
+            _ => self.command(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, JsonSchema, PartialEq, Eq)]
@@ -184,6 +308,9 @@ impl OutputConfig {
             banner_and_footer: BannerAndFooter::default(),
             default_banner: DefaultBanner::default(),
             extension: ExtensionMap::default(),
+            format: FormatSetting::default(),
+            lint: LintSetting::default(),
+            post_generate: Vec::new(),
         }
     }
 }
@@ -662,6 +789,7 @@ impl Config {
         }
         self.output.path = resolve(&self.output.path);
         self.cache.dir = resolve(&self.cache.dir);
+        self.root = Some(without_current_dir(&base));
     }
 
     pub fn spec_filter(&self) -> Result<SpecFilter> {

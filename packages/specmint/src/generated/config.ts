@@ -5,6 +5,9 @@ export type Input =
     };
 export type DefaultBanner = "simple" | "full" | false;
 export type ImportExtension = "" | ".js" | ".ts";
+export type FormatSetting = "auto" | "prettier" | "biome" | "oxfmt" | "bun" | false;
+export type LintSetting = "auto" | "eslint" | "biome" | "oxlint" | "bun" | false;
+export type PostGenerateCommand = string | NamedCommand;
 export type Validation = boolean | "strict";
 export type DiscriminatorMode = "preserve" | "propagate";
 export type CaseStyle = "PascalCase" | "CamelCase" | "SnakeCase";
@@ -131,9 +134,16 @@ export interface OutputConfig {
   footer?: string;
   defaultBanner?: DefaultBanner;
   extension?: ExtensionMap;
+  format?: FormatSetting;
+  lint?: LintSetting;
+  postGenerate?: PostGenerateCommand[];
 }
 export interface ExtensionMap {
   ".ts"?: ImportExtension;
+}
+export interface NamedCommand {
+  name?: string;
+  command: string;
 }
 export interface AdapterConfig {
   validate?: Validation;

@@ -11,6 +11,9 @@ export default defineConfig({
     defaultBanner: "simple",
     extension: { ".ts": ".js" },
     footer: "// {title} {version}, from {source}",
+    format: "auto",
+    lint: false,
+    postGenerate: [{ name: "types", command: "tsc --noEmit" }],
   },
 
   adapter: { validate: true, discriminator: "preserve" },

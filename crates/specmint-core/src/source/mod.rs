@@ -2,9 +2,11 @@ mod cache;
 mod fetch;
 mod git;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tracing::{debug, info};
 
@@ -47,6 +49,7 @@ pub struct SourceLoader {
     cache: SchemaCache,
     use_etag: bool,
     use_content_hash: bool,
+    read_only: bool,
 }
 
 impl SourceLoader {
@@ -55,7 +58,13 @@ impl SourceLoader {
             cache: SchemaCache::open(&cache_cfg.dir)?,
             use_etag: cache_cfg.use_etag,
             use_content_hash: cache_cfg.use_content_hash,
+            read_only: false,
         })
+    }
+
+    pub fn read_only(mut self, read_only: bool) -> Self {
+        self.read_only = read_only;
+        self
     }
 
     pub fn load(&self, input: &Input, force: bool) -> Result<LoadedSchema> {
@@ -97,11 +106,17 @@ impl SourceLoader {
             }
         }
         debug!(input = %input, "fetching git spec");
-        let work_dir = self.cache.dir().join("git").join(format!("{key}.fetch"));
+        let work_dir = if self.read_only {
+            std::env::temp_dir().join(format!("specmint-{key}-{}.fetch", std::process::id()))
+        } else {
+            self.cache.dir().join("git").join(format!("{key}.fetch"))
+        };
         let fetched = git::fetch(input, &work_dir)?;
         let content_hash = LoadedSchema::hash_bytes(&fetched.bytes);
         let commit_etag = fetched.commit;
-        cache.write(&fetched.bytes, &content_hash, Some(&commit_etag))?;
+        if !self.read_only {
+            cache.write(&fetched.bytes, &content_hash, Some(&commit_etag))?;
+        }
         Ok(LoadedSchema {
             bytes: fetched.bytes,
             content_hash,
@@ -160,7 +175,9 @@ impl SourceLoader {
 
     fn store_and_return(&self, bytes: Vec<u8>, etag: Option<String>) -> Result<LoadedSchema> {
         let content_hash = LoadedSchema::hash_bytes(&bytes);
-        self.cache.write(&bytes, &content_hash, etag.as_deref())?;
+        if !self.read_only {
+            self.cache.write(&bytes, &content_hash, etag.as_deref())?;
+        }
         Ok(LoadedSchema {
             bytes,
             content_hash,
@@ -202,29 +219,55 @@ impl GenerateFingerprint {
         }
     }
 
-    pub fn read_hash(&self) -> Result<Option<String>> {
+    pub fn read(&self) -> Result<Fingerprint> {
         if !self.path.exists() {
-            return Ok(None);
+            return Ok(Fingerprint::default());
         }
         let raw = std::fs::read_to_string(&self.path)?;
         let value: serde_json::Value = serde_json::from_str(&raw)?;
-        Ok(value
+        let hash = value
             .get("hash")
             .and_then(|v| v.as_str())
-            .map(str::to_owned))
+            .map(str::to_owned);
+        let files = value
+            .get("files")
+            .cloned()
+            .and_then(|files| serde_json::from_value(files).ok())
+            .unwrap_or_default();
+        Ok(Fingerprint { hash, files })
     }
 
-    pub fn write_hash(&self, hash: &str) -> Result<()> {
+    pub fn write(&self, hash: &str, files: &BTreeMap<String, FileHashes>) -> Result<()> {
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent)?;
         }
         let body = serde_json::json!({
             "hash": hash,
             "written_at": chrono_timestamp(),
+            "files": files,
         });
         std::fs::write(&self.path, serde_json::to_vec_pretty(&body)?)?;
         Ok(())
     }
+
+    pub fn remove(&self) -> Result<()> {
+        match std::fs::remove_file(&self.path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Fingerprint {
+    pub hash: Option<String>,
+    pub files: BTreeMap<String, FileHashes>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileHashes {
+    pub generated: String,
+    pub written: String,
 }
 
 fn chrono_timestamp() -> String {

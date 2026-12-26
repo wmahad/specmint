@@ -37,6 +37,7 @@ fn generate_with(input: serde_json::Value) -> (GenerateReport, BTreeMap<String, 
         plugin_filter: None,
         force: true,
         write_schema: None,
+        dry_run: false,
     })
     .unwrap();
     let files = report

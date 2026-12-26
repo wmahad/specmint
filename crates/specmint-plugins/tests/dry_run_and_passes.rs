@@ -1,0 +1,539 @@
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use tempfile::{TempDir, tempdir};
+
+use specmint::generate::{ConfigSource, GenerateOptions, GenerateReport, generate};
+use specmint::passes::{Pass, StepStatus};
+use specmint::write::FileStatus;
+
+fn fixture(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
+        "../specmint-core/tests/fixtures/{name}.openapi.yaml"
+    ))
+}
+
+fn project(output: serde_json::Value) -> TempDir {
+    let dir = tempdir().unwrap();
+    std::fs::copy(fixture("tiny"), dir.path().join("spec.yaml")).unwrap();
+    write_config(dir.path(), output);
+    dir
+}
+
+fn write_config(dir: &Path, output: serde_json::Value) {
+    let mut output_config = serde_json::json!({ "path": "gen", "clean": true });
+    if let (Some(base), Some(extra)) = (output_config.as_object_mut(), output.as_object()) {
+        base.extend(extra.clone());
+    }
+    let config = serde_json::json!({
+        "input": "spec.yaml",
+        "cache": { "dir": ".cache" },
+        "output": output_config,
+        "plugins": { "ts": true, "faker": { "seed": 2 } }
+    });
+    std::fs::write(dir.join("specmint.config.json"), config.to_string()).unwrap();
+}
+
+fn run(dir: &Path, dry_run: bool, force: bool) -> specmint::Result<GenerateReport> {
+    generate(GenerateOptions {
+        config: ConfigSource::Path(dir.join("specmint.config.json")),
+        input: None,
+        plugins: specmint_plugins::builtin(),
+        mode: None,
+        plugin_filter: None,
+        force,
+        write_schema: None,
+        dry_run,
+    })
+}
+
+fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = BTreeMap::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(next) = stack.pop() {
+        for entry in std::fs::read_dir(&next).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            if entry.file_type().unwrap().is_dir() {
+                files.insert(path.clone(), Vec::new());
+                stack.push(path);
+            } else {
+                files.insert(path.clone(), std::fs::read(&path).unwrap());
+            }
+        }
+    }
+    files
+}
+
+fn statuses(report: &GenerateReport, root: &Path) -> Vec<(String, FileStatus)> {
+    report
+        .files
+        .iter()
+        .map(|change| {
+            let path = change.path.strip_prefix(root).unwrap_or(&change.path);
+            (path.display().to_string(), change.status)
+        })
+        .collect()
+}
+
+#[test]
+fn a_dry_run_on_a_fresh_folder_lists_every_file_as_created_and_writes_nothing() {
+    let dir = project(serde_json::json!({ "format": "prettier", "postGenerate": ["tsc"] }));
+    let before = snapshot(dir.path());
+
+    let report = run(dir.path(), true, false).unwrap();
+
+    assert_eq!(snapshot(dir.path()), before, "a dry run writes nothing");
+    assert!(report.dry_run);
+    assert!(report.written.is_empty());
+    let root = dir.path().join("specmint.config.json");
+    let root = root.parent().unwrap();
+    assert_eq!(
+        statuses(&report, root),
+        [
+            ("gen/types.ts".to_string(), FileStatus::Created),
+            ("gen/factories.ts".to_string(), FileStatus::Created),
+        ]
+    );
+    let steps: Vec<(Pass, &str, StepStatus)> = report
+        .steps
+        .iter()
+        .map(|step| (step.pass, step.name.as_str(), step.status.clone()))
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            (Pass::Format, "prettier", StepStatus::Skipped),
+            (Pass::PostGenerate, "tsc", StepStatus::Skipped),
+        ]
+    );
+}
+
+#[test]
+fn a_dry_run_on_an_existing_folder_lists_changed_removed_and_unchanged_files() {
+    let dir = project(serde_json::json!({}));
+    run(dir.path(), false, false).unwrap();
+    let gen_dir = dir.path().join("gen");
+    std::fs::write(gen_dir.join("stale.ts"), "export {};\n").unwrap();
+    std::fs::create_dir_all(gen_dir.join("old")).unwrap();
+    std::fs::write(gen_dir.join("old/nested.ts"), "export {};\n").unwrap();
+    std::fs::write(gen_dir.join(".gitkeep"), "").unwrap();
+    let edited = std::fs::read_to_string(gen_dir.join("types.ts")).unwrap() + "// edited\n";
+    std::fs::write(gen_dir.join("types.ts"), edited).unwrap();
+    let before = snapshot(dir.path());
+
+    let report = run(dir.path(), true, false).unwrap();
+
+    assert_eq!(snapshot(dir.path()), before, "a dry run writes nothing");
+    assert!(!report.skipped);
+    assert_eq!(
+        statuses(&report, dir.path()),
+        [
+            ("gen/types.ts".to_string(), FileStatus::Changed),
+            ("gen/factories.ts".to_string(), FileStatus::Unchanged),
+            ("gen/old/nested.ts".to_string(), FileStatus::Removed),
+            ("gen/stale.ts".to_string(), FileStatus::Removed),
+        ]
+    );
+    assert_eq!(
+        report.plan_lines(),
+        [
+            format!("changed {}", gen_dir.join("types.ts").display()),
+            format!("removed {}", gen_dir.join("old/nested.ts").display()),
+            format!("removed {}", gen_dir.join("stale.ts").display()),
+        ]
+    );
+    assert_eq!(
+        report.dry_run_summary(),
+        "specmint: dry run, 0 created, 1 changed, 2 removed, 1 unchanged; nothing was written"
+    );
+}
+
+#[test]
+fn a_dry_run_after_an_unchanged_run_is_skipped_and_lists_every_file_unchanged() {
+    let dir = project(serde_json::json!({}));
+    run(dir.path(), false, false).unwrap();
+
+    let report = run(dir.path(), true, false).unwrap();
+
+    assert!(report.skipped && report.dry_run);
+    assert!(report.written.is_empty());
+    assert!(
+        report
+            .files
+            .iter()
+            .all(|change| change.status == FileStatus::Unchanged)
+    );
+}
+
+#[test]
+fn a_dry_run_after_a_spec_change_lists_the_changed_file() {
+    let dir = project(serde_json::json!({}));
+    run(dir.path(), false, false).unwrap();
+    let spec = std::fs::read_to_string(dir.path().join("spec.yaml")).unwrap();
+    std::fs::write(
+        dir.path().join("spec.yaml"),
+        spec.replace("name: limit", "name: maxItems"),
+    )
+    .unwrap();
+
+    let report = run(dir.path(), true, false).unwrap();
+
+    assert_eq!(
+        statuses(&report, dir.path()),
+        [
+            ("gen/types.ts".to_string(), FileStatus::Changed),
+            ("gen/factories.ts".to_string(), FileStatus::Unchanged),
+        ]
+    );
+}
+
+#[test]
+fn a_hand_edited_output_is_generated_again_instead_of_skipped() {
+    let dir = project(serde_json::json!({}));
+    run(dir.path(), false, false).unwrap();
+    let types = dir.path().join("gen/types.ts");
+    let original = std::fs::read_to_string(&types).unwrap();
+    std::fs::write(&types, "export {};\n").unwrap();
+
+    let report = run(dir.path(), false, false).unwrap();
+
+    assert!(!report.skipped);
+    assert_eq!(std::fs::read_to_string(&types).unwrap(), original);
+}
+
+#[test]
+fn the_json_report_carries_files_findings_and_steps_with_a_version() {
+    let dir = project(serde_json::json!({}));
+    let report = run(dir.path(), true, false).unwrap();
+
+    let json: serde_json::Value = serde_json::from_str(&report.json()).unwrap();
+
+    assert_eq!(json["version"], 1);
+    assert_eq!(json["status"], "ok");
+    assert_eq!(json["dryRun"], true);
+    assert_eq!(json["skipped"], false);
+    assert_eq!(json["error"], serde_json::Value::Null);
+    assert_eq!(json["files"][0]["status"], "created");
+    assert!(
+        json["files"][0]["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("types.ts")
+    );
+    for key in ["problems", "warnings", "notes", "steps"] {
+        assert!(json[key].is_array(), "{key}");
+    }
+    let error: serde_json::Value =
+        serde_json::from_str(&specmint::report::error_json("boom", false)).unwrap();
+    assert_eq!(error["status"], "error");
+    assert_eq!(error["error"], "boom");
+}
+
+#[test]
+fn write_schema_cannot_be_combined_with_a_dry_run() {
+    let dir = project(serde_json::json!({}));
+    let err = generate(GenerateOptions {
+        config: ConfigSource::Path(dir.path().join("specmint.config.json")),
+        input: None,
+        plugins: specmint_plugins::builtin(),
+        mode: None,
+        plugin_filter: None,
+        force: false,
+        write_schema: Some(dir.path().join("schema.yaml")),
+        dry_run: true,
+    })
+    .unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "config: --write-schema writes a file, so it can't be used with --dry-run"
+    );
+}
+
+#[test]
+fn an_unknown_formatter_or_linter_is_a_config_error_naming_the_allowed_values() {
+    let dir = project(serde_json::json!({ "format": "rome" }));
+    let err = run(dir.path(), false, false).unwrap_err().to_string();
+    assert!(
+        err.contains(
+            r#"expected "auto", "prettier", "biome", "oxfmt", "bun" or false, got "rome""#
+        ),
+        "{err}"
+    );
+
+    write_config(dir.path(), serde_json::json!({ "lint": true }));
+    let err = run(dir.path(), false, false).unwrap_err().to_string();
+    assert!(
+        err.contains(r#"expected "auto", "eslint", "biome", "oxlint", "bun" or false, got true"#),
+        "{err}"
+    );
+}
+
+#[cfg(unix)]
+mod tools {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    fn fake_bin(dir: &Path, name: &str) {
+        let bin = dir.join("node_modules/.bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let script = bin.join(name);
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\necho \"{name} $*\" >> tools.log\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn log(dir: &Path) -> String {
+        std::fs::read_to_string(dir.join("tools.log")).unwrap_or_default()
+    }
+
+    #[test]
+    fn a_named_formatter_and_linter_run_on_the_output_folder_from_the_project_root() {
+        let dir = project(serde_json::json!({ "format": "prettier", "lint": "eslint" }));
+        fake_bin(dir.path(), "prettier");
+        fake_bin(dir.path(), "eslint");
+
+        let report = run(dir.path(), false, false).unwrap();
+
+        assert_eq!(
+            log(dir.path()),
+            "prettier --ignore-unknown --write gen\neslint gen --fix\n"
+        );
+        assert_eq!(
+            report.step_lines(),
+            [
+                "specmint: formatted with prettier",
+                "specmint: linted with eslint"
+            ]
+        );
+    }
+
+    #[test]
+    fn auto_picks_the_first_tool_the_project_uses_in_kubbs_order() {
+        let dir = project(serde_json::json!({ "format": "auto", "lint": "auto" }));
+        for tool in ["prettier", "biome", "oxfmt", "oxlint", "eslint"] {
+            fake_bin(dir.path(), tool);
+        }
+        std::fs::write(dir.path().join(".prettierrc"), "{}").unwrap();
+        std::fs::write(
+            dir.path().join("package.json"),
+            r#"{"devDependencies":{"@biomejs/biome":"2.0.0","eslint":"9.0.0"}}"#,
+        )
+        .unwrap();
+
+        let report = run(dir.path(), false, false).unwrap();
+
+        assert_eq!(
+            log(dir.path()),
+            "biome format --write gen\nbiome lint --fix gen\n"
+        );
+        assert!(report.steps.iter().all(|step| step.detected));
+        assert_eq!(
+            report.step_lines()[0],
+            "specmint: formatted with biome (auto)"
+        );
+    }
+
+    #[test]
+    fn auto_reads_each_tools_config_files_and_package_json_keys() {
+        for (file, contents, format, lint) in [
+            (".oxfmtrc.json", "{}", "oxfmt gen\n", ""),
+            (
+                "biome.jsonc",
+                "{}",
+                "biome format --write gen\n",
+                "biome lint --fix gen\n",
+            ),
+            (
+                "prettier.config.mjs",
+                "",
+                "prettier --ignore-unknown --write gen\n",
+                "",
+            ),
+            (".oxlintrc.json", "{}", "", "oxlint --fix --no-ignore gen\n"),
+            ("eslint.config.js", "", "", "eslint gen --fix\n"),
+            (
+                "package.json",
+                r#"{"prettier":{}}"#,
+                "prettier --ignore-unknown --write gen\n",
+                "",
+            ),
+            (
+                "package.json",
+                r#"{"eslintConfig":{}}"#,
+                "",
+                "eslint gen --fix\n",
+            ),
+        ] {
+            let dir = project(serde_json::json!({ "format": "auto", "lint": "auto" }));
+            for tool in ["prettier", "biome", "oxfmt", "oxlint", "eslint"] {
+                fake_bin(dir.path(), tool);
+            }
+            std::fs::write(dir.path().join(file), contents).unwrap();
+
+            run(dir.path(), false, false).unwrap();
+
+            assert_eq!(
+                log(dir.path()),
+                format!("{format}{lint}"),
+                "{file} {contents}"
+            );
+        }
+    }
+
+    #[test]
+    fn auto_warns_when_the_project_uses_no_tool_or_has_not_installed_it() {
+        let dir = project(serde_json::json!({ "format": "auto" }));
+        let report = run(dir.path(), false, false).unwrap();
+        assert!(report.steps.is_empty());
+        assert_eq!(report.warnings.len(), 1);
+        assert!(
+            report.warnings[0].starts_with(
+                r#"output.format is "auto" but the project uses none of oxfmt, biome, prettier"#
+            ),
+            "{}",
+            report.warnings[0]
+        );
+
+        std::fs::write(
+            dir.path().join("package.json"),
+            r#"{"devDependencies":{"oxfmt":"0.1.0"}}"#,
+        )
+        .unwrap();
+        let report = run(dir.path(), false, true).unwrap();
+        assert!(
+            report.warnings[0].starts_with(
+                r#"output.format is "auto" and the project uses oxfmt, but no node_modules/.bin or PATH has it"#
+            ),
+            "{}",
+            report.warnings[0]
+        );
+    }
+
+    #[test]
+    fn a_named_tool_that_is_not_installed_fails_the_run() {
+        let dir = project(serde_json::json!({ "lint": "oxlint" }));
+        let path = std::env::var_os("PATH");
+        let err = run(dir.path(), false, false).unwrap_err().to_string();
+        if which_in(path, "oxlint") {
+            return;
+        }
+        assert!(
+            err.starts_with(
+                "output.lint: oxlint is not installed: there is no node_modules/.bin/oxlint in "
+            ),
+            "{err}"
+        );
+    }
+
+    fn which_in(path: Option<std::ffi::OsString>, name: &str) -> bool {
+        path.is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(name).is_file()))
+    }
+
+    #[test]
+    fn post_generate_commands_run_in_order_from_the_project_root() {
+        let dir = project(serde_json::json!({
+            "postGenerate": [
+                "sh -c \"echo first >> post.log\"",
+                { "name": "second", "command": "sh -c 'echo second >> post.log'" }
+            ]
+        }));
+
+        let report = run(dir.path(), false, false).unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("post.log")).unwrap(),
+            "first\nsecond\n"
+        );
+        assert_eq!(
+            report.step_lines(),
+            [
+                "specmint: ran sh -c \"echo first >> post.log\"",
+                "specmint: ran second"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_failing_post_generate_command_fails_the_run_with_its_output_and_runs_again_next_time() {
+        let dir = project(serde_json::json!({
+            "postGenerate": ["sh -c \"echo out; echo broken >&2; exit 3\""]
+        }));
+
+        let err = run(dir.path(), false, false).unwrap_err().to_string();
+
+        assert_eq!(
+            err,
+            "output.postGenerate: `sh -c \"echo out; echo broken >&2; exit 3\"` exited with code 3:\nout\nbroken"
+        );
+        let again = run(dir.path(), false, false).unwrap_err().to_string();
+        assert_eq!(
+            again, err,
+            "a failed run is not recorded as done, so it is not skipped"
+        );
+    }
+
+    #[test]
+    fn a_post_generate_command_that_does_not_exist_fails_the_run() {
+        let dir = project(serde_json::json!({ "postGenerate": ["specmint-no-such-tool --x"] }));
+        let err = run(dir.path(), false, false).unwrap_err().to_string();
+        assert_eq!(
+            err,
+            "output.postGenerate: `specmint-no-such-tool --x` failed: specmint-no-such-tool is not in node_modules/.bin or on the PATH"
+        );
+    }
+
+    #[test]
+    fn a_dry_run_runs_no_formatter_linter_or_post_generate_command() {
+        let dir = project(serde_json::json!({
+            "format": "prettier",
+            "lint": "auto",
+            "postGenerate": ["sh -c \"echo ran >> post.log\""]
+        }));
+        fake_bin(dir.path(), "prettier");
+
+        let report = run(dir.path(), true, false).unwrap();
+
+        assert_eq!(log(dir.path()), "");
+        assert!(!dir.path().join("post.log").exists());
+        assert_eq!(
+            report.step_lines(),
+            [
+                "specmint: dry run, output.format not run",
+                "specmint: dry run, output.lint not run",
+                "specmint: dry run, output.postGenerate not run (`sh -c \"echo ran >> post.log\"`)"
+            ]
+        );
+    }
+
+    #[test]
+    fn formatted_output_is_unchanged_in_the_next_dry_run() {
+        let dir = project(serde_json::json!({ "format": "prettier" }));
+        let bin = dir.path().join("node_modules/.bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let script = bin.join("prettier");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nfor f in gen/*.ts; do echo '// formatted' >> \"$f\"; done\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        run(dir.path(), false, false).unwrap();
+
+        let report = run(dir.path(), true, true).unwrap();
+
+        assert!(!report.skipped);
+        assert!(
+            report
+                .files
+                .iter()
+                .all(|change| change.status == FileStatus::Unchanged),
+            "{:?}",
+            report.files
+        );
+    }
+}
