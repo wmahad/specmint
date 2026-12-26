@@ -1267,3 +1267,29 @@ components:
         ]
     );
 }
+
+#[test]
+fn a_type_list_checks_each_type_with_its_own_keywords() {
+    let yaml = r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:
+    Nulls: { type: array, items: { type: ["null"] } }
+    Several: { type: [string, integer, "null"], minLength: 2, minimum: 5 }
+    Mixed:
+      type: [object, array]
+      properties: { name: { type: string } }
+      items: { type: string }
+      maxItems: 3
+"##;
+    let zod = one_file(&ZodPlugin, &spec(yaml), &config(json!({})));
+    for expected in [
+        "z.array(z.null())",
+        "z.union([z.string().min(2), z.int().min(5)]).nullable()",
+        "z.array(z.string()).max(3)",
+    ] {
+        assert!(zod.contains(expected), "missing {expected:?}:\n{zod}");
+    }
+}
