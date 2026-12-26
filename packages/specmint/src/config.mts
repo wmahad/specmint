@@ -34,6 +34,21 @@ type NeedsTs<Plugin extends string> =
 type NeedsClient<Plugin extends string> =
   `plugin[${Plugin}]: needs the \`client\` plugin, which is off. Switch on \`client\`.`;
 
+type ClientReturnTypeOf<P> = "client" extends keyof P
+  ? P["client" & keyof P] extends { returnType: "data" }
+    ? "data"
+    : "result"
+  : "result";
+
+type HookReturnTypeOf<P, Name extends string> = Name extends keyof P
+  ? P[Name] extends { returnType: "full" }
+    ? "full"
+    : "data"
+  : "data";
+
+type FullNeedsClientResult<Plugin extends string> =
+  `config: plugins.${Plugin}.returnType \`full\` needs the client's whole result, but plugins.client.returnType is \`data\`, which resolves to the body alone. Set plugins.client.returnType to \`full\` or \`plain\`, or plugins.${Plugin}.returnType to \`data\`.`;
+
 type MswNeedsFaker =
   'plugin[msw]: needs the `faker` plugin, which is off. Switch on `faker`, or set plugins.msw.parser to "data".';
 
@@ -51,7 +66,9 @@ export type PluginDependencyError<C> =
               ? NeedsTs<"reactQuery">
               : [IsOn<P, "reactQuery">, IsOn<P, "client">] extends [true, false]
                 ? NeedsClient<"reactQuery">
-                : never
+                : [IsOn<P, "reactQuery">, HookReturnTypeOf<P, "reactQuery">, ClientReturnTypeOf<P>] extends [true, "full", "data"]
+                  ? FullNeedsClientResult<"reactQuery">
+                  : never
     : never;
 
 type KnownPlugins = NonNullable<Config["plugins"]>;

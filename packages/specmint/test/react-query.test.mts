@@ -22,27 +22,82 @@ function tsFiles(root: string): string[] {
     .map((file) => path.join(root, file));
 }
 
-function generate(output: string, hooks: boolean): void {
+const pagesSpec = `
+openapi: 3.0.3
+info: { title: pages, version: "1" }
+paths:
+  /pets:
+    get:
+      operationId: listPets
+      parameters:
+        - { name: cursor, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer } }
+      responses:
+        "200": { description: ok, content: { application/json: { schema: { $ref: "#/components/schemas/PetPage" } } } }
+  /tags:
+    get:
+      operationId: listTags
+      parameters: [{ name: page, in: query, schema: { type: integer } }]
+      responses:
+        "200": { description: ok, content: { application/json: { schema: { type: array, items: { type: string } } } } }
+  /summary:
+    get:
+      operationId: getSummary
+      parameters: [{ name: page, in: query, schema: { type: integer } }]
+      responses:
+        "200": { description: ok, content: { application/json: { schema: { type: object, properties: { total: { type: integer } } } } } }
+components:
+  schemas:
+    PetPage:
+      type: object
+      required: [items, meta]
+      properties:
+        items: { type: array, items: { type: string } }
+        meta:
+          type: object
+          properties:
+            next: { type: string, nullable: true }
+`;
+
+function generateWith(output: string, input: string, plugins: Record<string, unknown>): string {
   const config = `${output}.config.json`;
   writeFileSync(
     path.join(dir, config),
     JSON.stringify({
-      input: "petstore.yaml",
+      input,
       output: { path: output, extension: { ".ts": ".ts" }, defaultBanner: false },
-      plugins: { ts: true, client: { baseURL: "https://petstore.test/api" }, reactQuery: { hooks } },
+      plugins: { ts: true, client: { baseURL: "https://petstore.test/api" }, ...plugins },
     }),
   );
   const generated = spawnSync(process.execPath, [cli, "--config", config, "--force"], { cwd: dir, encoding: "utf8" });
   assert.equal(generated.status, 0, generated.stderr);
-  assert.doesNotMatch(generated.stderr, /reactQuery|warn/i);
+  return generated.stderr;
 }
+
+function generate(output: string, input: string, reactQuery: Record<string, unknown>, client: Record<string, unknown> = {}): void {
+  const stderr = generateWith(output, input, {
+    client: { baseURL: "https://petstore.test/api", ...client },
+    reactQuery,
+  });
+  assert.doesNotMatch(stderr, /reactQuery|warn/i);
+}
+
+let countedWarnings = "";
 
 before(() => {
   copyFileSync(petstore, path.join(dir, "petstore.yaml"));
+  writeFileSync(path.join(dir, "pages.yaml"), pagesSpec);
   symlinkSync(path.join(packageDir, "node_modules"), path.join(dir, "node_modules"), "dir");
   writeFileSync(path.join(dir, "package.json"), JSON.stringify({ type: "module" }));
-  generate("gen", true);
-  generate("factories", false);
+  generate("gen", "petstore.yaml", { hooks: true, suspense: {} });
+  generate("factories", "petstore.yaml", { hooks: false });
+  generate("full", "petstore.yaml", { hooks: true, suspense: true, returnType: "full" });
+  generate("paged", "pages.yaml", {
+    hooks: true,
+    suspense: true,
+    infinite: { queryParam: "cursor", initialPageParam: null, nextParam: "meta.next" },
+  });
+  countedWarnings = generateWith("counted", "pages.yaml", { reactQuery: { hooks: true, infinite: { queryParam: "page" } } });
 });
 
 const hookCallSite = `
@@ -131,7 +186,7 @@ export function Component(): void {
 }
 `;
 
-function typeCheck(check: string, root: string): void {
+function typeCheck(check: string, ...roots: string[]): void {
   const result = spawnSync(
     tsc,
     [
@@ -149,7 +204,7 @@ function typeCheck(check: string, root: string): void {
       "--pretty", "false",
       "--types", "",
       check,
-      ...tsFiles(path.join(dir, root)),
+      ...roots.flatMap((root) => tsFiles(path.join(dir, root))),
     ],
     { cwd: dir, encoding: "utf8" },
   );
@@ -157,11 +212,99 @@ function typeCheck(check: string, root: string): void {
   assert.equal(result.status, 0);
 }
 
+const fullCallSite = `
+import { QueryClient, useQuery } from "@tanstack/react-query";
+import { getPetByIdQueryOptions, useAddPet, useGetPetByIdSuspense, useLoginUser } from "./full/hooks/index.ts";
+import type { AddPetStatus200, Pet } from "./full/types.ts";
+
+export function Component(): void {
+  const login = useLoginUser({ query: { username: "a", password: "b" } });
+  const status: 200 | undefined = login.data?.status;
+  const limit: string | null | undefined = login.data?.headers.get("X-Rate-Limit");
+  const token: string | undefined = login.data?.data;
+  const response: Response | undefined = login.data?.response;
+
+  const pet = useGetPetByIdSuspense({ path: { petId: 1 } });
+  const body: Pet | string = pet.data.data;
+  const contentType: "application/json" | "application/xml" = pet.data.contentType;
+
+  const selected = useQuery({ ...getPetByIdQueryOptions({ path: { petId: 1 } }), select: (result) => result.status });
+  const code: 200 | undefined = selected.data;
+
+  const add = useAddPet({ mutation: { client: new QueryClient() } });
+  const added: AddPetStatus200 | undefined = add.data?.data;
+
+  // @ts-expect-error
+  const bare: Pet | string | undefined = useLoginUser().data;
+
+  void [status, limit, token, response, body, contentType, code, added, bare];
+}
+`;
+
+const pagedCallSite = `
+import { useInfiniteQuery, useSuspenseInfiniteQuery } from "@tanstack/react-query";
+import {
+  listPetsInfiniteQueryKey,
+  listPetsInfiniteQueryOptions,
+  useListPetsInfinite,
+  useListPetsSuspense,
+  useListPetsSuspenseInfinite,
+  type ListPetsInfiniteQueryKey,
+} from "./paged/hooks/index.ts";
+import { useListTagsInfinite } from "./counted/hooks/index.ts";
+import type { PetPage } from "./paged/types.ts";
+
+export function Component(): void {
+  const infinite = useListPetsInfinite({ query: { limit: 2 } });
+  const pages: PetPage[] | undefined = infinite.data?.pages;
+  const cursors: (string | null)[] | undefined = infinite.data?.pageParams;
+  void infinite.fetchNextPage();
+
+  const factory = useInfiniteQuery(listPetsInfiniteQueryOptions());
+  const factoryPages: PetPage[] | undefined = factory.data?.pages;
+  const suspended = useSuspenseInfiniteQuery(listPetsInfiniteQueryOptions({ query: { limit: 1 } }));
+  const suspendedPages: PetPage[] = suspended.data.pages;
+  const hook = useListPetsSuspenseInfinite({}, { query: { select: (data) => data.pages.flatMap((page) => page.items) } });
+  const items: string[] = hook.data;
+  const plain: PetPage = useListPetsSuspense().data;
+
+  const key: ListPetsInfiniteQueryKey = listPetsInfiniteQueryKey({ query: { limit: 2 } });
+  const marked: true = key[0].infinite;
+
+  const counted = useListTagsInfinite();
+  const tags: string[][] | undefined = counted.data?.pages;
+  const numbers: number[] | undefined = counted.data?.pageParams;
+
+  // @ts-expect-error
+  useListPetsInfinite({ query: { cursor: 1 } });
+
+  void [pages, cursors, factoryPages, suspendedPages, items, plain, marked, tags, numbers];
+}
+`;
+
 test("generated Petstore factories and hooks type-check against TanStack Query v5 under tsc --strict", () => {
   writeFileSync(path.join(dir, "hooks.mts"), hookCallSite);
   writeFileSync(path.join(dir, "factories.mts"), factoryCallSite);
   typeCheck("hooks.mts", "gen");
   typeCheck("factories.mts", "factories");
+});
+
+test("full-result hooks expose status and headers and type-check under tsc --strict", () => {
+  writeFileSync(path.join(dir, "full.mts"), fullCallSite);
+  typeCheck("full.mts", "full");
+});
+
+test("infinite and suspense factories and hooks type-check under tsc --strict", () => {
+  writeFileSync(path.join(dir, "paged.mts"), pagedCallSite);
+  typeCheck("paged.mts", "paged", "counted");
+});
+
+test("counting pages of a response that is not an array is a warning", () => {
+  assert.match(
+    countedWarnings,
+    /^warning: getSummary: the default infinite page params stop at an empty array, but its response is not an array/m,
+  );
+  assert.doesNotMatch(countedWarnings, /listTags/);
 });
 
 test("without hooks only the key helpers and factories are written", () => {
@@ -183,31 +326,48 @@ type Api = {
   seen: Seen[];
 };
 
-async function api(): Promise<Api> {
-  GlobalRegistrator.register({ url: "https://app.test/" });
-  after(() => GlobalRegistrator.unregister());
+let registered = false;
+after(async () => {
+  if (registered) await GlobalRegistrator.unregister();
+});
+
+function respond(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
+}
+
+async function api(root = "gen", route?: (request: Request) => Response): Promise<Api> {
+  if (!registered) {
+    GlobalRegistrator.register({ url: "https://app.test/" });
+    registered = true;
+  }
   const seen: Seen[] = [];
   globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const request = new Request(input, init);
     const body = await request.text();
     seen.push({ method: request.method, url: request.url, body });
+    if (route) return route(request);
     if (request.url.endsWith("/pet/2")) {
-      return new Response(JSON.stringify({ code: 404, message: "no pet 2" }), { status: 404, headers: { "content-type": "application/json" } });
+      return respond({ code: 404, message: "no pet 2" }, 404);
     }
     const pet = request.method === "POST" ? { id: 7, ...JSON.parse(body) } : { id: 1, name: "Rex", photoUrls: [] };
-    return new Response(JSON.stringify(pet), { status: 200, headers: { "content-type": "application/json" } });
+    return respond(pet, 200, { "x-rate-limit": "100" });
   };
-  const hooks = await import(pathToFileURL(path.join(dir, "gen", "hooks", "index.ts")).href);
+  const hooks = await import(pathToFileURL(path.join(dir, root, "hooks", "index.ts")).href);
   const query = await import("@tanstack/react-query");
   const react = await import("react");
   const testing = await import("@testing-library/react");
   return { hooks, query, react, testing, seen };
 }
 
+function wrapperFor({ query, react }: Api, client: InstanceType<Api["query"]["QueryClient"]>) {
+  return ({ children }: { children: unknown }) => react.createElement(query.QueryClientProvider, { client }, children as never);
+}
+
 test("useQuery, useMutation and the generated hooks fetch through the client in a React test", async () => {
-  const { hooks, query, react, testing, seen } = await api();
+  const context = await api();
+  const { hooks, query, testing, seen } = context;
   const client = new query.QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
-  const wrapper = ({ children }: { children: unknown }) => react.createElement(query.QueryClientProvider, { client }, children as never);
+  const wrapper = wrapperFor(context, client);
 
   const factoryQuery = testing.renderHook(() => query.useQuery(hooks.getPetByIdQueryOptions({ path: { petId: 1 } })), { wrapper });
   await testing.waitFor(() => assert.equal(factoryQuery.result.current.isSuccess, true));
@@ -266,5 +426,109 @@ test("useQuery, useMutation and the generated hooks fetch through the client in 
       'POST https://petstore.test/api/pet {"name":"Bo","photoUrls":[]}',
     ],
   );
+  client.clear();
+});
+
+test("a suspense hook suspends until its query resolves inside a Suspense boundary", async () => {
+  const context = await api();
+  const { hooks, query, react, testing } = context;
+  const client = new query.QueryClient({ defaultOptions: { queries: { retry: false } } });
+  function Pet() {
+    const { data, queryKey } = hooks.useGetPetByIdSuspense({ path: { petId: 1 } });
+    return react.createElement("p", null, `${data.name} ${JSON.stringify(queryKey)}`);
+  }
+  const view = testing.render(
+    react.createElement(
+      query.QueryClientProvider,
+      { client },
+      react.createElement(react.Suspense, { fallback: react.createElement("p", null, "loading") }, react.createElement(Pet)),
+    ),
+  );
+  assert.ok(view.getByText("loading"));
+  assert.ok(await view.findByText('Rex [{"url":"/pet/:petId","params":{"petId":1}}]'));
+  view.unmount();
+  client.clear();
+});
+
+test("an infinite hook pages through a cursor read from the response", async () => {
+  const pages: Record<string, { items: string[]; meta: { next: string | null } }> = {
+    "": { items: ["a", "b"], meta: { next: "c2" } },
+    c2: { items: ["c", "d"], meta: { next: "c3" } },
+    c3: { items: ["e"], meta: { next: null } },
+  };
+  const context = await api("paged", (request) => respond(pages[new URL(request.url).searchParams.get("cursor") ?? ""]));
+  const { hooks, query, testing, seen } = context;
+  const client = new query.QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = wrapperFor(context, client);
+
+  const paged = testing.renderHook(() => hooks.useListPetsInfinite({ query: { limit: 2 } }), { wrapper });
+  await testing.waitFor(() => assert.equal(paged.result.current.isSuccess, true));
+  assert.equal(paged.result.current.hasNextPage, true);
+  await testing.act(() => paged.result.current.fetchNextPage());
+  await testing.act(() => paged.result.current.fetchNextPage());
+  await testing.waitFor(() => assert.equal(paged.result.current.data.pages.length, 3));
+  assert.equal(paged.result.current.hasNextPage, false);
+  assert.deepEqual(
+    paged.result.current.data.pages.flatMap((page: { items: string[] }) => page.items),
+    ["a", "b", "c", "d", "e"],
+  );
+  assert.deepEqual(paged.result.current.data.pageParams, [null, "c2", "c3"]);
+  assert.deepEqual(paged.result.current.queryKey, [{ url: "/pets", infinite: true }, { limit: 2 }]);
+  assert.deepEqual(
+    seen.map(({ url }) => url),
+    [
+      "https://petstore.test/api/pets?limit=2",
+      "https://petstore.test/api/pets?limit=2&cursor=c2",
+      "https://petstore.test/api/pets?limit=2&cursor=c3",
+    ],
+  );
+  client.clear();
+});
+
+test("an infinite hook counts pages until an empty one by default", async () => {
+  const tags = [["a", "b"], ["c"], []];
+  const context = await api("counted", (request) => respond(tags[Number(new URL(request.url).searchParams.get("page"))] ?? []));
+  const { hooks, query, testing, seen } = context;
+  const client = new query.QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = wrapperFor(context, client);
+
+  const counted = testing.renderHook(() => hooks.useListTagsInfinite(), { wrapper });
+  await testing.waitFor(() => assert.equal(counted.result.current.isSuccess, true));
+  assert.deepEqual(counted.result.current.data.pages, [["a", "b"]]);
+  assert.equal(counted.result.current.hasNextPage, true);
+  await testing.act(() => counted.result.current.fetchNextPage());
+  await testing.act(() => counted.result.current.fetchNextPage());
+  await testing.waitFor(() => assert.equal(counted.result.current.data.pages.length, 3));
+  assert.equal(counted.result.current.hasNextPage, false);
+  assert.equal(counted.result.current.hasPreviousPage, false);
+  assert.deepEqual(counted.result.current.data.pages, [["a", "b"], ["c"], []]);
+  assert.deepEqual(counted.result.current.data.pageParams, [0, 1, 2]);
+  assert.deepEqual(
+    seen.map(({ url }) => url),
+    ["https://petstore.test/api/tags?page=0", "https://petstore.test/api/tags?page=1", "https://petstore.test/api/tags?page=2"],
+  );
+  client.clear();
+});
+
+test("full-result hooks resolve to the status, headers and body", async () => {
+  const context = await api("full");
+  const { hooks, query, testing } = context;
+  const client = new query.QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = wrapperFor(context, client);
+
+  const login = testing.renderHook(() => hooks.useLoginUser({ query: { username: "a", password: "b" } }), { wrapper });
+  await testing.waitFor(() => assert.equal(login.result.current.isSuccess, true));
+  assert.equal(login.result.current.data.status, 200);
+  assert.equal(login.result.current.data.headers.get("X-Rate-Limit"), "100");
+  assert.ok(login.result.current.data.response instanceof Response);
+
+  const missing = testing.renderHook(() => hooks.useGetPetById({ path: { petId: 2 } }), { wrapper });
+  await testing.waitFor(() => assert.equal(missing.result.current.isError, true));
+  assert.equal(missing.result.current.error.status, 404);
+
+  const added = testing.renderHook(() => hooks.useAddPet(), { wrapper });
+  const result = await testing.act(() => added.result.current.mutateAsync({ body: { name: "Ada", photoUrls: [] } }));
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.data, { id: 7, name: "Ada", photoUrls: [] });
   client.clear();
 });

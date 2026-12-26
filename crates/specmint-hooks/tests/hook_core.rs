@@ -1,8 +1,11 @@
+use serde_json::json;
 use specmint::testing::spec;
 use specmint_hooks::{
-    HookKind, HookNames, HookSettings, MethodGroupOptions, MethodGroupSetting, Skip, skip_reason,
-    streaming_media_type,
+    HookKind, HookNames, HookReturnType, HookSettings, Infinite, InfiniteOptions, InfiniteSetting,
+    MethodGroupOptions, MethodGroupSetting, MutationNames, ParamPath, QueryNames, QueryVariant,
+    Skip, SuspenseSetting, check_return_type, skip_reason, streaming_media_type,
 };
+use specmint_plugin_client::ClientReturnType;
 
 const SPEC: &str = r##"
 openapi: 3.0.3
@@ -116,17 +119,48 @@ fn a_streamed_success_response_marks_an_operation_as_streaming() {
 
 #[test]
 fn names_follow_kubb_and_share_one_dedupe_suffix() {
+    let names = HookNames::new("get_pet-by id", "_2");
+    assert_eq!(names.file, "getPetById_2");
     assert_eq!(
-        HookNames::new("get_pet-by id", "_2"),
-        HookNames {
-            file: "getPetById_2".into(),
+        names.mutation,
+        MutationNames {
             hook: "useGetPetById_2".into(),
-            query_key: "getPetById_2QueryKey".into(),
-            query_key_type: "GetPetById_2QueryKey".into(),
-            query_options: "getPetById_2QueryOptions".into(),
-            mutation_key: "getPetById_2MutationKey".into(),
-            mutation_options: "getPetById_2MutationOptions".into(),
+            key: "getPetById_2MutationKey".into(),
+            options: "getPetById_2MutationOptions".into(),
         }
+    );
+    let queries: Vec<&QueryNames> = QueryVariant::ALL
+        .iter()
+        .map(|variant| names.query(*variant))
+        .collect();
+    assert_eq!(
+        queries,
+        [
+            &QueryNames {
+                hook: "useGetPetById_2".into(),
+                key: "getPetById_2QueryKey".into(),
+                key_type: "GetPetById_2QueryKey".into(),
+                options: "getPetById_2QueryOptions".into(),
+            },
+            &QueryNames {
+                hook: "useGetPetById_2Suspense".into(),
+                key: "getPetById_2SuspenseQueryKey".into(),
+                key_type: "GetPetById_2SuspenseQueryKey".into(),
+                options: "getPetById_2SuspenseQueryOptions".into(),
+            },
+            &QueryNames {
+                hook: "useGetPetById_2Infinite".into(),
+                key: "getPetById_2InfiniteQueryKey".into(),
+                key_type: "GetPetById_2InfiniteQueryKey".into(),
+                options: "getPetById_2InfiniteQueryOptions".into(),
+            },
+            &QueryNames {
+                hook: "useGetPetById_2SuspenseInfinite".into(),
+                key: "getPetById_2SuspenseInfiniteQueryKey".into(),
+                key_type: "GetPetById_2SuspenseInfiniteQueryKey".into(),
+                options: "getPetById_2SuspenseInfiniteQueryOptions".into(),
+            },
+        ]
     );
 }
 
@@ -144,5 +178,73 @@ fn an_output_path_naming_a_file_is_a_config_error() {
     assert!(
         error.contains("plugins.hooksTest.output.path is a directory"),
         "{error}"
+    );
+}
+
+#[test]
+fn suspense_and_infinite_are_off_by_default_and_infinite_defaults_follow_kubb() {
+    let defaults = settings(MethodGroupSetting::default(), MethodGroupSetting::default());
+    assert!(!defaults.suspense);
+    assert_eq!(defaults.infinite, None);
+    assert_eq!(defaults.return_type, HookReturnType::Data);
+    let on = defaults
+        .with_variants(
+            &SuspenseSetting::Switch(true),
+            &InfiniteSetting::Switch(true),
+        )
+        .unwrap();
+    assert!(on.suspense);
+    assert_eq!(
+        on.infinite,
+        Some(Infinite {
+            query_param: "id".into(),
+            initial_page_param: json!(0),
+            next_param: None,
+            previous_param: None,
+            get_next_page_param: None,
+            get_previous_page_param: None,
+        })
+    );
+}
+
+#[test]
+fn infinite_paths_take_dots_or_segments() {
+    let infinite = |next: ParamPath| {
+        Infinite::from_setting(
+            "hooksTest",
+            &InfiniteSetting::Options(Box::new(InfiniteOptions {
+                next_param: Some(next),
+                ..InfiniteOptions::default()
+            })),
+        )
+    };
+    let dotted = infinite(ParamPath::Dotted("meta.next".into()))
+        .unwrap()
+        .unwrap();
+    let parts = infinite(ParamPath::Parts(vec!["meta".into(), "next".into()]))
+        .unwrap()
+        .unwrap();
+    assert_eq!(dotted.next_param, Some(vec!["meta".into(), "next".into()]));
+    assert_eq!(dotted, parts);
+    let error = infinite(ParamPath::Dotted("meta..next".into()))
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        error,
+        "config: plugins.hooksTest.infinite.nextParam has an empty segment, but it is a path into the response, such as `meta.next`"
+    );
+}
+
+#[test]
+fn a_full_result_needs_a_client_that_keeps_it() {
+    for client in [ClientReturnType::Full, ClientReturnType::Plain] {
+        assert!(check_return_type("hooksTest", HookReturnType::Full, client).is_ok());
+    }
+    assert!(check_return_type("hooksTest", HookReturnType::Data, ClientReturnType::Data).is_ok());
+    assert_eq!(
+        check_return_type("hooksTest", HookReturnType::Full, ClientReturnType::Data)
+            .unwrap_err()
+            .to_string(),
+        "config: plugins.hooksTest.returnType `full` needs the client's whole result, but plugins.client.returnType is `data`, which resolves to the body alone. Set plugins.client.returnType to `full` or `plain`, or plugins.hooksTest.returnType to `data`."
     );
 }

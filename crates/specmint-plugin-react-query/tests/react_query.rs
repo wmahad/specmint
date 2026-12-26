@@ -235,10 +235,9 @@ fn query_and_mutation_methods_and_import_paths_are_configurable() {
     );
     assert!(files["hooks/createThing.ts"].contains("import { queryOptions } from './query';"));
     assert!(files["hooks/headThings.ts"].contains("import { mutationOptions } from './mutation';"));
-    assert!(
-        files["hooks/createThing.ts"]
-            .contains("[{ url: '/things' }, ...(options.body ? [options.body] : [])] as const")
-    );
+    assert!(files["hooks/createThing.ts"].contains(
+        "[{ url: '/things' }, ...(options.body !== undefined ? [options.body] : [])] as const"
+    ));
     let off = generate(METHODS, json!({ "mutation": false }));
     assert!(!off.contains_key("hooks/createThing.ts"));
     assert!(off.contains_key("hooks/listThings.ts"));
@@ -381,4 +380,387 @@ paths:
     let hooks = &all["hooks/useQuery.ts"];
     assert!(hooks.contains("import { useQuery_2 } from '../clients/index';"));
     assert!(hooks.contains("export function useUseQuery<"));
+}
+
+const PAGES: &str = r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths:
+  /pets:
+    get:
+      operationId: listPets
+      parameters:
+        - { name: cursor, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer } }
+      responses:
+        "200":
+          description: ok
+          headers:
+            x-total: { schema: { type: integer } }
+          content: { application/json: { schema: { $ref: '#/components/schemas/PetPage' } } }
+  /tags:
+    get:
+      operationId: listTags
+      parameters: [{ name: page, in: query, schema: { type: integer } }]
+      responses:
+        "200": { description: ok, content: { application/json: { schema: { type: array, items: { type: string } } } } }
+  /summary:
+    get:
+      operationId: getSummary
+      parameters: [{ name: page, in: query, schema: { type: integer } }]
+      responses:
+        "200": { description: ok, content: { application/json: { schema: { type: object, properties: { total: { type: integer } } } } } }
+components:
+  schemas:
+    PetPage:
+      type: object
+      required: [items, meta]
+      properties:
+        items: { type: array, items: { type: string } }
+        meta:
+          type: object
+          properties:
+            next: { type: string, nullable: true }
+            previous: { type: string, nullable: true }
+"##;
+
+fn cursor_paging() -> serde_json::Value {
+    json!({
+        "queryParam": "cursor",
+        "initialPageParam": null,
+        "nextParam": "meta.next",
+        "previousParam": ["meta", "previous"],
+    })
+}
+
+#[test]
+fn a_cursor_query_gets_an_infinite_key_and_factory_reading_the_cursor_from_the_response() {
+    let file = &generate(PAGES, json!({ "infinite": cursor_paging() }))["hooks/listPets.ts"];
+    assert!(file.starts_with(
+        "import type { InfiniteData } from '@tanstack/react-query';
+import type { Options, ResponseErrorOf, UnwrappedResult } from '../clients/index';
+import type { ListPetsOptions, ListPetsResponses } from '../types';
+import { queryOptions, infiniteQueryOptions } from '@tanstack/react-query';
+"
+    ));
+    assert!(file.ends_with(
+        "export const listPetsInfiniteQueryKey = (options: ListPetsOptions = {}) => [{ url: '/pets', infinite: true }, ...(options.query ? [options.query] : [])] as const;
+
+export type ListPetsInfiniteQueryKey = ReturnType<typeof listPetsInfiniteQueryKey>;
+
+export function listPetsInfiniteQueryOptions<TData = InfiniteData<UnwrappedResult<ListPetsResponses>, NonNullable<NonNullable<ListPetsOptions['query']>['cursor']> | null>>(options: Options<ListPetsOptions> = {}) {
+  return infiniteQueryOptions<UnwrappedResult<ListPetsResponses>, ResponseErrorOf<ListPetsResponses> | Error, TData, ListPetsInfiniteQueryKey, NonNullable<NonNullable<ListPetsOptions['query']>['cursor']> | null>({
+    queryKey: listPetsInfiniteQueryKey(options),
+    queryFn: async ({ signal, pageParam }) => (await listPets({ ...options, query: { ...options.query, cursor: pageParam ?? undefined }, signal, throwOnError: true })).data,
+    initialPageParam: null,
+    getNextPageParam: (lastPage) => lastPage?.['meta']?.['next'],
+    getPreviousPageParam: (firstPage) => firstPage?.['meta']?.['previous'],
+  });
+}
+"
+    ));
+    assert!(warnings(PAGES, json!({ "infinite": cursor_paging() })).is_empty());
+}
+
+#[test]
+fn infinite_queries_default_to_counting_pages_until_an_empty_one() {
+    let file =
+        &generate(PAGES, json!({ "infinite": { "queryParam": "page" } }))["hooks/listTags.ts"];
+    assert!(file.contains(
+        "    queryFn: async ({ signal, pageParam }) => (await listTags({ ...options, query: { ...options.query, page: pageParam }, signal, throwOnError: true })).data,
+    initialPageParam: 0,
+    getNextPageParam: (lastPage, _allPages, lastPageParam) => Array.isArray(lastPage) && lastPage.length === 0 ? undefined : lastPageParam + 1,
+    getPreviousPageParam: (_firstPage, _allPages, firstPageParam) => firstPageParam <= 0 ? undefined : firstPageParam - 1,
+"
+    ));
+    let from_one = &generate(
+        PAGES,
+        json!({ "infinite": { "queryParam": "page", "initialPageParam": 1 } }),
+    )["hooks/listTags.ts"];
+    assert!(from_one.contains("    initialPageParam: 1,\n"));
+    assert!(from_one.contains("firstPageParam <= 1 ? undefined : firstPageParam - 1"));
+}
+
+#[test]
+fn page_param_functions_are_written_as_given() {
+    let file = &generate(
+        PAGES,
+        json!({ "infinite": {
+            "queryParam": "page",
+            "getNextPageParam": "(lastPage, allPages) => (lastPage.length ? allPages.length : undefined)",
+            "getPreviousPageParam": " () => undefined ",
+        } }),
+    )["hooks/listTags.ts"];
+    assert!(file.contains(
+        "    getNextPageParam: (lastPage, allPages) => (lastPage.length ? allPages.length : undefined),\n    getPreviousPageParam: () => undefined,\n"
+    ));
+    let next_only = &generate(
+        PAGES,
+        json!({ "infinite": { "queryParam": "page", "getNextPageParam": "() => undefined" } }),
+    )["hooks/listTags.ts"];
+    assert!(!next_only.contains("getPreviousPageParam"));
+}
+
+#[test]
+fn counting_pages_of_a_response_that_is_not_an_array_is_reported() {
+    assert_eq!(
+        warnings(PAGES, json!({ "infinite": { "queryParam": "page" } })),
+        [
+            "getSummary: the default infinite page params stop at an empty array, but its response is not an array, so its infinite query never runs out of pages; set plugins.reactQuery.infinite.nextParam or plugins.reactQuery.infinite.getNextPageParam to read the next page from the response",
+        ]
+    );
+    assert!(
+        generate(PAGES, json!({ "infinite": { "queryParam": "page" } }))["hooks/getSummary.ts"]
+            .contains("getSummaryInfiniteQueryOptions")
+    );
+}
+
+#[test]
+fn infinite_queries_that_would_not_type_check_are_reported_and_left_out() {
+    let cases = [
+        (
+            json!({ "queryParam": "cursor" }),
+            "reactQuery writes no infinite query for listPets: its `cursor` query parameter is a string, which plugins.reactQuery.infinite.initialPageParam `0` is not",
+        ),
+        (
+            json!({ "queryParam": "cursor", "initialPageParam": "" }),
+            "reactQuery writes no infinite query for listPets: the default infinite page params count pages, but its `cursor` query parameter is a string; set plugins.reactQuery.infinite.nextParam or plugins.reactQuery.infinite.getNextPageParam",
+        ),
+        (
+            json!({ "queryParam": "page", "initialPageParam": null, "previousParam": "x" }),
+            "reactQuery writes no infinite query for listTags: the default infinite page params count pages from plugins.reactQuery.infinite.initialPageParam, which is `null`, not a number",
+        ),
+        (
+            json!({ "queryParam": "cursor", "initialPageParam": null, "nextParam": "meta.after" }),
+            "reactQuery writes no infinite query for listPets: plugins.reactQuery.infinite.nextParam `meta.after` is not in its response",
+        ),
+        (
+            json!({ "queryParam": "limit", "nextParam": "meta.next" }),
+            "reactQuery writes no infinite query for listPets: plugins.reactQuery.infinite.nextParam `meta.next` is a string in its response, but the page query parameter is an integer",
+        ),
+    ];
+    for (infinite, warning) in cases {
+        let found = warnings(PAGES, json!({ "infinite": infinite }));
+        assert!(found.iter().any(|w| w == warning), "{infinite}: {found:#?}");
+        let files = generate(PAGES, json!({ "infinite": infinite }));
+        assert!(
+            files
+                .values()
+                .all(|file| !file.contains("infiniteQueryOptions<")),
+            "{infinite}"
+        );
+    }
+}
+
+#[test]
+fn an_infinite_query_param_no_query_takes_is_reported() {
+    assert_eq!(
+        warnings(PAGES, json!({ "infinite": true })),
+        [
+            "no query operation takes the `id` query parameter that plugins.reactQuery.infinite.queryParam names, so reactQuery writes no infinite queries",
+        ]
+    );
+}
+
+#[test]
+fn an_empty_infinite_setting_is_a_config_error() {
+    let check = |infinite: serde_json::Value| {
+        let cfg = config(json!({
+            "plugins": { "ts": true, "client": true, "reactQuery": { "infinite": infinite } }
+        }));
+        ReactQueryPlugin
+            .check_options(&cfg)
+            .unwrap_err()
+            .to_string()
+    };
+    assert_eq!(
+        check(json!({ "queryParam": "" })),
+        "config: plugins.reactQuery.infinite.queryParam is empty, but it names the query parameter that takes the page"
+    );
+    assert_eq!(
+        check(json!({ "getNextPageParam": " " })),
+        "config: plugins.reactQuery.infinite.getNextPageParam is empty, but it is a TypeScript function expression"
+    );
+}
+
+#[test]
+fn hooks_add_suspense_and_infinite_hooks_with_their_own_keys() {
+    let files = generate(
+        PAGES,
+        json!({ "hooks": true, "suspense": {}, "infinite": cursor_paging() }),
+    );
+    let file = &files["hooks/listPets.ts"];
+    assert!(file.starts_with(
+        "import type { QueryClient, QueryKey, InfiniteData, UseQueryOptions, UseQueryResult, UseSuspenseQueryOptions, UseSuspenseQueryResult, UseInfiniteQueryOptions, UseInfiniteQueryResult, UseSuspenseInfiniteQueryOptions, UseSuspenseInfiniteQueryResult } from '@tanstack/react-query';
+import type { Options, ResponseErrorOf, UnwrappedResult } from '../clients/index';
+import type { ListPetsOptions, ListPetsResponses } from '../types';
+import { queryOptions, infiniteQueryOptions, useQuery, useSuspenseQuery, useInfiniteQuery, useSuspenseInfiniteQuery } from '@tanstack/react-query';
+"
+    ));
+    assert!(file.contains(
+        "export const listPetsSuspenseQueryKey = (options: ListPetsOptions = {}) => [{ url: '/pets' }, ...(options.query ? [options.query] : [])] as const;"
+    ));
+    assert!(file.contains(
+        "export function useListPetsSuspense<TData = UnwrappedResult<ListPetsResponses>, TQueryKey extends QueryKey = ListPetsSuspenseQueryKey>(
+  options: Options<ListPetsOptions> = {},
+  hookOptions: {
+    query?: Partial<Omit<UseSuspenseQueryOptions<UnwrappedResult<ListPetsResponses>, ResponseErrorOf<ListPetsResponses> | Error, TData, TQueryKey>, 'queryFn'>> & { client?: QueryClient };
+    client?: Omit<Options<Record<never, never>>, 'throwOnError' | 'contentType'>;
+  } = {},
+): UseSuspenseQueryResult<TData, ResponseErrorOf<ListPetsResponses> | Error> & { queryKey: TQueryKey } {
+  const { query: { client: queryClient, ...queryConfig } = {}, client: config } = hookOptions;
+  const factory = listPetsSuspenseQueryOptions<TData>({ ...config, ...options });
+  const queryKey = (queryConfig.queryKey ?? factory.queryKey) as TQueryKey;
+  return Object.assign(useSuspenseQuery({ ...factory, ...queryConfig, queryKey } as UseSuspenseQueryOptions<UnwrappedResult<ListPetsResponses>, ResponseErrorOf<ListPetsResponses> | Error, TData, TQueryKey>, queryClient), { queryKey });
+}
+"
+    ));
+    let page = "NonNullable<NonNullable<ListPetsOptions['query']>['cursor']> | null";
+    assert!(file.ends_with(&format!(
+        "export function useListPetsSuspenseInfinite<TData = InfiniteData<UnwrappedResult<ListPetsResponses>, {page}>, TQueryKey extends QueryKey = ListPetsSuspenseInfiniteQueryKey>(
+  options: Options<ListPetsOptions> = {{}},
+  hookOptions: {{
+    query?: Partial<Omit<UseSuspenseInfiniteQueryOptions<UnwrappedResult<ListPetsResponses>, ResponseErrorOf<ListPetsResponses> | Error, TData, TQueryKey, {page}>, 'queryFn'>> & {{ client?: QueryClient }};
+    client?: Omit<Options<Record<never, never>>, 'throwOnError' | 'contentType'>;
+  }} = {{}},
+): UseSuspenseInfiniteQueryResult<TData, ResponseErrorOf<ListPetsResponses> | Error> & {{ queryKey: TQueryKey }} {{
+  const {{ query: {{ client: queryClient, ...queryConfig }} = {{}}, client: config }} = hookOptions;
+  const factory = listPetsSuspenseInfiniteQueryOptions<TData>({{ ...config, ...options }});
+  const queryKey = (queryConfig.queryKey ?? factory.queryKey) as TQueryKey;
+  return Object.assign(useSuspenseInfiniteQuery({{ ...factory, ...queryConfig, queryKey }} as UseSuspenseInfiniteQueryOptions<UnwrappedResult<ListPetsResponses>, ResponseErrorOf<ListPetsResponses> | Error, TData, TQueryKey, {page}>, queryClient), {{ queryKey }});
+}}
+"
+    )));
+    assert!(file.contains("export function useListPetsInfinite<"));
+    assert!(file.contains("export const listPetsSuspenseInfiniteQueryKey = (options: ListPetsOptions = {}) => [{ url: '/pets', infinite: true }"));
+    assert!(files["hooks/index.ts"].starts_with(
+        "export { listPetsQueryKey, listPetsQueryOptions, useListPets, listPetsSuspenseQueryKey, listPetsSuspenseQueryOptions, useListPetsSuspense, listPetsInfiniteQueryKey, listPetsInfiniteQueryOptions, useListPetsInfinite, listPetsSuspenseInfiniteQueryKey, listPetsSuspenseInfiniteQueryOptions, useListPetsSuspenseInfinite } from './listPets';
+export type { ListPetsQueryKey, ListPetsSuspenseQueryKey, ListPetsInfiniteQueryKey, ListPetsSuspenseInfiniteQueryKey } from './listPets';
+"
+    ));
+    assert!(!files["hooks/listTags.ts"].contains("Infinite"));
+}
+
+#[test]
+fn suspense_without_hooks_writes_nothing_and_says_so() {
+    let files = generate(PETSTORE, json!({ "suspense": true }));
+    assert!(files.values().all(|file| !file.contains("Suspense")));
+    assert_eq!(
+        warnings(PETSTORE, json!({ "suspense": true })),
+        [
+            "plugins.reactQuery.suspense needs plugins.reactQuery.hooks, since suspense queries are read through hooks, so reactQuery writes no suspense hooks; switch on hooks",
+        ]
+    );
+    assert!(warnings(PETSTORE, json!({ "suspense": true, "hooks": true })).is_empty());
+}
+
+#[test]
+fn a_full_return_type_resolves_to_the_whole_result_with_typed_headers() {
+    let files = generate(PETSTORE, json!({ "returnType": "full", "hooks": true }));
+    let login = &files["hooks/loginUser.ts"];
+    assert!(login.starts_with(
+        "import type { QueryClient, QueryKey, UseQueryOptions, UseQueryResult } from '@tanstack/react-query';
+import type { Options, ResponseErrorOf, RequestResult } from '../clients/index';
+import type { LoginUserOptions, LoginUserResponses, LoginUserStatus200Headers } from '../types';
+"
+    ));
+    assert!(login.contains(
+        "  return queryOptions<RequestResult<LoginUserResponses, true, { '200': LoginUserStatus200Headers }>, ResponseErrorOf<LoginUserResponses> | Error, TData, LoginUserQueryKey>({
+    queryKey: loginUserQueryKey(options),
+    queryFn: ({ signal }) => loginUser({ ...options, signal, throwOnError: true }),
+"
+    ));
+    assert!(files["hooks/addPet.ts"].contains(
+        "  return mutationOptions<RequestResult<AddPetResponses, true>, ResponseErrorOf<AddPetResponses> | Error, AddPetOptions, TContext>({
+    mutationKey: addPetMutationKey(),
+    mutationFn: (variables) => addPet({ ...config, ...variables, throwOnError: true }),
+"
+    ));
+    let plain = &generate_with(
+        PETSTORE,
+        json!({ "returnType": "plain" }),
+        json!({ "returnType": "full" }),
+    )["hooks/getPetById.ts"];
+    assert!(plain.contains(
+        "    queryFn: ({ signal }) => getPetById({ ...options, signal, throwOnError: true }),\n"
+    ));
+}
+
+#[test]
+fn a_full_return_type_pages_through_the_result_data() {
+    let file = &generate(
+        PAGES,
+        json!({ "returnType": "full", "infinite": cursor_paging() }),
+    )["hooks/listPets.ts"];
+    assert!(file.contains(
+        "import type { ListPetsOptions, ListPetsResponses, ListPetsStatus200Headers } from '../types';"
+    ));
+    assert!(
+        file.contains("    getNextPageParam: (lastPage) => lastPage.data?.['meta']?.['next'],\n")
+    );
+    let count = &generate(
+        PAGES,
+        json!({ "returnType": "full", "infinite": { "queryParam": "page" } }),
+    )["hooks/listTags.ts"];
+    assert!(count.contains(
+        "Array.isArray(lastPage.data) && lastPage.data.length === 0 ? undefined : lastPageParam + 1"
+    ));
+}
+
+#[test]
+fn a_full_return_type_with_a_data_client_is_a_config_error() {
+    let cfg = config(json!({
+        "plugins": { "ts": true, "client": { "returnType": "data" }, "reactQuery": { "returnType": "full" } }
+    }));
+    assert_eq!(
+        ReactQueryPlugin
+            .check_options(&cfg)
+            .unwrap_err()
+            .to_string(),
+        "config: plugins.reactQuery.returnType `full` needs the client's whole result, but plugins.client.returnType is `data`, which resolves to the body alone. Set plugins.client.returnType to `full` or `plain`, or plugins.reactQuery.returnType to `data`."
+    );
+}
+
+#[test]
+fn a_falsy_body_stays_in_the_query_key() {
+    let files = generate(METHODS, json!({ "query": { "methods": ["GET", "POST"] } }));
+    assert!(
+        files["hooks/createThing.ts"]
+            .contains("...(options.body !== undefined ? [options.body] : [])")
+    );
+}
+
+#[test]
+fn a_page_parameter_and_cursor_behind_refs_are_followed() {
+    let yaml = r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths:
+  /items:
+    get:
+      operationId: listItems
+      parameters: [{ name: after, in: query, schema: { $ref: '#/components/schemas/Cursor' } }]
+      responses:
+        "200": { description: ok, content: { application/json: { schema: { $ref: '#/components/schemas/Page' } } } }
+components:
+  schemas:
+    Cursor: { type: string }
+    Links:
+      type: object
+      properties:
+        next: { $ref: '#/components/schemas/Cursor' }
+    Page:
+      allOf:
+        - type: object
+          properties:
+            items: { type: array, items: { type: string } }
+        - type: object
+          properties:
+            links: { $ref: '#/components/schemas/Links' }
+"##;
+    let infinite = json!({ "infinite": { "queryParam": "after", "initialPageParam": "", "nextParam": "links.next" } });
+    assert!(warnings(yaml, infinite.clone()).is_empty());
+    assert!(generate(yaml, infinite)["hooks/listItems.ts"].contains(
+        "    initialPageParam: '',\n    getNextPageParam: (lastPage) => lastPage?.['links']?.['next'],\n"
+    ));
 }

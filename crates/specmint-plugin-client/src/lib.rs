@@ -904,6 +904,26 @@ fn slot_warnings(operation: &OperationNode, schemes: &SecuritySchemes) -> Vec<St
     warnings
 }
 
+pub fn result_type_arguments(types: &OperationTypeNames<'_>, throw_on_error: &str) -> String {
+    let headers: Vec<String> = types
+        .operation()
+        .responses
+        .keys()
+        .filter_map(|code| {
+            Some(format!(
+                "{}: {}",
+                property_key(&code.to_ascii_lowercase()),
+                types.response_headers(code)?
+            ))
+        })
+        .collect();
+    let mut arguments = format!("{}, {throw_on_error}", types.responses());
+    if !headers.is_empty() {
+        let _ = write!(arguments, ", {{ {} }}", headers.join("; "));
+    }
+    arguments
+}
+
 struct Variant {
     type_imports: &'static [&'static str],
     value_imports: &'static [&'static str],
@@ -927,7 +947,6 @@ struct OperationRender<'a> {
 fn render_operation(types: &OperationTypeNames<'_>, render: &OperationRender<'_>) -> String {
     let operation = types.operation();
     let options_type = types.options();
-    let responses = types.responses();
     let name = render.name;
     let fallback = render.throw_on_error_default;
     let default = if options_required(operation) {
@@ -935,19 +954,7 @@ fn render_operation(types: &OperationTypeNames<'_>, render: &OperationRender<'_>
     } else {
         " = {}"
     };
-    let headers: Vec<(&str, &str)> = operation
-        .responses
-        .keys()
-        .filter_map(|code| Some((code.as_str(), types.response_headers(code)?)))
-        .collect();
-    let mut type_arguments = format!("{responses}, ThrowOnError");
-    if !headers.is_empty() {
-        let entries: Vec<String> = headers
-            .iter()
-            .map(|(code, name)| format!("{}: {name}", property_key(&code.to_ascii_lowercase())))
-            .collect();
-        let _ = write!(type_arguments, ", {{ {} }}", entries.join("; "));
-    }
+    let type_arguments = result_type_arguments(types, "ThrowOnError");
     let result = format!("RequestResult<{type_arguments}>");
     let call = format!("apiClient<{type_arguments}>({{");
     let throw_on_error = format!("resolveThrowOnError(config.throwOnError, {fallback})");
