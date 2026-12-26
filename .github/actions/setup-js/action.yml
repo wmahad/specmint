@@ -1,0 +1,31 @@
+name: Set up JavaScript
+description: Node.js, and unless turned off, pnpm with its cache and the workspace dependencies.
+
+inputs:
+  node-version:
+    description: Node.js version
+    default: "22"
+  architecture:
+    description: Node.js architecture, the runner's when empty
+    default: ""
+  registry-url:
+    description: npm registry to authenticate against
+    default: ""
+  install:
+    description: Set up pnpm with its cache and install the workspace
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    - uses: pnpm/action-setup@v6.1.1
+      if: inputs.install == 'true'
+    - uses: actions/setup-node@v7.2.0
+      with:
+        node-version: ${{ inputs.node-version }}
+        architecture: ${{ inputs.architecture }}
+        registry-url: ${{ inputs.registry-url }}
+        cache: ${{ inputs.install == 'true' && 'pnpm' || '' }}
+    - run: pnpm install --frozen-lockfile
+      if: inputs.install == 'true'
+      shell: bash
