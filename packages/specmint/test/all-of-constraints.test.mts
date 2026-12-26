@@ -22,6 +22,10 @@ const cases: [name: string, schema: string, accepted: unknown[], rejected: unkno
   ["Listed", "{ allOf: [ { type: array, items: { type: integer } }, { minItems: 1 } ] }", [[1]], [[]]],
   ["Chosen", "{ allOf: [ { type: integer }, { enum: [1, 2, 9] }, { maximum: 5 } ] }", [1, 2], [9, 3]],
   ["Documented", '{ allOf: [ { $ref: "#/components/schemas/Pet" }, { description: hi } ] }', [{ name: "a" }], [{}, 5]],
+  ["Email", "{ allOf: [ { type: string }, { format: email } ] }", ["a@b.co"], ["ab", 5]],
+  ["NamedEmail", '{ allOf: [ { $ref: "#/components/schemas/Text" }, { format: email } ] }', ["a@b.co"], ["ab"]],
+  ["TwoFormats", "{ allOf: [ { type: integer, format: int32 }, { type: integer, format: int64 }, { minimum: 10 } ] }", [12], [1]],
+  ["Tree", '{ type: array, items: { allOf: [ { $ref: "#/components/schemas/Tree" }, { maxItems: 2 } ] } }', [[], [[], []]], [[5], 5]],
   ["Anything", "{ description: hi }", [5, "x", null, {}, [1]], []],
 ];
 
@@ -42,6 +46,7 @@ paths: {}
 components:
   schemas:
     Count: { type: integer, maximum: 10 }
+    Text: { type: string }
     Pet: { type: object, required: [name], properties: { name: { type: string } } }
 ${cases.map(([name, schema]) => `    ${name}: ${schema}`).join("\n")}
 `;
@@ -93,7 +98,7 @@ for (const [mode, zod] of Object.entries(modes)) {
       for (const value of rejected.filter((value) => !(coerces && value === null))) {
         assert.equal(schema.safeParse(value).success, false, `${name} rejects ${JSON.stringify(value)}`);
       }
-      if (["Minimum", "Described", "Empty", "Beside", "BesideNamed", "Chosen", "Documented"].includes(name)) {
+      if (["Minimum", "Described", "Empty", "Email", "NamedEmail", "Beside", "BesideNamed", "Chosen", "Documented"].includes(name)) {
         assert.equal(schema.safeParse(factories[`create${name}`]()).success, true, `create${name}`);
       }
     }

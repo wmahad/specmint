@@ -428,6 +428,8 @@ components:
         at: { type: string, format: date-time }
         level: { type: string, enum: [low, high] }
         meta: {}
+        due: { allOf: [ { type: string }, { format: date-time } ] }
+        total: { allOf: [ { type: integer }, { format: int64 } ] }
     When: { type: string, format: date-time }
     Big: { type: integer, format: int64 }
     Moments:
@@ -516,7 +518,7 @@ export function read(value: unknown): Moments | undefined {
     const root = mappedProject(`mapped-${mode}-client`, { ...modes[mode], compile: { strict: true }, typeGuards: true });
     typecheck(root, tsFiles(path.join(root, "gen")));
     const api = await import(pathToFileURL(path.join(root, "gen", "clients", "index.ts")).href);
-    const answers = [`{"id":2,"at":"${iso}","meta":[1]}`, `{"id":0,"at":"${iso}"}`];
+    const answers = [`{"id":2,"at":"${iso}","meta":[1],"due":"${iso}","total":3}`, `{"id":0,"at":"${iso}"}`];
     const sent: string[] = [];
     const original = globalThis.fetch;
     globalThis.fetch = async (input, init) => {
@@ -526,7 +528,7 @@ export function read(value: unknown): Moments | undefined {
     try {
       const call = { baseURL: "http://localhost", path: { id: 1n }, body: { id: 1n, at: new Date(iso) } };
       const { data } = await api.putEvent(call);
-      assert.deepEqual(data, { id: 2n, at: new Date(iso), meta: [1] });
+      assert.deepEqual(data, { id: 2n, at: new Date(iso), meta: [1], due: new Date(iso), total: 3n });
       assert.deepEqual(JSON.parse(sent[0] ?? ""), { id: 1, at: new Date(iso).toISOString() });
       await assert.rejects(api.putEvent(call), (error) => api.isValidationError(error));
       await assert.rejects(api.putEvent({ ...call, body: { id: 0n, at: new Date(iso) } }), (error) => api.isValidationError(error));

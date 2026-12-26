@@ -166,6 +166,14 @@ fn an_enum_keeps_the_values_the_other_members_allow() {
             "{ allOf: [ { $ref: '#/components/schemas/Kind' }, { minLength: 2 } ] }",
             "{ type: string, enum: [bb, ccc] }",
         ),
+        (
+            "{ allOf: [ { enum: [0.2, 0.6, 0.7] }, { multipleOf: 0.2 } ] }",
+            "{ enum: [0.2, 0.6] }",
+        ),
+        (
+            "{ allOf: [ { enum: [0.3, 0.6] }, { multipleOf: 0.3 }, { multipleOf: 0.2 } ] }",
+            "{ enum: [0.6] }",
+        ),
     ] {
         assert_same(folded, plain);
     }
@@ -226,5 +234,248 @@ fn a_constraint_no_member_can_take_is_a_note_where_it_is_written() {
                 "`pattern` narrows an allOf member it cannot be written into, so the generated code does not check it".to_string()
             ),
         ]
+    );
+}
+
+#[test]
+fn a_format_is_folded_like_any_other_constraint() {
+    for (folded, plain) in [
+        (
+            "{ allOf: [ { type: string }, { format: email } ] }",
+            "{ type: string, format: email }",
+        ),
+        (
+            "{ allOf: [ { type: string }, { format: binary } ] }",
+            "{ type: string, format: binary }",
+        ),
+        (
+            "{ allOf: [ { format: date-time }, { type: string } ] }",
+            "{ type: string, format: date-time }",
+        ),
+        (
+            "{ allOf: [ { type: integer }, { format: int64, minimum: 1 } ] }",
+            "{ type: integer, format: int64, minimum: 1 }",
+        ),
+        (
+            "{ allOf: [ { type: number }, { format: double } ] }",
+            "{ type: number, format: double }",
+        ),
+        (
+            "{ type: string, allOf: [ { format: uuid } ] }",
+            "{ type: string, format: uuid }",
+        ),
+        (
+            "{ allOf: [ { $ref: '#/components/schemas/Name' }, { format: email } ] }",
+            "{ type: string, format: email, nullable: true }",
+        ),
+        (
+            "{ format: int64, allOf: [ { $ref: '#/components/schemas/N' } ] }",
+            "{ type: integer, format: int64, maximum: 100 }",
+        ),
+        (
+            "{ allOf: [ { type: string, format: email }, { format: email } ] }",
+            "{ type: string, format: email }",
+        ),
+    ] {
+        assert_same(folded, plain);
+    }
+}
+
+fn unwritten(name: &str, location: &str) -> (String, String) {
+    (
+        format!("components.schemas.{location}"),
+        format!(
+            "`{name}` narrows an allOf member it cannot be written into, so the generated code does not check it"
+        ),
+    )
+}
+
+#[test]
+fn a_format_that_differs_or_meets_a_union_is_a_note() {
+    let source = "Clash: { allOf: [ { type: string, format: uuid }, { format: email, minLength: 3 } ] }
+        Union: { allOf: [ { oneOf: [ { type: string }, { type: integer } ] }, { format: email } ] }";
+    assert_eq!(
+        notes(source),
+        [
+            unwritten("format", "Clash.allOf[1]"),
+            unwritten("format", "Union.allOf[1]"),
+        ]
+    );
+    assert_same(
+        "{ allOf: [ { type: string, format: uuid }, { format: email, minLength: 3 } ] }",
+        "{ type: string, format: uuid, minLength: 3 }",
+    );
+}
+
+#[test]
+fn a_member_with_one_constraint_that_cannot_be_merged_keeps_its_others() {
+    let pattern =
+        "{ allOf: [ { type: string, pattern: '^(a)\\1' }, { pattern: 'b$', minLength: 3 } ] }";
+    let step = "{ allOf: [ { type: number, multipleOf: 0.3 }, { multipleOf: 0.2, minimum: 1 } ] }";
+    assert_same(
+        pattern,
+        "{ type: string, pattern: '^(a)\\1', minLength: 3 }",
+    );
+    assert_same(step, "{ type: number, multipleOf: 0.3, minimum: 1 }");
+    assert_eq!(
+        notes(&format!("Pattern: {pattern}\nStep: {step}")),
+        [
+            unwritten("pattern", "Pattern.allOf[1]"),
+            unwritten("multipleOf", "Step.allOf[1]"),
+        ]
+    );
+}
+
+#[test]
+fn a_constraint_beside_types_that_cannot_be_merged_goes_into_one_that_takes_it() {
+    for (folded, plain) in [
+        (
+            "{ allOf: [ { type: integer, format: int32 }, { type: integer, format: int64 }, { minimum: 10 } ] }",
+            "{ allOf: [ { type: integer, format: int32, minimum: 10 }, { type: integer, format: int64 } ] }",
+        ),
+        (
+            "{ allOf: [ { type: string, format: email }, { type: string, format: uuid }, { maxLength: 3, minimum: 1 } ] }",
+            "{ allOf: [ { type: string, format: email, maxLength: 3 }, { type: string, format: uuid } ] }",
+        ),
+        (
+            "{ allOf: [ { type: string, format: uuid, pattern: '^(a)\\1' }, { type: string, format: email }, { pattern: 'b$' } ] }",
+            "{ allOf: [ { type: string, format: uuid, pattern: '^(a)\\1' }, { type: string, format: email, pattern: 'b$' } ] }",
+        ),
+    ] {
+        assert_same(folded, plain);
+        assert_eq!(notes(&format!("Folded: {folded}")), []);
+    }
+    assert_eq!(
+        notes(
+            "Formats: { allOf: [ { type: string, format: uuid }, { type: string, format: email }, { format: ipv4 } ] }"
+        ),
+        [unwritten("format", "Formats.allOf[2]")]
+    );
+}
+
+#[test]
+fn a_constrained_ref_that_leads_back_to_itself_stays_a_ref_with_a_note() {
+    let endless = "Tree: { type: array, items: { allOf: [ { $ref: '#/components/schemas/Tree' }, { maxItems: 2 } ] } }
+        Beside: { type: array, items: { maxItems: 2, allOf: [ { $ref: '#/components/schemas/Beside' } ] } }
+        Ping: { type: array, items: { allOf: [ { $ref: '#/components/schemas/Pong' }, { maxItems: 2 } ] } }
+        Pong: { type: array, items: { allOf: [ { $ref: '#/components/schemas/Ping' }, { maxItems: 3 } ] } }
+        Kids: { type: array, items: { type: object, properties: { kids: { allOf: [ { $ref: '#/components/schemas/Kids' }, { minItems: 1 } ] } } } }
+        User: { allOf: [ { $ref: '#/components/schemas/Tree' }, { minItems: 1 } ] }";
+    let plain = "Tree: { type: array, items: { $ref: '#/components/schemas/Tree' } }
+        Beside: { type: array, items: { $ref: '#/components/schemas/Beside' } }
+        Ping: { type: array, items: { $ref: '#/components/schemas/Pong' } }
+        Pong: { type: array, items: { $ref: '#/components/schemas/Ping' } }
+        Kids: { type: array, items: { type: object, properties: { kids: { $ref: '#/components/schemas/Kids' } } } }
+        User: { type: array, items: { $ref: '#/components/schemas/Tree' }, minItems: 1 }";
+    assert_eq!(parsed(endless).schemas, parsed(plain).schemas);
+    assert_eq!(
+        notes(endless),
+        [
+            unwritten("maxItems", "Tree.items.allOf[1]"),
+            unwritten("maxItems", "Beside.items"),
+            unwritten("maxItems", "Ping.items.allOf[1]"),
+            unwritten("maxItems", "Pong.items.allOf[1]"),
+            unwritten("minItems", "Kids.items.properties.kids.allOf[1]"),
+        ]
+    );
+}
+
+#[test]
+fn a_constrained_list_that_only_passes_through_a_cycle_is_narrowed_in_place() {
+    let folded = "Forest: { type: array, items: { $ref: '#/components/schemas/Grove' } }
+        Grove: { type: array, items: { allOf: [ { $ref: '#/components/schemas/Forest' }, { maxItems: 2 } ] } }";
+    let plain = "Forest: { type: array, items: { $ref: '#/components/schemas/Grove' } }
+        Grove: { type: array, items: { type: array, items: { $ref: '#/components/schemas/Grove' }, maxItems: 2 } }";
+    assert_eq!(parsed(folded).schemas, parsed(plain).schemas);
+    assert_eq!(notes(folded), []);
+}
+
+#[test]
+fn a_long_chain_of_constrained_refs_is_followed_to_its_end() {
+    let mut folded = "D0: { type: array, items: { type: string } }".to_string();
+    let mut plain = folded.clone();
+    let mut inner = "{ type: array, items: { type: string }, maxItems: 1 }".to_string();
+    for depth in 1..=12 {
+        let below = depth - 1;
+        folded.push_str(&format!(
+            "\nD{depth}: {{ type: array, items: {{ allOf: [ {{ $ref: '#/components/schemas/D{below}' }}, {{ maxItems: 1 }} ] }} }}"
+        ));
+        plain.push_str(&format!("\nD{depth}: {{ type: array, items: {inner} }}"));
+        inner = format!("{{ type: array, items: {inner}, maxItems: 1 }}");
+    }
+    assert_eq!(parsed(&folded).schemas, parsed(&plain).schemas);
+}
+
+#[test]
+fn constraints_beside_or_nested_in_an_all_of_are_written_once() {
+    for (folded, plain) in [
+        (
+            "{ pattern: '^a', allOf: [ { type: string, pattern: 'b$' } ] }",
+            "{ allOf: [ { type: string, pattern: 'b$' }, { pattern: '^a' } ] }",
+        ),
+        (
+            "{ allOf: [ { type: string }, { allOf: [ { minLength: 2 }, { maxLength: 4 } ] } ] }",
+            "{ type: string, minLength: 2, maxLength: 4 }",
+        ),
+    ] {
+        assert_same(folded, plain);
+        assert_eq!(notes(&format!("Folded: {folded}")), []);
+    }
+}
+
+#[test]
+fn a_constraint_on_a_schema_without_a_type_is_a_note() {
+    let untyped = |name: &str, location: &str| {
+        (
+            location.to_string(),
+            format!(
+                "`{name}` is on a schema without a `type`, so the generated code does not check it"
+            ),
+        )
+    };
+    let source = "Low: { minimum: 1 }
+        Short: { maxLength: 2, pattern: '^a' }
+        Loose: { allOf: [ { minLength: 2 }, { maxLength: 4 } ] }
+        Holder: { type: object, properties: { format: { type: string }, inner: { format: email } }, additionalProperties: { minimum: 2 } }
+        Either: { oneOf: [ { type: string }, { maxItems: 3 } ] }
+        Listed: { type: array, items: { minItems: 1 } }
+        Plain: { description: d }
+        Used: { allOf: [ { type: integer }, { $ref: '#/components/schemas/Low' } ] }
+        Mapped: { oneOf: [ { $ref: '#/components/schemas/Holder' } ], discriminator: { propertyName: format, mapping: { format: '#/components/schemas/Holder' } } }";
+    assert_eq!(
+        notes(source)
+            .into_iter()
+            .filter(|(_, message)| message.contains("without a `type`"))
+            .collect::<Vec<_>>(),
+        [
+            untyped("minimum", "components.schemas.Low"),
+            untyped("maxLength", "components.schemas.Short"),
+            untyped("pattern", "components.schemas.Short"),
+            untyped("minLength", "components.schemas.Loose.allOf[0]"),
+            untyped("maxLength", "components.schemas.Loose.allOf[1]"),
+            untyped("format", "components.schemas.Holder.properties.inner"),
+            untyped("minimum", "components.schemas.Holder.additionalProperties"),
+            untyped("maxItems", "components.schemas.Either.oneOf[1]"),
+            untyped("minItems", "components.schemas.Listed.items"),
+        ]
+    );
+}
+
+#[test]
+fn a_constraint_for_a_type_no_member_has_is_ignored_without_a_note() {
+    assert_eq!(
+        notes(
+            "Text: { allOf: [ { type: string }, { minimum: 1 } ] }
+            Flag: { allOf: [ { type: boolean }, { format: email } ] }
+            Pet: { allOf: [ { type: object, properties: { a: { type: string } } }, { minimum: 1 } ] }
+            Nothing: { allOf: [ { type: 'null' }, { minimum: 1 } ] }
+            Numbers: { allOf: [ { enum: [1, 2] }, { pattern: '^a' } ] }
+            Letters: { allOf: [ { type: string, enum: [a, b] }, { format: email } ] }"
+        ),
+        []
+    );
+    assert_same(
+        "{ allOf: [ { type: string }, { minimum: 1 } ] }",
+        "{ type: string }",
     );
 }
