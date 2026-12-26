@@ -1,13 +1,16 @@
+mod operations;
+
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
+use indexmap::IndexMap;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use specmint::adapter::{
-    Discriminator, EnumValue, LengthBounds, MemberTag, NumberBounds, PrimitiveKind, SchemaMap,
-    SchemaNode,
+    Discriminator, EnumValue, LengthBounds, MemberTag, NumberBounds, ParsedSpec, PrimitiveKind,
+    SchemaMap, SchemaNode,
 };
 
 use specmint::config::{
@@ -20,7 +23,13 @@ use specmint::naming::{
     quote, regex_literal,
 };
 use specmint::plugin::{OutputFile, Plugin, PluginContext};
-use specmint_plugin_ts::{EnumShape, SchemaTypeNames, TsOptions, TsPlugin};
+use specmint_plugin_ts::{
+    BodyShape, EnumShape, OperationTypes, SchemaTypeNames, TsOptions, TsPlugin, blob_schema_names,
+    request_body_without_read_only,
+};
+
+use operations::{Entry, Shape, Value, operation_entries};
+pub use operations::{OperationSchemaNames, StatusSchemas, operation_schema_names};
 
 pub struct ZodPlugin;
 
@@ -154,6 +163,10 @@ impl ZodOptions {
         apply_affix_rule(type_name, &default_naming().apply_patch(&self.naming))
     }
 
+    fn affixed(&self, base: &str, dedupe: &str) -> String {
+        apply_affix_rule_with_suffix(base, dedupe, &default_naming().apply_patch(&self.naming))
+    }
+
     fn schema_name_for(&self, naming: &Naming, schema_name: &str) -> String {
         apply_affix_rule_with_suffix(
             &naming.schema_value_base(schema_name),
@@ -217,6 +230,28 @@ impl Plugin for ZodPlugin {
                     inferred_type_name(&ctx.naming.schema_value_name(name)),
                     slot,
                 ));
+            }
+        }
+        for (_, twin) in request_twins(ctx.naming, ctx.spec, &options) {
+            declarations.push(Declaration::new(scope.clone(), twin.name, twin.slot));
+        }
+        let operation_types = OperationTypes::new(ctx.naming, ctx.spec);
+        for (index, types) in operation_types.iter().enumerate() {
+            for Entry {
+                name,
+                slot,
+                type_name,
+                ..
+            } in operation_entries(ctx.naming, &options, index, types)
+            {
+                if options.inferred {
+                    declarations.push(Declaration::new(
+                        scope.clone(),
+                        inferred_type_name(&type_name),
+                        slot.clone(),
+                    ));
+                }
+                declarations.push(Declaration::new(scope.clone(), name, slot));
             }
         }
         Ok(declarations)
@@ -328,6 +363,99 @@ fn reaches_ts_enum(name: &str, schemas: &SchemaMap, type_names: &SchemaTypeNames
     false
 }
 
+type Twins = IndexMap<String, Twin>;
+
+struct Twin {
+    name: String,
+    slot: Slot,
+}
+
+fn request_twins(naming: &Naming, spec: &ParsedSpec, zod: &ZodOptions) -> Twins {
+    let pick = zod.coercion.pick();
+    if !pick.strings && !pick.numbers {
+        return Twins::new();
+    }
+    let roots = spec.operations.iter().flat_map(|operation| {
+        operation
+            .parameters
+            .iter()
+            .map(|parameter| &parameter.schema)
+            .chain(
+                operation
+                    .request_content
+                    .iter()
+                    .filter_map(|content| content.schema.as_ref()),
+            )
+            .chain(operation.request_body.as_ref())
+    });
+    let sent = closure(roots.flat_map(collect_refs).collect(), &spec.schemas);
+    spec.schemas
+        .keys()
+        .enumerate()
+        .filter(|(_, name)| sent.contains(name.as_str()))
+        .filter(|(_, name)| {
+            closure(vec![(*name).clone()], &spec.schemas)
+                .iter()
+                .any(|reached| coerces(&spec.schemas[reached.as_str()], pick))
+        })
+        .map(|(position, name)| {
+            let slot = Slot::operation(
+                spec.operations.len() + position,
+                format!("request schema of `{name}`"),
+            );
+            let base = format!("{}Request", naming.schema_value_base(name));
+            let twin = Twin {
+                name: zod.affixed(&base, &naming.dedupe(&slot)),
+                slot,
+            };
+            (name.clone(), twin)
+        })
+        .collect()
+}
+
+fn closure(mut pending: Vec<String>, schemas: &SchemaMap) -> HashSet<String> {
+    let mut seen = HashSet::new();
+    while let Some(name) = pending.pop() {
+        if let Some(schema) = schemas.get(&name)
+            && seen.insert(name)
+        {
+            pending.extend(collect_refs(schema));
+        }
+    }
+    seen
+}
+
+fn coerces(schema: &SchemaNode, pick: CoercionPick) -> bool {
+    match schema {
+        SchemaNode::Primitive {
+            primitive, format, ..
+        } => match primitive {
+            PrimitiveKind::String => {
+                pick.strings
+                    && !matches!(
+                        format.as_deref(),
+                        Some("date-time" | "date" | "uuid" | "email" | "uri" | "url")
+                    )
+            }
+            PrimitiveKind::Integer | PrimitiveKind::Number => pick.numbers,
+            PrimitiveKind::Boolean | PrimitiveKind::Null => false,
+        },
+        SchemaNode::Object {
+            properties,
+            additional_properties,
+            ..
+        } => properties
+            .values()
+            .chain(additional_properties.as_deref())
+            .any(|child| coerces(child, pick)),
+        SchemaNode::Array { items, .. } => coerces(items, pick),
+        SchemaNode::AllOf { items, .. }
+        | SchemaNode::OneOf { items, .. }
+        | SchemaNode::AnyOf { items, .. } => items.iter().any(|item| coerces(item, pick)),
+        _ => false,
+    }
+}
+
 fn annotated_components<'s>(schemas: &'s SchemaMap, cycles: &Cycles<'_>) -> Vec<&'s str> {
     schemas
         .keys()
@@ -394,9 +522,10 @@ fn render_zod(plugin: &PluginContext<'_>, zod: &ZodOptions) -> Result<(String, V
 
     let findings: RefCell<Vec<Finding>> = RefCell::new(Vec::new());
     let mut out = String::new();
-    if spec.schemas.is_empty() {
+    if spec.schemas.is_empty() && spec.operations.is_empty() {
         return Ok((out, Vec::new()));
     }
+    let blobs = blob_schema_names(spec);
     let _ = writeln!(out, "{}", zod.import_line(output));
     let types_on = plugin.config.plugins.is_on(TsPlugin.name());
     let (imported, declared): (Vec<&str>, Vec<&str>) = annotated
@@ -443,8 +572,16 @@ fn render_zod(plugin: &PluginContext<'_>, zod: &ZodOptions) -> Result<(String, V
     }
     out.push('\n');
 
-    for (name, schema) in &spec.schemas {
+    let twins = request_twins(naming, spec, zod);
+    let originals = spec.schemas.iter().map(|(name, schema)| {
         let zod_name = zod.schema_name_for(naming, name);
+        (name, schema, zod_name, None)
+    });
+    let uncoerced = twins.iter().map(|(name, twin)| {
+        let schema = &spec.schemas[name];
+        (name, schema, twin.name.clone(), Some(&twins))
+    });
+    for (name, schema, zod_name, request) in originals.chain(uncoerced) {
         let ctx = ZodCtx {
             naming,
             zod,
@@ -453,25 +590,141 @@ fn render_zod(plugin: &PluginContext<'_>, zod: &ZodOptions) -> Result<(String, V
             component: name,
             owner: name,
             in_getter: false,
+            eager_refs: false,
+            binary_as_blob: blobs.contains(name),
             inlined: None,
             siblings: &[],
             findings: &findings,
+            request,
         };
         let expr = schema_to_zod(schema, ctx)?;
-        let annotation = if annotated.contains(&name.as_str()) {
+        let annotation = if annotated.contains(&String::as_str(name)) {
             format!(": {}<{}>", zod.type_annotation(output), local_name(name))
         } else {
             String::new()
         };
         let _ = writeln!(out, "export const {zod_name}{annotation} = {expr};");
-        if zod.inferred {
+        if zod.inferred && request.is_none() {
             let type_name = inferred_type_name(&naming.schema_value_name(name));
             let _ = writeln!(out, "export type {type_name} = z.infer<typeof {zod_name}>;");
         }
         out.push('\n');
     }
 
+    let operation_types = OperationTypes::new(naming, spec);
+    for (index, types) in operation_types.iter().enumerate() {
+        for entry in operation_entries(naming, zod, index, types) {
+            let ctx = ZodCtx {
+                naming,
+                zod,
+                mini: zod.is_mini(output),
+                cycles: &cycles,
+                component: &entry.name,
+                owner: &entry.name,
+                in_getter: false,
+                eager_refs: true,
+                binary_as_blob: false,
+                inlined: None,
+                siblings: &[],
+                findings: &findings,
+                request: None,
+            };
+            let expr = entry_to_zod(&entry.value, ts.strip_readonly, &twins, ctx)?;
+            let _ = writeln!(out, "export const {} = {expr};", entry.name);
+            if zod.inferred {
+                let type_name = inferred_type_name(&entry.type_name);
+                let _ = writeln!(
+                    out,
+                    "export type {type_name} = z.infer<typeof {}>;",
+                    entry.name
+                );
+            }
+            out.push('\n');
+        }
+    }
+
     Ok((out, findings.into_inner()))
+}
+
+fn entry_to_zod<'a>(
+    value: &Value<'_>,
+    strip_readonly: bool,
+    twins: &'a Twins,
+    ctx: ZodCtx<'a>,
+) -> Result<String> {
+    let request = ZodCtx {
+        request: Some(twins),
+        ..ctx
+    };
+    Ok(match value {
+        Value::Alias(name) => name.clone(),
+        Value::Union(names) => format!("z.union([{}])", names.join(", ")),
+        Value::Object(fields) => {
+            let fields: Vec<String> = fields
+                .iter()
+                .map(|(key, name)| format!("  {}: {name}", object_key(key)))
+                .collect();
+            object_call(ObjectStyle::Open, &format!("\n{}\n", fields.join(",\n")))
+        }
+        Value::Headers(headers) => {
+            let fields = headers
+                .iter()
+                .map(|header| {
+                    let field = schema_to_zod(&header.schema, ctx)?;
+                    let field = if header.required {
+                        field
+                    } else {
+                        optional_expr(field, &ctx)
+                    };
+                    Ok(format!("  {}: {field}", object_key(&header.name)))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            object_call(ObjectStyle::Open, &format!("\n{}\n", fields.join(",\n")))
+        }
+        Value::Schema(Shape::Plain(schema, parameter)) => {
+            let expr = schema_to_zod(schema, if parameter.is_some() { request } else { ctx })?;
+            match parameter {
+                Some(parameter) if !parameter.required => optional_expr(expr, &ctx),
+                _ => expr,
+            }
+        }
+        Value::Schema(Shape::Response(shape)) => match shape {
+            BodyShape::Schema(schema) | BodyShape::Form(schema) => {
+                schema_to_zod(&schema.without_write_only(), ctx)?
+            }
+            other => body_placeholder(*other),
+        },
+        Value::Schema(Shape::Request(shape)) => {
+            let stripped = |schema: &SchemaNode| {
+                if strip_readonly {
+                    request_body_without_read_only(schema, ctx.cycles.schemas())
+                } else {
+                    schema.clone()
+                }
+            };
+            match shape {
+                BodyShape::Schema(schema) => schema_to_zod(&stripped(schema), request)?,
+                BodyShape::Form(schema) => schema_to_zod(
+                    &stripped(schema),
+                    ZodCtx {
+                        binary_as_blob: true,
+                        ..request
+                    },
+                )?,
+                other => body_placeholder(*other),
+            }
+        }
+        Value::Schema(Shape::Unknown) => "z.unknown()".to_string(),
+    })
+}
+
+fn body_placeholder(shape: BodyShape<'_>) -> String {
+    match shape {
+        BodyShape::Blob => "z.instanceof(Blob)",
+        BodyShape::Text => "z.string()",
+        _ => "z.unknown()",
+    }
+    .to_string()
 }
 
 #[derive(Clone, Copy)]
@@ -482,13 +735,30 @@ struct ZodCtx<'a> {
     component: &'a str,
     owner: &'a str,
     in_getter: bool,
+    eager_refs: bool,
+    binary_as_blob: bool,
     mini: bool,
     inlined: Option<&'a InlineStack<'a>>,
     siblings: &'a [&'a SchemaNode],
     findings: &'a RefCell<Vec<Finding>>,
+    request: Option<&'a Twins>,
 }
 
 impl ZodCtx<'_> {
+    fn component_name(&self, name: &str) -> String {
+        match self.request.and_then(|twins| twins.get(name)) {
+            Some(twin) => twin.name.clone(),
+            None => self.zod.schema_name_for(self.naming, name),
+        }
+    }
+
+    fn coercion(&self) -> CoercionPick {
+        match self.request {
+            Some(_) => CoercionPick::default(),
+            None => self.zod.coercion.pick(),
+        }
+    }
+
     fn alone(self) -> Self {
         Self {
             siblings: &[],
@@ -575,8 +845,13 @@ fn schema_to_zod(schema: &SchemaNode, ctx: ZodCtx<'_>) -> Result<String> {
             nullable,
             ..
         } => {
-            let coerce = ctx.zod.coercion.pick();
+            let coerce = ctx.coercion();
             let mut expr = match primitive {
+                PrimitiveKind::String
+                    if ctx.binary_as_blob && format.as_deref() == Some("binary") =>
+                {
+                    "z.instanceof(Blob)".into()
+                }
                 PrimitiveKind::String => match format.as_deref() {
                     Some("date-time") => "z.iso.datetime({ offset: true })".into(),
                     Some("date") => "z.iso.date()".into(),
@@ -934,7 +1209,7 @@ impl<'s> Spread<'s> {
 }
 
 fn component_shape(name: &str, object: &SchemaNode, ctx: ZodCtx<'_>) -> String {
-    let schema = ctx.zod.schema_name_for(ctx.naming, name);
+    let schema = ctx.component_name(name);
     if matches!(object, SchemaNode::Object { nullable: true, .. }) {
         format!("{schema}.def.innerType.shape")
     } else {
@@ -999,12 +1274,12 @@ fn colliding_fields(spreads: &[Spread<'_>], overridden: &[&str], ctx: ZodCtx<'_>
 }
 
 fn ref_expr(name: &str, method: &str, ctx: ZodCtx<'_>) -> String {
-    let zod_name = ctx.zod.schema_name_for(ctx.naming, name);
+    let zod_name = ctx.component_name(name);
     lazy(format!("{zod_name}{method}"), ctx)
 }
 
 fn lazy(expression: String, ctx: ZodCtx<'_>) -> String {
-    if ctx.in_getter {
+    if ctx.in_getter || ctx.eager_refs {
         expression
     } else {
         format!("z.lazy(() => {expression})")
@@ -1059,7 +1334,7 @@ fn catchall_expr(expr: String, additional: String, ctx: &ZodCtx<'_>) -> String {
 
 fn extended_ref(name: &str, shape: &str, ctx: ZodCtx<'_>) -> String {
     if ctx.mini {
-        let base = ctx.zod.schema_name_for(ctx.naming, name);
+        let base = ctx.component_name(name);
         lazy(format!("z.extend({base}, {shape})"), ctx)
     } else {
         ref_expr(name, &format!(".extend({shape})"), ctx)

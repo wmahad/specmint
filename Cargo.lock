@@ -1588,6 +1588,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "specmint-hooks"
+version = "0.1.0"
+dependencies = [
+ "schemars",
+ "serde",
+ "specmint",
+ "specmint-plugin-client",
+ "specmint-plugin-ts",
+]
+
+[[package]]
 name = "specmint-napi"
 version = "0.1.0"
 dependencies = [
@@ -1610,6 +1621,7 @@ dependencies = [
  "serde_json",
  "specmint",
  "specmint-plugin-ts",
+ "specmint-plugin-zod",
 ]
 
 [[package]]
@@ -1639,6 +1651,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "specmint-plugin-react-query"
+version = "0.1.0"
+dependencies = [
+ "schemars",
+ "serde",
+ "serde_json",
+ "specmint",
+ "specmint-hooks",
+ "specmint-plugin-client",
+ "specmint-plugin-ts",
+ "specmint-plugin-zod",
+]
+
+[[package]]
 name = "specmint-plugin-ts"
 version = "0.1.0"
 dependencies = [
@@ -1653,6 +1679,7 @@ dependencies = [
 name = "specmint-plugin-zod"
 version = "0.1.0"
 dependencies = [
+ "indexmap",
  "schemars",
  "serde",
  "serde_json",
@@ -1672,6 +1699,7 @@ dependencies = [
  "specmint-plugin-client",
  "specmint-plugin-faker",
  "specmint-plugin-msw",
+ "specmint-plugin-react-query",
  "specmint-plugin-ts",
  "specmint-plugin-zod",
  "tempfile",

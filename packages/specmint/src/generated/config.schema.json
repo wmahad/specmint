@@ -89,6 +89,16 @@
               "$ref": "#/$defs/ClientOptions"
             }
           ]
+        },
+        "reactQuery": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/ReactQueryOptions"
+            }
+          ]
         }
       },
       "additionalProperties": false
@@ -845,6 +855,9 @@
         "returnType": {
           "$ref": "#/$defs/ClientReturnType"
         },
+        "validator": {
+          "$ref": "#/$defs/ClientValidator"
+        },
         "naming": {
           "$ref": "#/$defs/AffixNamingPatch"
         },
@@ -863,6 +876,87 @@
         "data",
         "plain"
       ]
+    },
+    "ClientValidator": {
+      "anyOf": [
+        {
+          "enum": [
+            "zod",
+            false
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "request": {
+              "enum": [
+                "zod",
+                false
+              ]
+            },
+            "params": {
+              "enum": [
+                "zod",
+                false
+              ]
+            },
+            "response": {
+              "enum": [
+                "zod",
+                false
+              ]
+            }
+          }
+        }
+      ],
+      "default": false
+    },
+    "ReactQueryOptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "output": {
+          "$ref": "#/$defs/PluginOutput"
+        },
+        "hooks": {
+          "type": "boolean",
+          "default": false
+        },
+        "query": {
+          "$ref": "#/$defs/MethodGroupSetting"
+        },
+        "mutation": {
+          "$ref": "#/$defs/MethodGroupSetting"
+        }
+      }
+    },
+    "MethodGroupSetting": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "$ref": "#/$defs/MethodGroupOptions"
+        }
+      ]
+    },
+    "MethodGroupOptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "methods": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": null
+        },
+        "importPath": {
+          "type": "string",
+          "default": null
+        }
+      }
     }
   }
 }
