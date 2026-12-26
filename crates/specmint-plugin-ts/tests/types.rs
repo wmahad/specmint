@@ -1,4 +1,6 @@
 use serde_json::json;
+use specmint::naming::Naming;
+use specmint::plugin::{Plugin, PluginContext};
 use specmint::testing::{
     AWKWARD_NAMES, DISCRIMINATORS, PARITY, TINY, config, one_file, propagated_spec, spec,
 };
@@ -389,8 +391,8 @@ fn a_nullable_as_const_enum_adds_null_where_kubb_merges_the_reference() {
     );
     assert!(types.contains("  kind: NullableKindKey | null;"), "{types}");
     assert!(
-        types.contains("  kinds?: NullableKindKey[];"),
-        "array items keep only their own nullability:\n{types}"
+        types.contains("  kinds?: (NullableKindKey | null)[];"),
+        "array items take the null their zod schema accepts:\n{types}"
     );
     assert!(
         types.contains("export type FindPetsStatus200 = NullableKindKey | null;"),
@@ -430,8 +432,8 @@ components:
         "{types}"
     );
     assert!(
-        types.contains("export type FindPetsQueryStatus2Key = ")
-            && types.contains("  status?: FindPetsQueryStatus2Key;"),
+        types.contains("export type FindPetsQueryStatus_2Key = ")
+            && types.contains("  status?: FindPetsQueryStatus_2Key;"),
         "{types}"
     );
 }
@@ -771,4 +773,48 @@ fn propagate_moves_each_tag_into_the_member_and_keeps_the_union_plain() {
     ] {
         assert!(types.contains(line), "missing {line:?} in:\n{types}");
     }
+}
+
+const INDEXED: &str = r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:
+    Counts: { type: object, required: [name], properties: { name: { type: string }, nickname: { type: string } }, additionalProperties: { type: integer } }
+    Loose: { type: object, required: [label], properties: { label: { type: string } }, additionalProperties: { type: string } }
+"##;
+
+#[test]
+fn an_index_signature_covers_the_properties_beside_it() {
+    for syntax in ["type", "interface"] {
+        let types = one_file(
+            &TsPlugin,
+            &spec(INDEXED),
+            &config(json!({ "plugins": { "ts": { "syntaxType": syntax } } })),
+        );
+        assert!(
+            types.contains("  [key: string]: number | string | undefined;"),
+            "{types}"
+        );
+        assert!(types.contains("  [key: string]: string;"), "{types}");
+    }
+}
+
+#[test]
+fn a_widened_index_signature_is_reported() {
+    let spec = spec(INDEXED);
+    let config = config(json!({ "plugins": { "ts": true } }));
+    let naming = Naming::new(config.naming.clone()).expect("naming");
+    let context = PluginContext {
+        config: &config,
+        naming: &naming,
+        spec: &spec,
+    };
+    let warnings = TsPlugin.warnings(&context, &["ts"]).expect("warnings");
+
+    assert_eq!(
+        warnings,
+        vec!["Counts has additionalProperties beside properties of another type, so types.ts widens its index signature to their types: an extra key of one of those types type-checks".to_string()]
+    );
 }
