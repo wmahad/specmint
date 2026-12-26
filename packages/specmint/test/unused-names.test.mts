@@ -11,22 +11,6 @@ const cli = path.join(packageDir, "dist", "cli.mjs");
 const tsc = path.join(packageDir, "node_modules", ".bin", process.platform === "win32" ? "tsc.cmd" : "tsc");
 const fixtures = path.join(packageDir, "..", "..", "crates", "specmint-core", "tests", "fixtures");
 
-const mswStub = [
-  "declare module 'msw' {",
-  "  export type HttpHandler = { readonly info: object };",
-  "  export type Info = { request: Request; params: Record<string, string | readonly string[] | undefined> };",
-  "  type Resolver = (info: Info) => Response | Promise<Response>;",
-  "  type Method = (path: string, resolver: Resolver) => HttpHandler;",
-  "  export const http: { all: Method; get: Method; post: Method; put: Method; patch: Method; delete: Method; head: Method; options: Method };",
-  "  export class HttpResponse<T = unknown> extends Response {",
-  "    constructor(body?: BodyInit | null, init?: ResponseInit);",
-  "    static json<T>(body: T, init?: ResponseInit): HttpResponse<T>;",
-  "  }",
-  "  export function delay(ms?: number): Promise<void>;",
-  "}",
-  "",
-].join("\n");
-
 const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "specmint-unused-")));
 after(() => rmSync(dir, { recursive: true, force: true }));
 symlinkSync(path.join(packageDir, "node_modules"), path.join(dir, "node_modules"), "dir");
@@ -70,7 +54,6 @@ for (const [{ label, write }, parser] of cases.flatMap((spec) => ["data", "faker
     const project = path.join(dir, name);
     mkdirSync(project);
     write(path.join(project, "spec.yaml"));
-    writeFileSync(path.join(project, "stubs.d.ts"), mswStub);
     writeFileSync(
       path.join(project, "specmint.config.json"),
       JSON.stringify({
@@ -96,7 +79,6 @@ for (const [{ label, write }, parser] of cases.flatMap((spec) => ["data", "faker
         "--skipLibCheck",
         "--types", "",
         "--pretty", "false",
-        path.join(project, "stubs.d.ts"),
         ...tsFiles(path.join(project, "gen")),
       ],
       { cwd: project, encoding: "utf8" },
