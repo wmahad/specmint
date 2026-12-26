@@ -5,6 +5,7 @@ mod model;
 mod options;
 mod parse;
 mod reuse;
+mod scope;
 mod swagger;
 mod validate;
 
