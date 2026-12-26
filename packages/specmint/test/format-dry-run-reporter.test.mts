@@ -477,3 +477,19 @@ test("createSpecmint keeps the files and warnings of a config whose output pass 
   assert.equal(result.warnings.length, 1);
   assert.equal(result.configs[0].error, result.errors[0]);
 });
+
+test("barrel files are formatted with the other output and listed by --dry-run and the json report", () => {
+  const dir = project({ format: "prettier", barrel: { type: "named" } }, { ".prettierrc": JSON.stringify({ semi: false }), ".gitignore": "gen/\n" });
+  const listed = (flags: string[]) =>
+    singleConfig<{ files: { path: string; status: string }[] }>(run(dir, "--reporter", "json", ...flags).stdout)
+      .files.map((file) => `${file.status} ${file.path}`)
+      .sort();
+  const files = ["gen/factories.ts", "gen/index.ts", "gen/types.ts"];
+  assert.deepEqual(listed(["--dry-run"]), files.map((file) => `created ${file}`));
+  assert.deepEqual(listed([]), files.map((file) => `created ${file}`));
+  const barrel = readFileSync(path.join(dir, "gen", "index.ts"), "utf8");
+  assert.match(barrel, /^export /m);
+  assert.doesNotMatch(barrel, /;$/m);
+  assert.deepEqual(listed([]), files.map((file) => `unchanged ${file}`));
+  assert.deepEqual(listed(["--dry-run", "--force"]), files.map((file) => `unchanged ${file}`));
+});

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -299,10 +299,13 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
     if !opts.force
         && recorded.hash.as_deref() == Some(run_hash.as_str())
         && outputs_exist(&config.output.path, &expected_files)
-        && outputs_match(&config.output.path, &expected_files, &recorded.files)
+        && outputs_match(&config.output.path, &recorded.files)
     {
         info!("parsed spec and config unchanged and outputs present; skipping emit");
-        let paths: Vec<PathBuf> = expected_files
+        if selection.asks_for_barrels(&config)? {
+            report.warnings.extend(selection.run(&ctx)?.warnings);
+        }
+        let paths: Vec<PathBuf> = every_output(expected_files, &recorded.files)
             .into_iter()
             .map(|f| config.output.path.join(f))
             .collect();
@@ -324,7 +327,9 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
     }
 
     let t2 = Instant::now();
-    let files = selection.run(&ctx)?;
+    let emitted = selection.run(&ctx)?;
+    report.warnings.extend(emitted.warnings);
+    let files = emitted.files;
     report.timings.emit = t2.elapsed();
 
     let clean = config.output.clean && opts.mode != Some(GenerateMode::Types);
@@ -405,19 +410,18 @@ fn written_hashes(
     Ok(hashes)
 }
 
-fn outputs_match(
-    output_dir: &Path,
-    relative_files: &[PathBuf],
-    recorded: &BTreeMap<String, FileHashes>,
-) -> bool {
-    if recorded.is_empty() {
-        return true;
-    }
-    relative_files.iter().all(|relative| {
-        let Some(hashes) = recorded.get(&manifest_key(relative)) else {
-            return false;
-        };
-        std::fs::read(output_dir.join(relative))
+fn every_output(expected: Vec<PathBuf>, recorded: &BTreeMap<String, FileHashes>) -> Vec<PathBuf> {
+    let listed: BTreeSet<String> = expected.iter().map(|file| manifest_key(file)).collect();
+    let others = recorded
+        .keys()
+        .filter(|key| !listed.contains(*key))
+        .map(PathBuf::from);
+    expected.iter().cloned().chain(others).collect()
+}
+
+fn outputs_match(output_dir: &Path, recorded: &BTreeMap<String, FileHashes>) -> bool {
+    recorded.iter().all(|(file, hashes)| {
+        std::fs::read(output_dir.join(file))
             .is_ok_and(|bytes| LoadedSchema::hash_bytes(&bytes) == hashes.written)
     })
 }

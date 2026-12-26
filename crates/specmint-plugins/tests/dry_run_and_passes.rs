@@ -788,3 +788,59 @@ fn a_dry_run_without_a_record_of_an_earlier_run_says_what_it_compared() {
         report.warnings
     );
 }
+
+#[test]
+fn barrel_files_are_listed_by_dry_runs_skipped_runs_and_the_json_report() {
+    let dir = project(serde_json::json!({ "barrel": { "type": "named" } }));
+    let files = |report: &GenerateReport| {
+        let mut files: Vec<(String, FileStatus)> = statuses(report, dir.path());
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+        files
+    };
+    let all = |status: FileStatus| {
+        ["gen/factories.ts", "gen/index.ts", "gen/types.ts"]
+            .map(|file| (file.to_string(), status))
+            .to_vec()
+    };
+
+    let dry = run(dir.path(), true, false).unwrap();
+    assert_eq!(files(&dry), all(FileStatus::Created));
+
+    run(dir.path(), false, false).unwrap();
+    let skipped = run(dir.path(), false, false).unwrap();
+    assert!(skipped.skipped);
+    assert_eq!(files(&skipped), all(FileStatus::Unchanged));
+    assert_eq!(skipped.written.len(), 3);
+    let json = one_config_run(&skipped);
+    assert_eq!(json["configs"][0]["files"].as_array().unwrap().len(), 3);
+
+    std::fs::write(dir.path().join("gen/index.ts"), "export {};\n").unwrap();
+    assert!(!run(dir.path(), false, false).unwrap().skipped);
+}
+
+#[test]
+fn a_hand_edited_file_that_only_the_record_knows_is_written_again() {
+    let dir = project(serde_json::json!({}));
+    let path = dir.path().join("specmint.config.json");
+    let mut config: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    config["plugins"] = serde_json::json!({ "ts": true, "client": true });
+    std::fs::write(&path, config.to_string()).unwrap();
+    let written = run(dir.path(), false, false).unwrap().written;
+    let skipped = run(dir.path(), false, false).unwrap();
+    assert!(skipped.skipped);
+    let mut listed = skipped.written.clone();
+    let mut expected = written.clone();
+    listed.sort();
+    expected.sort();
+    assert_eq!(listed, expected);
+
+    for file in &written {
+        std::fs::write(file, "export {};\n").unwrap();
+        assert!(
+            !run(dir.path(), false, false).unwrap().skipped,
+            "{}",
+            file.display()
+        );
+    }
+}

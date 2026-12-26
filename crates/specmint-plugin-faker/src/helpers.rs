@@ -125,11 +125,17 @@ function withSyncedPagination<T>(value: T, paths: PaginationPaths, overrides?: u
 const FROM_PATTERN: &str = r#"function fromPattern(pattern: RegExp): string {
   const generator = new RandExp(pattern);
   generator.randInt = (min, max) => faker.number.int({ min, max });
-  for (const [, from, to, single] of pattern.source.matchAll(/([^\x00-\x7e])-([^\x00-\x7e])|([^\x00-\x7e])/gu)) {
+  for (const [, from, to, single] of pattern.source.matchAll(/([^\x20-\x7e])-([^\x20-\x7e])|([^\x20-\x7e])/gu)) {
     const low = (from ?? single)!.codePointAt(0)!;
     const high = (to ?? single)!.codePointAt(0)!;
     if (low <= high) generator.defaultRange.add(low, high);
   }
+  const value = generator.gen();
+  if (pattern.test(value)) return value;
+  for (const [escape, code] of [['\\t', 9], ['\\n', 10], ['\\r', 13]] as const) {
+    if (pattern.source.includes(escape)) generator.defaultRange.add(code, code);
+  }
+  generator.defaultRange.add(0xa1, 0x2ff);
   return generator.gen();
 }
 

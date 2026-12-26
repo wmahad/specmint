@@ -9,16 +9,24 @@ pub fn for_plugin(config: &Config, meta: &SpecMeta, plugin: &str) -> Result<Bann
         .map(|output| output.banner_and_footer)
         .unwrap_or_default()
         .or(&config.output.banner_and_footer);
+    Ok(filled(config, meta, set))
+}
+
+pub fn for_output(config: &Config, meta: &SpecMeta) -> BannerAndFooter {
+    filled(config, meta, config.output.banner_and_footer.clone())
+}
+
+fn filled(config: &Config, meta: &SpecMeta, set: BannerAndFooter) -> BannerAndFooter {
     let values = Values::new(config, meta);
     let banner = match set.banner {
         Some(banner) => values.fill(&banner),
         None => default_banner(config.output.default_banner, &values),
     };
     let footer = set.footer.map(|footer| values.fill(&footer));
-    Ok(BannerAndFooter {
+    BannerAndFooter {
         banner: as_block(&banner),
         footer: footer.as_deref().and_then(as_block),
-    })
+    }
 }
 
 impl BannerAndFooter {
