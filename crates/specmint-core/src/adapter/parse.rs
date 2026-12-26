@@ -497,6 +497,7 @@ fn convert_response_headers(
             style: None,
             explode: None,
             allow_reserved: false,
+            content_type: parameter_content_type(&header.format),
         });
     }
     Ok(out)
@@ -570,6 +571,7 @@ fn convert_parameter(
         style,
         explode: data.explode,
         allow_reserved,
+        content_type: parameter_content_type(&data.format),
     }))
 }
 
@@ -588,6 +590,17 @@ fn path_style(style: &PathStyle) -> Option<ParameterStyle> {
         PathStyle::Label => Some(ParameterStyle::Label),
         PathStyle::Matrix => Some(ParameterStyle::Matrix),
     }
+}
+
+fn parameter_content_type(format: &ParameterSchemaOrContent) -> Option<String> {
+    let ParameterSchemaOrContent::Content(content) = format else {
+        return None;
+    };
+    content
+        .get_key_value("application/json")
+        .or_else(|| content.iter().find(|(_, media)| media.schema.is_some()))
+        .or_else(|| content.first())
+        .map(|(content_type, _)| content_type.clone())
 }
 
 fn parameter_schema(format: &ParameterSchemaOrContent, name: &str) -> Result<SchemaNode> {

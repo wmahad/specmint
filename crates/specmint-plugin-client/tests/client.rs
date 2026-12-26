@@ -25,6 +25,7 @@ fn writes_one_file_per_get_operation_a_barrel_and_the_runtime() {
             ".specmint/config.ts",
             ".specmint/mediaTypes.ts",
             ".specmint/serializers.ts",
+            ".specmint/transport.ts",
             ".specmint/types.ts",
             "clients/findPetsByStatus.ts",
             "clients/findPetsByTags.ts",
@@ -241,9 +242,8 @@ paths:
     );
 }
 
-#[test]
-fn operations_that_are_not_get_are_reported_as_not_generated_yet() {
-    let parsed = spec(PETSTORE);
+fn warnings(yaml: &str) -> Vec<String> {
+    let parsed = spec(yaml);
     let cfg = config(json!({ "plugins": { "ts": true, "client": true } }));
     let naming = specmint::naming::Naming::new(cfg.naming.clone()).unwrap();
     let ctx = PluginContext {
@@ -251,11 +251,93 @@ fn operations_that_are_not_get_are_reported_as_not_generated_yet() {
         naming: &naming,
         spec: &parsed,
     };
+    ClientPlugin.warnings(&ctx, &["ts", "client"]).unwrap()
+}
+
+#[test]
+fn each_operation_that_is_not_get_is_reported_on_its_own_line() {
     assert_eq!(
-        ClientPlugin.warnings(&ctx, &["ts", "client"]).unwrap(),
+        warnings(PETSTORE),
         [
-            "the client writes GET operations only for now, so it skipped addPet (POST) and deletePet (DELETE)"
+            "the client writes GET operations only for now, so it skipped addPet (POST)",
+            "the client writes GET operations only for now, so it skipped deletePet (DELETE)",
         ]
+    );
+}
+
+#[test]
+fn a_function_name_that_is_taken_or_not_allowed_is_renamed_and_reported() {
+    let yaml = r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths:
+  /a:
+    get: { operationId: index, responses: { "204": { description: none } } }
+  /b:
+    get: { operationId: get_thing, responses: { "204": { description: none } } }
+  /c:
+    get: { operationId: getThing, responses: { "204": { description: none } } }
+  /d:
+    get: { operationId: delete, responses: { "204": { description: none } } }
+"##;
+    let files = files(
+        &[&ClientPlugin],
+        &spec(yaml),
+        &config(json!({ "plugins": { "ts": true, "client": true } })),
+    );
+    assert!(files["clients/index2.ts"].contains("export function index2<"));
+    assert!(files["clients/getThing.ts"].contains("url: '/b'"));
+    assert!(files["clients/getThing2.ts"].contains("url: '/c'"));
+    assert!(files["clients/_delete.ts"].contains("export function _delete<"));
+    assert!(files["clients/index.ts"].contains("export { index2 } from './index2';"));
+    assert_eq!(
+        warnings(yaml),
+        [
+            "the client function for index is named index2, because index is not available",
+            "the client function for getThing is named getThing2, because getThing is not available",
+        ]
+    );
+}
+
+#[test]
+fn a_get_request_body_is_reported_and_keeps_the_options_required() {
+    let yaml = r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths:
+  /a:
+    get:
+      operationId: search
+      requestBody: { required: true, content: { application/json: { schema: { type: object } } } }
+      parameters:
+        - { name: q, in: query, content: { application/xml: { schema: { type: object } } } }
+      responses: { "204": { description: none } }
+"##;
+    let files = files(
+        &[&ClientPlugin],
+        &spec(yaml),
+        &config(json!({ "plugins": { "ts": true, "client": true } })),
+    );
+    assert!(
+        files["clients/search.ts"].contains("  options: Options<SearchOptions, ThrowOnError>,\n")
+    );
+    assert_eq!(
+        warnings(yaml),
+        [
+            "the client sends no body with a GET request, so the request body of search is not sent",
+            "the client cannot encode application/xml, so the query parameter q of search is sent by its style instead",
+        ]
+    );
+}
+
+#[test]
+fn a_base_url_with_an_expression_is_written_as_a_template_literal() {
+    let files =
+        petstore(json!({ "ts": true, "client": { "baseURL": "${process.env.API_URL}/`v1`" } }));
+    assert!(
+        files[".specmint/config.ts"].contains("  baseURL: `${process.env.API_URL}/\\`v1\\``,\n"),
+        "{}",
+        files[".specmint/config.ts"]
     );
 }
 

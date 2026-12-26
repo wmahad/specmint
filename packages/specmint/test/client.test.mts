@@ -16,6 +16,83 @@ const petstore = path.join(packageDir, "..", "..", "crates", "specmint-core", "t
 const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "specmint-client-")));
 after(() => rmSync(dir, { recursive: true, force: true }));
 
+const edgeSpec = `
+openapi: 3.0.3
+info: { title: edges, version: "1" }
+paths:
+  /files/{name}:
+    get:
+      operationId: getFile
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: ok }
+  /lists/{ids}/{filter}:
+    get:
+      operationId: getList
+      parameters:
+        - { name: ids, in: path, required: true, style: label, schema: { type: array, items: { type: integer } } }
+        - name: filter
+          in: path
+          required: true
+          content: { application/json: { schema: { type: object, additionalProperties: true } } }
+        - name: where
+          in: query
+          content: { application/json: { schema: { type: object, additionalProperties: true } } }
+        - name: X-Trace
+          in: header
+          content: { application/json: { schema: { type: object, additionalProperties: true } } }
+        - { name: session, in: cookie, schema: { type: string } }
+        - { name: ids_c, in: cookie, schema: { type: array, items: { type: integer } } }
+        - { name: flat, in: cookie, explode: false, schema: { type: array, items: { type: integer } } }
+        - name: prefs
+          in: cookie
+          content: { application/json: { schema: { type: object, additionalProperties: true } } }
+      responses:
+        "200": { description: ok }
+  /only-default:
+    get:
+      operationId: getDefault
+      responses:
+        default:
+          description: any
+          content: { application/json: { schema: { $ref: "#/components/schemas/Thing" } } }
+  /default-and-error:
+    get:
+      operationId: getDefaultAndError
+      responses:
+        "404":
+          description: no
+          content: { application/json: { schema: { type: string } } }
+        default:
+          description: any
+          content: { application/json: { schema: { $ref: "#/components/schemas/Thing" } } }
+  /range:
+    get:
+      operationId: getRange
+      responses:
+        2XX:
+          description: ok
+          content: { application/json: { schema: { $ref: "#/components/schemas/Thing" } } }
+  /unusual:
+    get:
+      operationId: getUnusual
+      responses:
+        "299":
+          description: ok
+          content: { application/json: { schema: { $ref: "#/components/schemas/Thing" } } }
+  /only-error:
+    get:
+      operationId: getOnlyError
+      responses:
+        "404":
+          description: no
+          content: { application/json: { schema: { type: string } } }
+components:
+  schemas:
+    Thing: { type: object, required: [id], properties: { id: { type: integer } } }
+`;
+
 function tsFiles(root: string): string[] {
   return readdirSync(root, { recursive: true, encoding: "utf8" })
     .filter((file) => file.endsWith(".ts"))
@@ -36,11 +113,21 @@ before(() => {
   );
   const generated = spawnSync(process.execPath, [cli, "--force"], { cwd: dir, encoding: "utf8" });
   assert.equal(generated.status, 0, generated.stderr);
-  assert.match(
-    generated.stderr + generated.stdout,
-    /the client writes GET operations only for now, so it skipped addPet \(POST\) and deletePet \(DELETE\)/,
+  for (const skipped of ["addPet (POST)", "deletePet (DELETE)"]) {
+    assert.ok((generated.stderr + generated.stdout).includes(`so it skipped ${skipped}`), generated.stderr);
+  }
+  writeFileSync(path.join(dir, "edges.yaml"), edgeSpec);
+  writeFileSync(
+    path.join(dir, "edges.config.json"),
+    JSON.stringify({
+      input: "edges.yaml",
+      output: { path: "edges", extension: { ".ts": ".ts" } },
+      plugins: { ts: true, client: { baseURL: "${process.env.SPECMINT_TEST_API}/v1" } },
+    }),
   );
-  for (const file of tsFiles(path.join(dir, "gen"))) {
+  const edges = spawnSync(process.execPath, [cli, "--config", "edges.config.json", "--force"], { cwd: dir, encoding: "utf8" });
+  assert.equal(edges.status, 0, edges.stderr);
+  for (const file of [...tsFiles(path.join(dir, "gen")), ...tsFiles(path.join(dir, "edges"))]) {
     writeFileSync(file, readFileSync(file, "utf8").replace("// @ts-nocheck\n", ""));
   }
 });
@@ -100,8 +187,44 @@ export async function calls(): Promise<void> {
 }
 `;
 
+const edgeCallSite = `
+import { getDefault, getDefaultAndError, getOnlyError, getRange, getUnusual } from "./edges/clients/index.ts";
+import type { Thing } from "./edges/types.ts";
+
+type IsAny<T> = 0 extends 1 & T ? true : false;
+type IsNever<T> = [T] extends [never] ? true : false;
+type IsUnknown<T> = unknown extends T ? (IsAny<T> extends true ? false : true) : false;
+
+export async function calls(): Promise<void> {
+  const fallback: Thing = (await getDefault()).data;
+  const withError: Thing = (await getDefaultAndError()).data;
+  const range: Thing = (await getRange()).data;
+  const unusual: Thing = (await getUnusual()).data;
+  const unwrapped: Thing = await getDefault().unwrap();
+  const never: IsNever<typeof unwrapped> = false;
+
+  const lenient = await getDefault({ throwOnError: false });
+  if (lenient.error === undefined) {
+    const thing: Thing = lenient.data;
+    void thing;
+  }
+
+  const onlyError = (await getOnlyError()).data;
+  const unknownData: IsUnknown<typeof onlyError> = true;
+
+  void [fallback, withError, range, unusual, never, unknownData];
+}
+`;
+
 test("the generated petstore client and a call site type-check under tsc --strict", () => {
   writeFileSync(path.join(dir, "check.mts"), callSite);
+  writeFileSync(path.join(dir, "edges.mts"), edgeCallSite);
+  for (const [check, root] of [["check.mts", "gen"], ["edges.mts", "edges"]]) {
+    typeCheck(check, root);
+  }
+});
+
+function typeCheck(check: string, root: string): void {
   const result = spawnSync(
     tsc,
     [
@@ -115,16 +238,16 @@ test("the generated petstore client and a call site type-check under tsc --stric
       "--verbatimModuleSyntax",
       "--erasableSyntaxOnly",
       "--skipLibCheck",
-      "--types", "",
       "--pretty", "false",
-      "check.mts",
-      ...tsFiles(path.join(dir, "gen")),
+      "--types", "node",
+      check,
+      ...tsFiles(path.join(dir, root)),
     ],
     { cwd: dir, encoding: "utf8" },
   );
   assert.equal(result.stdout + result.stderr, "");
   assert.equal(result.status, 0);
-});
+}
 
 type Seen = { method: string; url: string; headers: Record<string, string | string[] | undefined> };
 
@@ -185,6 +308,53 @@ test("a generated GET function sends the path, query and headers and returns the
     ],
   );
   assert.equal(seen[3].headers["x-request-id"], "abc");
+});
+
+async function edgeClient(): Promise<{ api: any; seen: Seen[] }> {
+  const seen: Seen[] = [];
+  const server = createServer((request, response) => {
+    seen.push({ method: request.method ?? "", url: request.url ?? "", headers: request.headers });
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ id: 1 }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  after(() => server.close());
+  const { port } = server.address() as AddressInfo;
+  process.env.SPECMINT_TEST_API = `http://127.0.0.1:${port}`;
+  const api = await import(`${pathToFileURL(path.join(dir, "edges", "clients", "index.ts")).href}`);
+  return { api, seen };
+}
+
+test("parameters that cannot make a path throw, and content and cookie parameters are sent", async () => {
+  const { api, seen } = await edgeClient();
+
+  for (const name of [undefined, null, "", ".", ".."]) {
+    await assert.rejects(api.getFile({ path: { name } }), /path parameter name/i, String(name));
+  }
+  await assert.rejects(api.getFile({ path: { name: ".." }, throwOnError: false }), /dot segment/);
+  await assert.rejects(api.getList({ path: { ids: [], filter: {} } }), /Missing path parameter ids/);
+  assert.equal(seen.length, 0);
+
+  await api.getFile({ path: { name: "a b/..?#" } });
+  await api.getList({
+    path: { ids: [1, 2], filter: { a: "b c" } },
+    query: { where: { x: [1] } },
+    headers: { "X-Trace": { id: "é" } },
+    cookies: { session: "a b;c", ids_c: [3, 4], flat: [5, 6], prefs: { dark: true } },
+  });
+
+  assert.deepEqual(
+    seen.map(({ url }) => url),
+    [
+      "/v1/files/a%20b%2F..%3F%23",
+      `/v1/lists/.1,2/${encodeURIComponent('{"a":"b c"}')}?where=${encodeURIComponent('{"x":[1]}')}`,
+    ],
+  );
+  assert.equal(seen[1].headers["x-trace"], '{"id":"\\u00e9"}');
+  assert.equal(
+    seen[1].headers.cookie,
+    `session=a%20b%3Bc; ids_c=3; ids_c=4; flat=5,6; prefs=${encodeURIComponent('{"dark":true}')}`,
+  );
 });
 
 test("path, query and header parameters follow the spec's style and explode", async () => {

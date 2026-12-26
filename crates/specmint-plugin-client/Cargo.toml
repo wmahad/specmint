@@ -9,7 +9,6 @@ publish.workspace = true
 
 [dependencies]
 schemars.workspace = true
-indexmap.workspace = true
 serde.workspace = true
 specmint.workspace = true
 specmint-plugin-ts.workspace = true

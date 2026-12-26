@@ -89,6 +89,8 @@ pub struct ParameterNode {
     pub explode: Option<bool>,
     #[serde(default)]
     pub allow_reserved: bool,
+    #[serde(default)]
+    pub content_type: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

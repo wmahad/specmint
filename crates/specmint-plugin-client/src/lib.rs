@@ -1,10 +1,11 @@
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use specmint::adapter::{OperationNode, ParameterLocation, ParameterNode};
+use specmint::adapter::{MediaType, OperationNode, ParameterLocation, ParameterNode};
 use specmint::config::{
     AffixNamingPatch, AffixNamingRule, CaseStyle, Config, OutputConfig, OverrideKind, PluginOutput,
 };
@@ -18,15 +19,20 @@ pub struct ClientPlugin;
 
 const RUNTIME_DIR: &str = ".specmint";
 
-const RUNTIME: [(&str, &str); 4] = [
+const RUNTIME: [(&str, &str); 5] = [
     ("client.ts", include_str!("../templates/client.ts")),
     ("mediaTypes.ts", include_str!("../templates/mediaTypes.ts")),
     (
         "serializers.ts",
         include_str!("../templates/serializers.ts"),
     ),
+    ("transport.ts", include_str!("../templates/transport.ts")),
     ("types.ts", include_str!("../templates/types.ts")),
 ];
+
+const EXTENSION_PLACEHOLDER: &str = "{{ext}}";
+
+const BARREL_NAME: &str = "index";
 
 const RUNTIME_TYPE_IMPORTS: [&str; 3] = ["Options", "RequestResult", "Unwrappable"];
 const RUNTIME_VALUE_IMPORTS: [&str; 3] = ["client", "resolveThrowOnError", "withUnwrap"];
@@ -73,6 +79,23 @@ pub struct FunctionNames(AffixNames);
 impl FunctionNames {
     pub fn name(&self, operation_id: &str) -> String {
         apply_affix_rule(operation_id, &self.0.rule_for(operation_id))
+    }
+
+    fn assign(&self, operations: &[&OperationNode]) -> Vec<String> {
+        let mut taken = HashSet::from([BARREL_NAME.to_string()]);
+        operations
+            .iter()
+            .map(|operation| {
+                let wanted = self.name(&operation.operation_id);
+                let mut name = wanted.clone();
+                let mut counter = 2;
+                while !taken.insert(name.to_ascii_lowercase()) {
+                    name = format!("{wanted}{counter}");
+                    counter += 1;
+                }
+                name
+            })
+            .collect()
     }
 }
 
@@ -146,26 +169,57 @@ impl Plugin for ClientPlugin {
     }
 
     fn warnings(&self, ctx: &PluginContext<'_>, _selected: &[&str]) -> Result<Vec<String>> {
-        let skipped: Vec<String> = ctx
+        let options = ClientOptions::from_config(ctx.config)?;
+        let mut warnings: Vec<String> = ctx
             .spec
             .operations
             .iter()
             .filter(|operation| !is_generated(operation))
             .map(|operation| {
                 format!(
-                    "{} ({})",
+                    "the client writes GET operations only for now, so it skipped {} ({})",
                     operation.operation_id,
                     operation.method.to_ascii_uppercase()
                 )
             })
             .collect();
-        if skipped.is_empty() {
-            return Ok(Vec::new());
+        let generated: Vec<&OperationNode> = ctx
+            .spec
+            .operations
+            .iter()
+            .filter(|operation| is_generated(operation))
+            .collect();
+        let names = options.function_names()?;
+        for (operation, name) in generated.iter().zip(names.assign(&generated)) {
+            let wanted = names.name(&operation.operation_id);
+            if name != wanted {
+                warnings.push(format!(
+                    "the client function for {} is named {name}, because {wanted} is not available",
+                    operation.operation_id
+                ));
+            }
+            if operation.request_body.is_some() {
+                warnings.push(format!(
+                    "the client sends no body with a GET request, so the request body of {} is not sent",
+                    operation.operation_id
+                ));
+            }
+            for parameter in &operation.parameters {
+                let Some(content_type) = &parameter.content_type else {
+                    continue;
+                };
+                let media_type = MediaType::parse(content_type);
+                if !media_type.is_json() && media_type.essence() != "text/plain" {
+                    warnings.push(format!(
+                        "the client cannot encode {content_type}, so the {} parameter {} of {} is sent by its style instead",
+                        location_name(parameter.location),
+                        parameter.name,
+                        operation.operation_id
+                    ));
+                }
+            }
         }
-        Ok(vec![format!(
-            "the client writes GET operations only for now, so it skipped {}",
-            join_names(&skipped)
-        )])
+        Ok(warnings)
     }
 
     fn generate(&self, ctx: &PluginContext<'_>) -> Result<Vec<OutputFile>> {
@@ -175,7 +229,7 @@ impl Plugin for ClientPlugin {
             .iter()
             .map(|(name, source)| OutputFile {
                 relative_path: PathBuf::from(runtime_file(name)),
-                contents: with_import_extension(output, source),
+                contents: source.replace(EXTENSION_PLACEHOLDER, output.extension.ts.as_str()),
             })
             .collect();
         files.push(OutputFile {
@@ -188,11 +242,13 @@ impl Plugin for ClientPlugin {
         let operation_types = OperationTypes::new(ctx.naming, ctx.spec);
         let mut barrel = String::new();
         let index = options.file("index.ts");
-        for types in operation_types
+        let generated: Vec<&OperationTypeNames<'_>> = operation_types
             .iter()
             .filter(|types| is_generated(types.operation()))
-        {
-            let name = names.name(&types.operation().operation_id);
+            .collect();
+        let operations: Vec<&OperationNode> =
+            generated.iter().map(|types| types.operation()).collect();
+        for (types, name) in generated.iter().zip(names.assign(&operations)) {
             let file = options.file(&format!("{name}.ts"));
             let _ = writeln!(
                 barrel,
@@ -223,36 +279,30 @@ impl Plugin for ClientPlugin {
     }
 }
 
-fn join_names(names: &[String]) -> String {
-    match names {
-        [] => String::new(),
-        [only] => only.clone(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+fn location_name(location: ParameterLocation) -> &'static str {
+    match location {
+        ParameterLocation::Path => "path",
+        ParameterLocation::Query => "query",
+        ParameterLocation::Header => "header",
+        ParameterLocation::Cookie => "cookie",
     }
 }
 
-fn with_import_extension(output: &OutputConfig, source: &str) -> String {
-    let mut out = String::with_capacity(source.len());
-    for line in source.split_inclusive('\n') {
-        match line.split_once(" from '") {
-            Some((head, rest)) if line.starts_with("import ") || line.starts_with("export ") => {
-                let (specifier, tail) = rest.split_once('\'').unwrap_or((rest, ""));
-                let _ = write!(
-                    out,
-                    "{head} from {}{tail}",
-                    quote(&import_specifier(output, specifier))
-                );
-            }
-            _ => out.push_str(line),
-        }
+fn base_url_literal(base_url: &str) -> String {
+    let is_expression = base_url
+        .split_once("${")
+        .is_some_and(|(_, rest)| rest.contains('}'));
+    if is_expression {
+        format!("`{}`", base_url.replace('`', "\\`"))
+    } else {
+        quote(base_url)
     }
-    out
 }
 
 fn render_config(output: &OutputConfig, options: &ClientOptions) -> String {
     let types = import_specifier(output, "./types.ts");
     let body = match &options.base_url {
-        Some(base_url) => format!("{{\n  baseURL: {},\n}}", quote(base_url)),
+        Some(base_url) => format!("{{\n  baseURL: {},\n}}", base_url_literal(base_url)),
         None => "{}".to_string(),
     };
     format!(
@@ -295,12 +345,13 @@ fn render_operation(
     let client = local("client");
     let options_type = types.options();
     let responses = types.responses();
-    let options_required = operation
-        .parameters
-        .iter()
-        .any(|p| p.required && p.location != ParameterLocation::Cookie);
+    let options_required = operation.request_body_required && operation.request_body.is_some()
+        || operation
+            .parameters
+            .iter()
+            .any(|p| p.required && p.location != ParameterLocation::Cookie);
     let default = if options_required { "" } else { " = {}" };
-    let result = format!("RequestResult<{responses}, ThrowOnError>");
+    let result = format!("{}<{responses}, ThrowOnError>", local("RequestResult"));
 
     let mut out = String::new();
     let _ = writeln!(
@@ -330,18 +381,12 @@ fn render_operation(
         "  options: {}<{options_type}, ThrowOnError>{default},",
         local("Options")
     );
-    let _ = writeln!(
-        out,
-        "): {}<{}> {{",
-        local("Unwrappable"),
-        result.replace("RequestResult", &local("RequestResult"))
-    );
+    let _ = writeln!(out, "): {}<{result}> {{", local("Unwrappable"));
     let _ = writeln!(
         out,
         "  const {{ client: apiClient = {client}, ...config }} = options;"
     );
     out.push('\n');
-    let result = result.replace("RequestResult", &local("RequestResult"));
     let _ = writeln!(out, "  return {}<{result}>(", local("withUnwrap"));
     let _ = writeln!(out, "    apiClient<{responses}, ThrowOnError>({{");
     let _ = writeln!(
@@ -370,6 +415,7 @@ fn styles(parameters: &[ParameterNode]) -> Option<String> {
         ("path", ParameterLocation::Path),
         ("query", ParameterLocation::Query),
         ("header", ParameterLocation::Header),
+        ("cookie", ParameterLocation::Cookie),
     ];
     let entries: Vec<String> = groups
         .iter()
@@ -378,15 +424,20 @@ fn styles(parameters: &[ParameterNode]) -> Option<String> {
                 .iter()
                 .filter(|p| p.location == *location)
                 .filter_map(|p| {
-                    let parts: Vec<String> = [
-                        p.style
-                            .map(|style| format!("style: {}", quote(style.as_str()))),
-                        p.explode.map(|explode| format!("explode: {explode}")),
-                        p.allow_reserved.then(|| "allowReserved: true".to_string()),
-                    ]
-                    .into_iter()
-                    .flatten()
-                    .collect();
+                    let parts: Vec<String> = match &p.content_type {
+                        Some(content_type) if MediaType::parse(content_type).is_json() => {
+                            vec![format!("contentType: {}", quote(content_type))]
+                        }
+                        _ => [
+                            p.style
+                                .map(|style| format!("style: {}", quote(style.as_str()))),
+                            p.explode.map(|explode| format!("explode: {explode}")),
+                            p.allow_reserved.then(|| "allowReserved: true".to_string()),
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .collect(),
+                    };
                     (!parts.is_empty())
                         .then(|| format!("{}: {{ {} }}", property_key(&p.name), parts.join(", ")))
                 })

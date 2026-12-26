@@ -2,16 +2,19 @@ export type PathStyle = 'simple' | 'label' | 'matrix';
 
 export type QueryStyle = 'form' | 'spaceDelimited' | 'pipeDelimited' | 'deepObject';
 
-export type PathParamStyle = { style?: PathStyle; explode?: boolean };
+export type PathParamStyle = { style?: PathStyle; explode?: boolean; contentType?: string };
 
-export type QueryParamStyle = { style?: QueryStyle; explode?: boolean; allowReserved?: boolean };
+export type QueryParamStyle = { style?: QueryStyle; explode?: boolean; allowReserved?: boolean; contentType?: string };
 
-export type HeaderParamStyle = { explode?: boolean };
+export type HeaderParamStyle = { explode?: boolean; contentType?: string };
+
+export type CookieParamStyle = { explode?: boolean; contentType?: string };
 
 export type Styles = {
   path?: Record<string, PathParamStyle>;
   query?: Record<string, QueryParamStyle>;
   header?: Record<string, HeaderParamStyle>;
+  cookie?: Record<string, CookieParamStyle>;
 };
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
@@ -30,6 +33,21 @@ export function encodeComponent(value: unknown): string {
   return encodeURIComponent(toValue(value));
 }
 
+function isJson(contentType: string | undefined): boolean {
+  const type = contentType?.split(';')[0]?.trim().toLowerCase() ?? '';
+  return type.endsWith('/json') || type.endsWith('+json');
+}
+
+function toAsciiJson(value: unknown): string {
+  return JSON.stringify(value).replace(/[\u007f-\uffff]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`);
+}
+
+function isEmptyValue(value: unknown): boolean {
+  if (!notNullish(value) || value === '') return true;
+  if (Array.isArray(value)) return !value.some(notNullish);
+  return isRecord(value) && entriesOf(value).length === 0;
+}
+
 function encodeReserved(value: unknown): string {
   return encodeURI(toValue(value))
     .replace(/%25([0-9A-Fa-f]{2})/g, '%$1')
@@ -42,6 +60,7 @@ function entriesOf(value: Record<string, unknown>): Array<[string, unknown]> {
 
 export function serializePathParam(name: string, value: unknown, options: PathParamStyle = {}): string {
   if (!notNullish(value)) return '';
+  if (isJson(options.contentType)) return encodeComponent(JSON.stringify(value));
   const style = options.style ?? 'simple';
   const explode = options.explode ?? false;
   const prefix = style === 'label' ? '.' : style === 'matrix' ? ';' : '';
@@ -66,9 +85,27 @@ export function serializePathParam(name: string, value: unknown, options: PathPa
 
 export function serializePath(url: string, path: unknown, styles: Record<string, PathParamStyle> = {}): string {
   const values = isRecord(path) ? path : {};
-  return url.replace(/\{([^}]+)\}/g, (_match, name: string) =>
-    serializePathParam(name, values[name], styles[name]),
-  );
+  return url
+    .split('/')
+    .map((segment) => {
+      const names: Array<string> = [];
+      const serialized = segment.replace(/\{([^{}]+)\}/g, (_match, name: string) => {
+        names.push(name);
+        const value = values[name];
+        const options = styles[name];
+        if (!isJson(options?.contentType) && isEmptyValue(value)) {
+          throw new TypeError(`Missing path parameter ${name}.`);
+        }
+        const result = serializePathParam(name, value, options);
+        if (result === '') throw new TypeError(`Missing path parameter ${name}.`);
+        return result;
+      });
+      if (names.length > 0 && (serialized === '.' || serialized === '..')) {
+        throw new TypeError(`Path parameter ${names.join(', ')} cannot be a dot segment.`);
+      }
+      return serialized;
+    })
+    .join('/');
 }
 
 const queryDelimiters: Record<QueryStyle, string> = {
@@ -91,6 +128,7 @@ function serializeDeepObject(key: string, value: unknown, encode: (value: unknow
 
 export function serializeQueryParam(key: string, value: unknown, options: QueryParamStyle = {}): Array<string> {
   if (!notNullish(value)) return [];
+  if (isJson(options.contentType)) return [`${encodeComponent(key)}=${encodeComponent(JSON.stringify(value))}`];
   const style = options.style ?? 'form';
   const explode = options.explode ?? (style === 'form' || style === 'deepObject');
   const encode = options.allowReserved ? encodeReserved : encodeComponent;
@@ -122,7 +160,9 @@ export function serializeHeaders(headers: unknown, styles: Record<string, Header
   if (!isRecord(headers)) return serialized;
   for (const [key, value] of Object.entries(headers)) {
     if (!notNullish(value)) continue;
-    if (Array.isArray(value)) {
+    if (isJson(styles[key]?.contentType)) {
+      serialized[key] = toAsciiJson(value);
+    } else if (Array.isArray(value)) {
       serialized[key] = value.filter(notNullish).map(toValue).join(',');
     } else if (isRecord(value)) {
       const entries = entriesOf(value);
@@ -134,4 +174,28 @@ export function serializeHeaders(headers: unknown, styles: Record<string, Header
     }
   }
   return serialized;
+}
+
+function serializeCookie(name: string, value: unknown, options: CookieParamStyle): string {
+  if (isJson(options.contentType)) return `${name}=${encodeComponent(JSON.stringify(value))}`;
+  const explode = options.explode ?? true;
+  if (Array.isArray(value)) {
+    const items = value.filter(notNullish).map(encodeComponent);
+    return explode ? items.map((item) => `${name}=${item}`).join('; ') : `${name}=${items.join(',')}`;
+  }
+  if (isRecord(value)) {
+    const entries = entriesOf(value);
+    if (explode) return entries.map(([key, item]) => `${encodeComponent(key)}=${encodeComponent(item)}`).join('; ');
+    return `${name}=${entries.flatMap(([key, item]) => [key, item]).map(encodeComponent).join(',')}`;
+  }
+  return `${name}=${encodeComponent(value)}`;
+}
+
+export function serializeCookies(cookies: unknown, styles: Record<string, CookieParamStyle> = {}): string {
+  if (!isRecord(cookies)) return '';
+  return Object.entries(cookies)
+    .filter(([, value]) => notNullish(value))
+    .map(([name, value]) => serializeCookie(name, value, styles[name] ?? {}))
+    .filter(Boolean)
+    .join('; ');
 }

@@ -1,11 +1,15 @@
-import type { MediaTypes } from './mediaTypes.ts';
-import type { Styles } from './serializers.ts';
+import type { MediaTypes } from './mediaTypes{{ext}}';
+import type { Styles } from './serializers{{ext}}';
 
 export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'HEAD' | 'OPTIONS' | 'TRACE';
 
-export type SuccessStatusCode = '200' | '201' | '202' | '203' | '204' | '205' | '206' | '207' | '208' | '226' | '2xx';
+export type SuccessStatusCode = `2${string}`;
 
-export type SuccessOf<TResponses> = TResponses[Extract<keyof TResponses, SuccessStatusCode>];
+type SuccessKey<TResponses> = [Extract<keyof TResponses, SuccessStatusCode>] extends [never]
+  ? Extract<keyof TResponses, 'default'>
+  : Extract<keyof TResponses, SuccessStatusCode>;
+
+export type SuccessOf<TResponses> = TResponses[SuccessKey<TResponses>];
 
 export type ErrorOf<TResponses> = TResponses[Exclude<keyof TResponses, SuccessStatusCode>];
 
@@ -45,49 +49,45 @@ type SuccessVariant<TStatus, TEntry, TKeys> = TEntry extends { contentType: stri
       response: Response;
     };
 
-type ResultByStatus<TResponses, TStatus extends keyof TResponses> = TStatus extends SuccessStatusCode
-  ? SuccessVariant<TStatus, TResponses[TStatus], keyof TResponses>
-  : {
-      status: ToStatusNumber<TStatus, keyof TResponses>;
-      data: undefined;
-      error: DataOf<TResponses[TStatus]> | EmptyErrorBody;
-      contentType: string | undefined;
-      headers: Headers;
-      request: Request;
-      response: Response;
-    };
+type ErrorVariant<TStatus, TEntry, TKeys> = {
+  status: ToStatusNumber<TStatus, TKeys>;
+  data: undefined;
+  error: DataOf<TEntry> | EmptyErrorBody;
+  contentType: string | undefined;
+  headers: Headers;
+  request: Request;
+  response: Response;
+};
 
-type ResultUnion<TResponses> = {
-  [TStatus in keyof TResponses]: ResultByStatus<TResponses, TStatus>;
-}[keyof TResponses];
+type UndeclaredSuccess = {
+  status: number;
+  data: unknown;
+  error: undefined;
+  contentType: string | undefined;
+  headers: Headers;
+  request: Request;
+  response: Response;
+};
 
 type SuccessResultUnion<TResponses> = {
-  [TStatus in Extract<keyof TResponses, SuccessStatusCode>]: ResultByStatus<TResponses, TStatus>;
-}[Extract<keyof TResponses, SuccessStatusCode>];
+  [TStatus in keyof TResponses]: TStatus extends SuccessKey<TResponses>
+    ? SuccessVariant<TStatus, TResponses[TStatus], keyof TResponses>
+    : never;
+}[keyof TResponses];
+
+type ErrorResultUnion<TResponses> = {
+  [TStatus in keyof TResponses]: TStatus extends SuccessStatusCode
+    ? never
+    : ErrorVariant<TStatus, TResponses[TStatus], keyof TResponses>;
+}[keyof TResponses];
+
+type SuccessResult<TResponses> = [SuccessKey<TResponses>] extends [never]
+  ? UndeclaredSuccess
+  : SuccessResultUnion<TResponses>;
 
 export type RequestResult<TResponses, ThrowOnError extends boolean = true> = ThrowOnError extends true
-  ? [SuccessResultUnion<TResponses>] extends [never]
-    ? {
-        status: number;
-        data: SuccessOf<TResponses>;
-        error: undefined;
-        contentType: string | undefined;
-        headers: Headers;
-        request: Request;
-        response: Response;
-      }
-    : SuccessResultUnion<TResponses>
-  : [ResultUnion<TResponses>] extends [never]
-    ? {
-        status: number;
-        data: undefined;
-        error: undefined;
-        contentType: string | undefined;
-        headers: Headers;
-        request: Request;
-        response: Response;
-      }
-    : ResultUnion<TResponses>;
+  ? SuccessResult<TResponses>
+  : SuccessResult<TResponses> | ErrorResultUnion<TResponses>;
 
 export type Unwrappable<T extends { data: unknown; error: unknown }> = Promise<T> & {
   unwrap: () => Promise<Extract<T, { error: undefined }>['data']>;
@@ -129,6 +129,7 @@ export type RequestConfig = {
   path?: unknown;
   query?: unknown;
   headers?: unknown;
+  cookies?: unknown;
   styles?: Styles | undefined;
   signal?: AbortSignal | undefined;
   options?: RequestInit | undefined;

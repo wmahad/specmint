@@ -1,23 +1,14 @@
-import { defaultConfig } from './config.ts';
-import { defaultMediaTypes, resolveMediaType } from './mediaTypes.ts';
-import { serializeHeaders, serializePath, serializeQuery } from './serializers.ts';
-import type { ClientConfig, ClientInstance, RequestConfig, Transport, UrlConfig } from './types.ts';
-import { ResponseError } from './types.ts';
+import { defaultConfig } from './config{{ext}}';
+import { defaultMediaTypes, resolveMediaType } from './mediaTypes{{ext}}';
+import { serializeCookies, serializeHeaders, serializePath, serializeQuery } from './serializers{{ext}}';
+import { defaultTransport } from './transport{{ext}}';
+import type { ClientConfig, ClientInstance, RequestConfig, UrlConfig } from './types{{ext}}';
+import { ResponseError } from './types{{ext}}';
 
-export * from './types.ts';
-export type { MediaType, MediaTypes } from './mediaTypes.ts';
-export type { HeaderParamStyle, PathParamStyle, PathStyle, QueryParamStyle, QueryStyle, Styles } from './serializers.ts';
-
-export const defaultTransport: Transport = async (resolved) => {
-  const request = new Request(resolved.url, {
-    ...resolved.options,
-    method: resolved.method,
-    headers: resolved.headers,
-    signal: resolved.signal ?? resolved.options?.signal ?? null,
-  });
-  const response = await globalThis.fetch(request);
-  return { request, response };
-};
+export * from './types{{ext}}';
+export type { MediaType, MediaTypes } from './mediaTypes{{ext}}';
+export { defaultTransport } from './transport{{ext}}';
+export type { CookieParamStyle, HeaderParamStyle, PathParamStyle, PathStyle, QueryParamStyle, QueryStyle, Styles } from './serializers{{ext}}';
 
 const emptyStatuses = new Set([204, 205, 304]);
 
@@ -37,6 +28,8 @@ export function createClient(initial: ClientConfig = {}): ClientInstance {
     for (const [key, value] of Object.entries(serializeHeaders(config.headers, config.styles?.header))) {
       headers.set(key, value);
     }
+    const cookie = serializeCookies(config.cookies, config.styles?.cookie);
+    if (cookie) headers.set('cookie', [headers.get('cookie'), cookie].filter(Boolean).join('; '));
     const transport = config.transport ?? current.transport ?? defaultTransport;
     const { request, response } = await transport({
       url: getUrl(config),

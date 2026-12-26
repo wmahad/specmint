@@ -55,7 +55,7 @@ pub fn outputs_exist(output_dir: &Path, relative_files: &[PathBuf]) -> bool {
 }
 
 pub fn relative_import(output: &OutputConfig, file: &str) -> String {
-    import_specifier(output, &format!("./{file}"))
+    import_between(output, "", file)
 }
 
 pub fn import_between(output: &OutputConfig, from_file: &str, to_file: &str) -> String {
