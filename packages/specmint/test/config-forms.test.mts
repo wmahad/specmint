@@ -34,7 +34,10 @@ test("an array of two configs with different inputs generates both and logs each
   const dir = project(`export default ${TWO};\n`);
   const { code, stdout, stderr } = run(dir);
   assert.equal(code, 0, stderr);
-  assert.equal(stderr, "specmint: generating pets\nspecmint: generating store\n");
+  assert.equal(
+    stderr,
+    "specmint: generating pets\nspecmint: generating store\nnote: array items are nullable, so the array can hold `null` entries; if the array itself can be null, put `nullable: true` on the array instead of on its `items` (at components.schemas.Entity.properties.type_ids.items)\n",
+  );
   assert.deepEqual(stdout.trim().split("\n"), [
     path.join(dir, "gen", "pets", "types.ts"),
     path.join(dir, "gen", "store", "types.ts"),

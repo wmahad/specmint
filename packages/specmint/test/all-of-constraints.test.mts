@@ -25,6 +25,16 @@ const cases: [name: string, schema: string, accepted: unknown[], rejected: unkno
   ["Anything", "{ description: hi }", [5, "x", null, {}, [1]], []],
 ];
 
+const typeLists: typeof cases = [
+  ["Several", '{ type: [string, integer, "null"], minLength: 2, minimum: 5 }', ["ab", 5, null], ["a", 4]],
+  ["OnlyNulls", '{ type: array, items: { type: ["null"] } }', [[], [null]], [[1], ["x"]]],
+  ["Mixed", "{ type: [object, array], properties: { name: { type: string } }, items: { type: string }, maxItems: 2 }", [{ name: "a" }, ["a"]], [["a", "b", "c"], 5]],
+  ["ListedNull", '{ allOf: [ { type: [string, "null"] }, { minLength: 2 } ] }', ["ab", null], ["a"]],
+  ["OnlyNull", '{ allOf: [ { type: ["null"] }, { description: hi } ] }', [null], [5, "x"]],
+  ["SeveralDescribed", "{ allOf: [ { type: [string, integer], minLength: 2, minimum: 5 }, { description: hi } ] }", ["ab", 5], ["a", 4]],
+];
+cases.push(...typeLists);
+
 const spec = `
 openapi: 3.0.3
 info: { title: t, version: "1" }
@@ -53,7 +63,7 @@ const modes = {
 };
 
 for (const [mode, zod] of Object.entries(modes)) {
-  test(`${mode}: allOf members that only constrain, document or say nothing are applied or left out`, async () => {
+  test(`${mode}: allOf members that only constrain, document or say nothing are applied or left out, and type lists check each type`, async () => {
     const root = path.join(dir, mode);
     mkdirSync(root);
     writeFileSync(

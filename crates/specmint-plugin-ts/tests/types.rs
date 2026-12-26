@@ -858,3 +858,88 @@ fn a_widened_index_signature_is_reported() {
         vec!["Counts has additionalProperties beside properties of another type, so types.ts widens its index signature to their types: an extra key of one of those types type-checks".to_string()]
     );
 }
+
+const TYPE_LISTS: &str = r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:
+    Nulls: { type: array, items: { type: ["null"] } }
+    One: { type: [string] }
+    Several: { type: [string, integer, "null"], minLength: 2, minimum: 5 }
+    Plain: { type: [string, boolean] }
+    Mixed:
+      type: [object, array, "null"]
+      required: [name]
+      properties: { name: { type: string } }
+      items: { type: [integer, string] }
+    Numbers: { type: [integer, number, "null"], minimum: 1 }
+    Listed: { type: array, items: { type: [string, integer, "null"], enum: [a, 1, null] } }
+    Either: { type: [string, integer], oneOf: [{ type: string }, { type: integer }] }
+"##;
+
+#[test]
+fn a_type_list_is_a_union_of_its_types() {
+    let types = one_file(&TsPlugin, &spec(TYPE_LISTS), &config(json!({})));
+    for expected in [
+        "export type Nulls = null[];",
+        "export type One = string;",
+        "export type Several = string | number | null;",
+        "export type Plain = string | boolean;",
+        "export type Mixed = {\n  name: string;\n} | (number | string)[] | null;",
+        "export type Numbers = number | null;",
+        "export type Listed = ('a' | 1 | null)[];",
+        "export type Either = string | number;",
+    ] {
+        assert!(types.contains(expected), "missing {expected:?}:\n{types}");
+    }
+}
+
+#[test]
+fn example_data_that_looks_like_a_schema_is_kept_as_written() {
+    let yaml = r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths:
+  /pets:
+    get:
+      operationId: listPets
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema: { type: object }
+              example: { type: [string, integer], const: 1, exclusiveMinimum: 3 }
+"##;
+    let spec = spec(yaml);
+    let examples: Vec<_> = spec.operations[0].response_content["200"][0]
+        .examples
+        .iter()
+        .filter_map(|example| example.value.clone())
+        .collect();
+    assert_eq!(
+        examples,
+        [json!({ "type": ["string", "integer"], "const": 1, "exclusiveMinimum": 3 })]
+    );
+}
+
+#[test]
+fn a_property_named_const_is_a_property() {
+    let yaml = r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:
+    Token:
+      type: object
+      properties: { const: { type: string }, kind: { const: word } }
+"##;
+    let types = one_file(&TsPlugin, &spec(yaml), &config(json!({})));
+    assert!(
+        types.contains("export type Token = {\n  const?: string;\n  kind: 'word';\n};"),
+        "{types}"
+    );
+}

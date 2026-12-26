@@ -1,6 +1,7 @@
 use serde_json::{Map, Value, json};
 
-use super::validate::{NAME_MAPS, SpecNote, index, is_literal_key, key, resolve_pointer};
+use super::scope::Scope;
+use super::validate::{SpecNote, index, key, resolve_pointer};
 
 const PASSES: usize = 3;
 
@@ -48,7 +49,7 @@ pub(super) fn fold_all_of_constraints(doc: &Value) -> Option<Folded> {
             notes: Vec::new(),
             changed: false,
         };
-        fold.visit(&mut folded, String::new(), false);
+        fold.visit(&mut folded, String::new(), Scope::Document);
         if pass == 0 {
             notes = fold.notes;
         }
@@ -422,18 +423,17 @@ struct Outcome {
 }
 
 impl Fold<'_> {
-    fn visit(&mut self, value: &mut Value, at: String, names: bool) {
+    fn visit(&mut self, value: &mut Value, at: String, scope: Scope<'_>) {
+        if !scope.reaches_schemas() {
+            return;
+        }
         match value {
             Value::Object(map) => {
                 for (name, child) in map.iter_mut() {
-                    if !names && is_literal_key(name) {
-                        continue;
-                    }
-                    let child_names =
-                        !names && child.is_object() && NAME_MAPS.contains(&name.as_str());
-                    self.visit(child, key(&at, name), child_names);
+                    let child_scope = scope.field(name, child);
+                    self.visit(child, key(&at, name), child_scope);
                 }
-                if names {
+                if !scope.is_node() {
                     return;
                 }
                 let Some(outcome) = self.folded(map, &mut Vec::new()) else {
@@ -460,7 +460,7 @@ impl Fold<'_> {
             }
             Value::Array(items) => {
                 for (i, child) in items.iter_mut().enumerate() {
-                    self.visit(child, index(&at, i), false);
+                    self.visit(child, index(&at, i), scope.entry());
                 }
             }
             _ => {}

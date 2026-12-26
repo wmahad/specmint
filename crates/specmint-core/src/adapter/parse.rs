@@ -4,16 +4,17 @@ use openapiv3::{
     ParameterSchemaOrContent, PathStyle, QueryStyle, ReferenceOr, Schema, SchemaKind, StatusCode,
     StringFormat, Type, VariantOrUnknownOrEmpty,
 };
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::adapter::all_of::{Folded, fold_all_of_constraints};
 use crate::adapter::discriminator::{Inheritance, narrow_inherited_children};
 use crate::adapter::model::*;
 use crate::adapter::reuse::ComponentShapes;
+use crate::adapter::scope::{Scope, rewrite_nodes};
 use crate::adapter::swagger::{convert_swagger, is_swagger};
 use crate::adapter::validate::{
     Origins, SpecFindings, SpecNote, discriminator_findings, index, inheritance_findings, key,
-    problems_message, validate_located,
+    nullable_item_findings, problems_message, validate_located,
 };
 use crate::config::Validation;
 use crate::error::{Error, Result};
@@ -33,6 +34,7 @@ pub fn parse_and_validate(
         rewritten,
         conversion,
     } = load_spec(bytes)?;
+    let swagger = conversion.is_some();
     let mut findings = conversion.unwrap_or_default();
     if validation == Validation::Off {
         findings.problems.clear();
@@ -47,6 +49,7 @@ pub fn parse_and_validate(
         let mut converted = inheritance_findings(&inheritance);
         converted.notes.extend(notes);
         converted.merge(discriminator_findings(&doc, &parsed));
+        converted.merge(nullable_item_findings(&doc, swagger));
         findings.origins.locate(&mut converted);
         findings.merge(converted);
     }
@@ -110,9 +113,7 @@ fn load_spec(bytes: &[u8]) -> Result<Loaded> {
 fn deserialize_openapi(original: &Value, origins: Option<&Origins>) -> Result<(OpenAPI, Value)> {
     let mut doc = original.clone();
     order_keys_as_javascript_does(&mut doc);
-    rewrite_const_to_enum(&mut doc);
-    rewrite_nullable_type_arrays(&mut doc);
-    rewrite_numeric_exclusive_bounds(&mut doc);
+    rewrite_nodes(&mut doc, Scope::Document, &mut rewrite_to_3_0);
     mark_stated_encoding_flags(&mut doc);
     mark_binary_content(&mut doc);
     mark_mutual_tls(&mut doc);
@@ -509,92 +510,129 @@ fn looks_like_json(bytes: &[u8]) -> bool {
         .is_some_and(|b| *b == b'{' || *b == b'[')
 }
 
-fn rewrite_const_to_enum(value: &mut Value) {
-    match value {
-        Value::Object(map) => {
-            if let Some(c) = map.shift_remove("const") {
-                if !map.contains_key("enum") {
-                    map.insert("enum".into(), Value::Array(vec![c]));
-                }
-                map.insert("x-const".into(), Value::Bool(true));
-            }
-            for child in map.values_mut() {
-                rewrite_const_to_enum(child);
-            }
+pub(crate) fn read_schema(schema: &Value) -> Option<SchemaNode> {
+    let mut schema = schema.clone();
+    rewrite_nodes(&mut schema, Scope::Node, &mut rewrite_to_3_0);
+    let schema: ReferenceOr<Schema> = serde_json::from_value(schema).ok()?;
+    convert_ref_or_schema(&schema, "").ok()
+}
+
+fn rewrite_to_3_0(schema: &mut Map<String, Value>) {
+    rewrite_const_to_enum(schema);
+    rewrite_type_list(schema);
+    rewrite_numeric_exclusive_bounds(schema);
+}
+
+fn rewrite_const_to_enum(schema: &mut Map<String, Value>) {
+    if let Some(value) = schema.shift_remove("const") {
+        if !schema.contains_key("enum") {
+            schema.insert("enum".into(), Value::Array(vec![value]));
         }
-        Value::Array(arr) => {
-            for child in arr {
-                rewrite_const_to_enum(child);
-            }
-        }
-        _ => {}
+        schema.insert("x-const".into(), Value::Bool(true));
     }
 }
 
-pub(crate) fn rewrite_nullable_type_arrays(value: &mut Value) {
-    match value {
-        Value::Object(map) => {
-            if let Some(Value::Array(types)) = map.get("type").cloned() {
-                let mut non_null = Vec::new();
-                let mut saw_null = false;
-                for t in &types {
-                    match t.as_str() {
-                        Some("null") => saw_null = true,
-                        Some(other) => non_null.push(other.to_string()),
-                        None => {}
-                    }
-                }
-                if saw_null && non_null.len() == 1 {
-                    map.insert("type".into(), Value::String(non_null.remove(0)));
-                    map.insert("nullable".into(), Value::Bool(true));
-                }
-            }
-            for child in map.values_mut() {
-                rewrite_nullable_type_arrays(child);
+fn rewrite_type_list(schema: &mut Map<String, Value>) {
+    let Some(Value::Array(listed)) = schema.get("type") else {
+        return;
+    };
+    let Some(listed) = listed
+        .iter()
+        .map(|kind| kind.as_str().map(str::to_string))
+        .collect::<Option<Vec<String>>>()
+    else {
+        return;
+    };
+    let has_number = listed.iter().any(|kind| kind == "number");
+    let mut kinds: Vec<String> = Vec::new();
+    for kind in &listed {
+        let covered = kind == "integer" && has_number;
+        if kind != "null" && !covered && !kinds.contains(kind) {
+            kinds.push(kind.clone());
+        }
+    }
+    let nullable = listed.iter().any(|kind| kind == "null");
+    if kinds.is_empty() && !nullable {
+        return;
+    }
+    if nullable && !kinds.is_empty() {
+        schema.insert("nullable".into(), Value::Bool(true));
+    }
+    if kinds.len() < 2 {
+        let kind = kinds.pop().unwrap_or_else(|| "null".to_string());
+        schema.insert("type".into(), Value::String(kind));
+        return;
+    }
+    schema.shift_remove("type");
+    if ["enum", "allOf", "oneOf", "anyOf"]
+        .iter()
+        .any(|keyword| schema.contains_key(*keyword))
+    {
+        return;
+    }
+    let mut members: Vec<Map<String, Value>> = kinds
+        .iter()
+        .map(|kind| Map::from_iter([("type".to_string(), Value::from(kind.as_str()))]))
+        .collect();
+    let keywords: Vec<String> = schema.keys().cloned().collect();
+    for keyword in keywords {
+        let owners = keyword_types(&keyword, &schema[&keyword]);
+        if owners.is_empty() {
+            continue;
+        }
+        let Some(value) = schema.shift_remove(&keyword) else {
+            continue;
+        };
+        for (kind, member) in kinds.iter().zip(&mut members) {
+            if owners.contains(&kind.as_str()) {
+                member.insert(keyword.clone(), value.clone());
             }
         }
-        Value::Array(arr) => {
-            for child in arr {
-                rewrite_nullable_type_arrays(child);
-            }
+    }
+    let members = members.into_iter().map(Value::Object).collect();
+    schema.insert("anyOf".into(), Value::Array(members));
+}
+
+fn keyword_types(keyword: &str, value: &Value) -> &'static [&'static str] {
+    match keyword {
+        "pattern" | "minLength" | "maxLength" | "contentMediaType" | "contentEncoding" => {
+            &["string"]
         }
-        _ => {}
+        "multipleOf" | "minimum" | "maximum" | "exclusiveMinimum" | "exclusiveMaximum" => {
+            &["number", "integer"]
+        }
+        "format" => match value.as_str() {
+            Some("int32" | "int64" | "float" | "double") => &["number", "integer"],
+            _ => &["string"],
+        },
+        "properties" | "required" | "additionalProperties" | "minProperties" | "maxProperties" => {
+            &["object"]
+        }
+        "items" | "minItems" | "maxItems" | "uniqueItems" => &["array"],
+        _ => &[],
     }
 }
 
-pub(crate) fn rewrite_numeric_exclusive_bounds(value: &mut Value) {
-    match value {
-        Value::Object(map) => {
-            for (exclusive_key, bound_key, tighter) in [
-                (
-                    "exclusiveMinimum",
-                    "minimum",
-                    f64::ge as fn(&f64, &f64) -> bool,
-                ),
-                ("exclusiveMaximum", "maximum", f64::le),
-            ] {
-                let Some(exclusive) = map.get(exclusive_key).and_then(Value::as_f64) else {
-                    continue;
-                };
-                let inclusive = map.get(bound_key).and_then(Value::as_f64);
-                if inclusive.is_none_or(|inclusive| tighter(&exclusive, &inclusive)) {
-                    let number = map.shift_remove(exclusive_key).unwrap_or(Value::Null);
-                    map.insert(bound_key.into(), number);
-                    map.insert(exclusive_key.into(), Value::Bool(true));
-                } else {
-                    map.shift_remove(exclusive_key);
-                }
-            }
-            for child in map.values_mut() {
-                rewrite_numeric_exclusive_bounds(child);
-            }
+fn rewrite_numeric_exclusive_bounds(schema: &mut Map<String, Value>) {
+    for (exclusive_key, bound_key, tighter) in [
+        (
+            "exclusiveMinimum",
+            "minimum",
+            f64::ge as fn(&f64, &f64) -> bool,
+        ),
+        ("exclusiveMaximum", "maximum", f64::le),
+    ] {
+        let Some(exclusive) = schema.get(exclusive_key).and_then(Value::as_f64) else {
+            continue;
+        };
+        let inclusive = schema.get(bound_key).and_then(Value::as_f64);
+        if inclusive.is_none_or(|inclusive| tighter(&exclusive, &inclusive)) {
+            let number = schema.shift_remove(exclusive_key).unwrap_or(Value::Null);
+            schema.insert(bound_key.into(), number);
+            schema.insert(exclusive_key.into(), Value::Bool(true));
+        } else {
+            schema.shift_remove(exclusive_key);
         }
-        Value::Array(arr) => {
-            for child in arr {
-                rewrite_numeric_exclusive_bounds(child);
-            }
-        }
-        _ => {}
     }
 }
 

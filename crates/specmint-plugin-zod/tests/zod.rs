@@ -1267,3 +1267,45 @@ components:
         ]
     );
 }
+
+#[test]
+fn a_type_list_checks_each_type_with_its_own_keywords() {
+    let yaml = r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:
+    Nulls: { type: array, items: { type: ["null"] } }
+    Several: { type: [string, integer, "null"], minLength: 2, minimum: 5 }
+    Mixed:
+      type: [object, array]
+      properties: { name: { type: string } }
+      items: { type: string }
+      maxItems: 3
+"##;
+    for (import_path, expected) in [
+        (
+            "zod",
+            [
+                "z.array(z.null())",
+                "z.union([z.string().min(2), z.int().min(5)]).nullable()",
+                "z.array(z.string()).max(3)",
+            ],
+        ),
+        (
+            "zod/mini",
+            [
+                "z.array(z.null())",
+                "z.nullable(z.union([z.string().check(z.minLength(2)), z.int().check(z.gte(5))]))",
+                "z.array(z.string()).check(z.maxLength(3))",
+            ],
+        ),
+    ] {
+        let options = json!({ "plugins": { "zod": { "importPath": import_path } } });
+        let zod = one_file(&ZodPlugin, &spec(yaml), &config(options));
+        for expected in expected {
+            assert!(zod.contains(expected), "missing {expected:?}:\n{zod}");
+        }
+    }
+}
