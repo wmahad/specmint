@@ -261,9 +261,9 @@ fn colliding_schema_names_are_suffixed_consistently_in_every_plugin() {
     assert!(zod.contains("z.lazy(() => date_2Schema)"));
 
     let factories = &files["factories.ts"];
-    assert!(factories.contains("export function createDate_2("));
-    assert!(factories.contains("export function createPetX_2("));
-    assert!(factories.contains("return createPetX_2(overrides);"));
+    assert!(factories.contains("export function createDate_2<"));
+    assert!(factories.contains("export function createPetX_2<"));
+    assert!(factories.contains("return createPetX_2(data);"));
 
     assert_imports_resolve(&files, &["factories.ts", "handlers.ts"]);
 }
@@ -300,8 +300,8 @@ components:
     assert!(types.contains("export type _unknownKey ="));
     assert!(files["zod.ts"].contains("export const stringSchema ="));
     assert!(files["zod.ts"].contains("export const unknownSchema ="));
-    assert!(files["factories.ts"].contains("export function createString("));
-    assert!(files["factories.ts"].contains("): _string {"));
+    assert!(files["factories.ts"].contains("export function createString<"));
+    assert!(files["factories.ts"].contains("TData extends Partial<_string>"));
 }
 
 #[test]
@@ -328,7 +328,7 @@ components:
         "{factories}"
     );
     assert!(
-        factories.contains("export function make_owner("),
+        factories.contains("export function make_owner<"),
         "{factories}"
     );
 }
@@ -374,13 +374,13 @@ components:
     assert!(files["types.ts"].contains("export type APet_2 = {"));
     let factories = &files["factories.ts"];
     assert!(
-        factories.contains("export function createAPet("),
+        factories.contains("export function createAPet<"),
         "{factories}"
     );
     assert!(
-        factories.contains("export function createAPet_2("),
+        factories.contains("export function createAPet_2<"),
         "{factories}"
     );
-    assert_eq!(factories.matches("export function createAPet(").count(), 1);
+    assert_eq!(factories.matches("export function createAPet<").count(), 1);
     assert_imports_resolve(&files, &["factories.ts", "handlers.ts"]);
 }

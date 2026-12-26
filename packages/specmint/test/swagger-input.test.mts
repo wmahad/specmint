@@ -21,7 +21,13 @@ const mswStub = [
   "  type Resolver = (info: Info) => Response | Promise<Response>;",
   "  type Route = (path: string, resolver: Resolver) => HttpHandler;",
   "  export const http: { get: Route; post: Route; put: Route; delete: Route };",
-  "  export const HttpResponse: { json(body: unknown, init?: { status?: number }): Response };",
+  "  export class HttpResponse extends Response {",
+  "    constructor(body?: BodyInit | null, init?: ResponseInit);",
+  "    static json(body: unknown, init?: ResponseInit): Response;",
+  "    static text(body?: string | null, init?: ResponseInit): Response;",
+  "    static xml(body?: string | null, init?: ResponseInit): Response;",
+  "    static html(body?: string | null, init?: ResponseInit): Response;",
+  "  }",
   "  export function delay(ms?: number): Promise<void>;",
   "}",
   "",
@@ -62,7 +68,9 @@ test("the Swagger 2.0 petstore is valid and generates with no spec problem, note
   const findings = swaggerLog.split("\n").filter((line) => /^(warning|note|error):/.test(line));
   assert.deepEqual(
     findings.filter((line) => !/^warning: the client has no encoder for application\/xml/.test(line)),
-    [],
+    ["X-Expires-After", "X-Rate-Limit"].map(
+      (header) => `warning: the ${header} header of the 200 response of loginUser has no example, so handlers don't set it`,
+    ),
   );
   assert.doesNotMatch(swaggerLog, /skipped/);
   const validated = spawnSync(process.execPath, [cli, "validate", "petstore.swagger.json"], { cwd: dir, encoding: "utf8" });

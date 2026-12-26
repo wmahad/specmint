@@ -87,6 +87,17 @@ impl OperationNode {
         default_content(&self.request_content)
     }
 
+    pub fn default_response_content(&self, code: &str) -> Option<&MediaContent> {
+        let contents = self.response_content.get(code)?;
+        self.status_content(code)
+            .or_else(|| {
+                contents
+                    .iter()
+                    .find(|content| content.content_type == "application/json")
+            })
+            .or_else(|| contents.first())
+    }
+
     pub fn status_content(&self, code: &str) -> Option<&MediaContent> {
         let typed = |content: &&MediaContent| content.schema.is_some();
         let contents = self.response_content.get(code)?;
@@ -114,6 +125,19 @@ pub struct MediaContent {
     pub schema: Option<SchemaNode>,
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub encoding: IndexMap<String, BodyEncoding>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub examples: Vec<MediaExample>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema_example: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MediaExample {
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_value: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -197,6 +221,8 @@ pub struct ParameterNode {
     pub allow_reserved: bool,
     #[serde(default)]
     pub content_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub examples: Vec<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
