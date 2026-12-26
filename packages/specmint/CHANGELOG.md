@@ -1,5 +1,36 @@
 # specmint
 
+## 0.4.0
+
+### Minor Changes
+
+- b28ac8d: The client plugin's `transport: "axios"` sends requests with axios instead of fetch, as kubb v5's `plugin-axios` does. Only `.specmint/transport.ts` and what the barrel exports from it change: the functions, results, validation and React Query hooks stay the same, a call's `options` are axios request config such as `{ timeout }`, and `getAxiosInstance()` and `createAxiosTransport(instance)` reach the axios instance. Install `axios` 1.7 or later in your app to use it.
+  
+  `importPath` points the generated functions at a client module you write, as kubb v5's `plugin-client` does, and writes no runtime; the client's barrel then lists only the functions. The README holds a complete module to start from, with what each call passes it, including `revive` when `adapter.dateType` or `adapter.integerType` maps types, and `parseJson` for responses that hold a `bigint`. `transport` or `baseURL` beside `importPath` is a config error.
+  
+  Files a plugin writes outside the output folder, such as reactQuery's hooks with `output.path: "../shared/hooks"`, now import back into it by the right path.
+- b22bcb4: The reactQuery plugin writes suspense, infinite and full-result hooks, following kubb v5. With `hooks`, `suspense: true` adds `useXSuspense` on `useSuspenseQuery`. `infinite` adds an infinite key helper and `infiniteQueryOptions` factory for each query that takes its `queryParam`, and with `hooks` `useXInfinite` and `useXSuspenseInfinite`; `nextParam` and `previousParam` read the next and previous page params from paths in the response, `getNextPageParam` and `getPreviousPageParam` take TypeScript function expressions, and by default pages are counted until an empty one. The run warns when counting pages of a response that isn't an array, and skips, with a warning, an infinite query that would not type-check. `returnType: "full"` resolves queries and mutations to the client's whole result with its status and typed headers; with a client whose `returnType` is `data` it is a config error. Query keys now keep a falsy request body such as `false` or `0`.
+- 8b9c117: An array whose `items` allow `null` (`nullable: true`, `x-nullable: true` in Swagger 2.0, `"null"` in a `type` list, `null` among other values in an `enum`, a `oneOf`/`anyOf` member that allows `null`, or an `allOf` whose members all do) is reported as a note at the items, in `generate` and `validate` alike, suggesting the array itself be made nullable if that was meant. It never fails `"strict"` or changes `validate`'s exit code, and the generated types are unchanged. Items that are a `$ref` to a nullable schema are not reported.
+  
+  A schema whose `type` list holds several types (`[string, integer, "null"]`), one type or only `"null"` now loads instead of failing the run. Several types become a union in which each type keeps its own keywords.
+  
+  Example data, defaults and extensions that look like a schema (`const`, a `type` list, a numeric `exclusiveMinimum`) are no longer rewritten, so mocks return them as written. A schema with a property named `const` loads instead of failing the run.
+  
+  Validation reads more of the spec correctly: a shared response whose name starts with `x-` is checked like any other, so a broken `$ref` in it is a spec problem instead of a note, while an `x-*` entry among `paths` or an operation's `responses` is an extension and its content is not checked as a schema. A link's `parameters` and `requestBody` are literal values, so a `$ref` in them is a note.
+- ea5d9c2: New `adapter` options from kubb v5's OAS adapter, applied by every plugin: `dateType` (`string`, `date`), `integerType` (`number`, `bigint`), `unknownType` and `emptySchemaType` (`any`, `unknown`), `contentType`, `enums` (`inline`, `root`), `pathParamsCasing` (`camelcase`) and `server: { index, variables }`. With `dateType: "date"` or `integerType: "bigint"` zod coerces, factories return `Date` and `bigint`, handlers and request bodies send exact JSON numbers, and the client revives response values, so the types hold at runtime. The chosen server's URL becomes the client's and handlers' default base URL. `integerType` defaults to `number`, where kubb defaults to `bigint`. A client `bigint` in a JSON body is now sent as a JSON number instead of a string where the engine has `JSON.rawJSON`.
+  
+  **Breaking:** schemas with no type (`{}`, `additionalProperties: true`, a response or body without a schema) are now `unknown` instead of `any`, in types and zod schemas. Set `adapter.unknownType: "any"` to keep the old output.
+  
+  An inline JSON body or response that is the same schema as the component whose name it would take (`ListPetsBody`) now uses that component in every plugin, with a note, instead of being renamed to `ListPetsBody_2`. Other name collisions are still spec problems. With `adapter.validate: false` a rename is now printed as a note instead of happening silently, and a repeated operationId prints one note for all its renames. Operations without an operationId whose method and path give the same one are now reported too.
+
+### Patch Changes
+
+- b22bcb4: reactQuery hooks compile with `exactOptionalPropertyTypes`: `useX` failed with TS2352 where the generated file is type-checked, which is with `output.defaultBanner: false` or a custom banner, since the default banner starts with `// @ts-nocheck`. With `hooks`, each query factory now takes the query key type as a second type parameter.
+- b22bcb4: reactQuery hooks compile with `plugins.ts.operations: "inline"`: each hook file now declares the operation types it uses instead of importing them from `types.ts`, which does not export them.
+  
+  A component schema named like something the hook files use themselves, such as `Error`, now gets a `_2` suffix with these settings, in `types.ts` and every file that uses it. The run warns about it, and with `validate: "strict"` it fails.
+- b28ac8d: Files that plugins write to different folders import each other by the right relative path. Before, `faker`, `msw` and `zod` files in a subfolder imported the types and factories as if they sat in the output folder itself, so the imports did not resolve.
+
 ## 0.3.0
 
 ### Minor Changes
