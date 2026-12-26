@@ -257,6 +257,9 @@ test("a rerun prints spec problems, then plugin warnings, then notes", async (t)
     {
       err: "note: $ref `#/components/schemas/Pet` inside example data is literal; OpenAPI doesn't follow it (at components.schemas.Pet.example)",
     },
+    {
+      err: 'note: several operations have the operationId `listPets`, so the names of the later ones get a number, such as `ListPetsStatus200_2` (at paths["/owners"].get)',
+    },
     { out: path.join(dir, "gen", "zod.ts") },
   ]);
 });

@@ -3,6 +3,7 @@ use std::process::Command;
 
 use tempfile::{TempDir, tempdir};
 
+const REPEATED: &str = "several operations have the operationId `listPets`, so the names of the later ones get a number, such as `ListPetsStatus200_2` (at paths[\"/owners\"].get)";
 const DUPLICATE: &str = r#"duplicate operationId `listPets` (at paths["/owners"].get.operationId)"#;
 const DANGLING: &str = r#"unresolved $ref `#/components/schemas/Owner` (no components/schemas/Owner) (at paths["/owners"].get.responses["200"].content["application/json"].schema)"#;
 
@@ -54,7 +55,7 @@ fn generate_warns_about_each_spec_problem_and_still_writes_the_files() {
     assert_eq!(loud.stdout, "gen/types.ts\n");
     assert_eq!(
         loud.stderr,
-        format!("warning: {DUPLICATE}\nwarning: {DANGLING}\n")
+        format!("warning: {DUPLICATE}\nwarning: {DANGLING}\nnote: {REPEATED}\n")
     );
 
     let silent = run(dir.path(), &["generate", "--force", "-l", "silent"]);
@@ -84,14 +85,17 @@ fn strict_validation_fails_generate_and_writes_nothing() {
 fn validate_exits_1_and_prints_each_spec_problem_as_an_error() {
     let dir = project("broken.openapi.yaml", "true");
 
-    for level in ["info", "silent"] {
+    for (level, note) in [
+        ("info", format!("note: {REPEATED}\n")),
+        ("silent", String::new()),
+    ] {
         let result = run(dir.path(), &["validate", "-l", level]);
         assert_eq!(result.code, Some(1));
         assert_eq!(result.stdout, "");
         assert_eq!(
             result.stderr,
             format!(
-                "error: {DUPLICATE}\nerror: {DANGLING}\nspecmint: spec.yaml has 2 problem(s)\n"
+                "error: {DUPLICATE}\nerror: {DANGLING}\n{note}specmint: spec.yaml has 2 problem(s)\n"
             )
         );
     }
@@ -183,6 +187,7 @@ fn generate_prints_problems_then_plugin_warnings_then_notes() {
             "warning: duplicate operationId `listPets` (at paths[\"/owners\"].get.operationId)\n",
             "warning: zod.ts imports its cycle types from types.ts, which the `ts` plugin writes, but `ts` is not in this run. Generate types.ts too or the import will not resolve\n",
             "note: $ref `#/components/schemas/Pet` inside example data is literal; OpenAPI doesn't follow it (at components.schemas.Pet.example)\n",
+            "note: several operations have the operationId `listPets`, so the names of the later ones get a number, such as `ListPetsStatus200_2` (at paths[\"/owners\"].get)\n",
         )
     );
 }
@@ -223,7 +228,7 @@ fn validate_prints_plugin_warnings_between_problems_and_notes_without_changing_t
     assert_eq!(
         loud.stderr,
         format!(
-            "error: duplicate operationId `listFlags` (at paths[\"/others\"].get.operationId)\n{FLAG_WARNING}{FLAG_NOTE}specmint: spec.yaml has 1 problem(s)\n"
+            "error: duplicate operationId `listFlags` (at paths[\"/others\"].get.operationId)\n{FLAG_WARNING}{FLAG_NOTE}note: several operations have the operationId `listFlags`, so the names of the later ones get a number, such as `ListFlagsStatus200_2` (at paths[\"/others\"].get)\nspecmint: spec.yaml has 1 problem(s)\n"
         )
     );
 }
