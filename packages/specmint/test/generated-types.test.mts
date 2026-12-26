@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, test } from "node:test";
@@ -275,6 +275,68 @@ test("schemas that sanitise to one identifier are suffixed, reported, and pass t
       "--pretty", "false",
       path.join(project, "stubs.d.ts"),
       ...["types", "zod", "factories", "handlers"].map((name) => path.join(project, "gen", `${name}.ts`)),
+    ],
+    { cwd: project, encoding: "utf8" },
+  );
+  assert.equal(checked.stdout + checked.stderr, "");
+  assert.equal(checked.status, 0);
+});
+
+test("names that meet only under a plugin's configured naming are suffixed, reported, and pass tsc --strict", () => {
+  const project = path.join(dir, "configured-collisions");
+  mkdirSync(project);
+  writeFileSync(path.join(project, "spec.yaml"), `openapi: 3.0.3
+info: { title: configured, version: "1" }
+paths:
+  /pets:
+    get:
+      operationId: listPets
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/APet" }
+components:
+  schemas:
+    Pet: { type: object, properties: { id: { type: string } } }
+    APet: { type: object, properties: { pet: { $ref: "#/components/schemas/Pet" } } }
+    string: { type: object, properties: { id: { type: string } } }
+`);
+  writeFileSync(path.join(project, "stubs.d.ts"), "declare module 'zod';\n");
+  writeFileSync(
+    path.join(project, "specmint.config.json"),
+    JSON.stringify({
+      input: "spec.yaml",
+      output: { path: "gen", defaultBanner: false },
+      naming: { schema: { case: "CamelCase" } },
+      plugins: {
+        ts: true,
+        zod: { naming: { case: "SnakeCase" } },
+        faker: { overrides: [{ match: { kind: "schemaName", pattern: "^Pet$" }, naming: { prefix: "createA" } }] },
+      },
+    }),
+  );
+  const generated = spawnSync(process.execPath, [cli, "--force"], { cwd: project, encoding: "utf8" });
+  assert.equal(generated.status, 0, generated.stderr);
+  assert.match(generated.stderr, /schemas `Pet` and `APet` both name the identifier `createAPet`/);
+  const factories = readFileSync(path.join(project, "gen", "factories.ts"), "utf8");
+  assert.match(factories, /export function createAPet_2\(/);
+  assert.match(factories, /export function createString\(/);
+
+  const checked = spawnSync(
+    tsc,
+    [
+      "--noEmit",
+      "--strict",
+      "--module", "esnext",
+      "--moduleResolution", "bundler",
+      "--target", "es2023",
+      "--skipLibCheck",
+      "--types", "",
+      "--pretty", "false",
+      path.join(project, "stubs.d.ts"),
+      ...["types", "zod", "factories"].map((name) => path.join(project, "gen", `${name}.ts`)),
     ],
     { cwd: project, encoding: "utf8" },
   );

@@ -19,7 +19,10 @@ use specmint::config::{
 };
 use specmint::cycles::Cycles;
 use specmint::error::Result;
-use specmint::naming::{AffixNames, AffixOverride, Naming, quote};
+use specmint::naming::{
+    AffixNames, AffixOverride, Naming, SchemaNamer, apply_affix_rule, apply_affix_rule_with_suffix,
+    quote,
+};
 use specmint::plugin::{OutputFile, Plugin, PluginContext};
 use specmint_plugin_ts::{EnumShape, OperationTypes, SchemaTypeNames, TsOptions};
 
@@ -45,8 +48,18 @@ pub struct FactoryNames(AffixNames);
 
 impl FactoryNames {
     pub fn name(&self, type_name: &str) -> String {
-        let rule = self.0.rule_for(type_name);
-        format!("{}{type_name}{}", rule.prefix, rule.suffix)
+        apply_affix_rule(type_name, &self.0.rule_for(type_name))
+    }
+
+    pub fn schema(&self, naming: &Naming, schema_name: &str) -> String {
+        self.declared(
+            &naming.schema_value_base(schema_name),
+            &naming.schema_dedupe_suffix(schema_name),
+        )
+    }
+
+    fn declared(&self, base: &str, dedupe: &str) -> String {
+        apply_affix_rule_with_suffix(base, dedupe, &self.0.rule_for(&format!("{base}{dedupe}")))
     }
 }
 
@@ -118,6 +131,14 @@ impl Plugin for FakerPlugin {
         true
     }
 
+    fn schema_namers(&self, config: &Config) -> Result<Vec<SchemaNamer>> {
+        let names = FakerOptions::from_config(config)?.names()?;
+        Ok(vec![SchemaNamer::new(
+            self.name(),
+            move |_, base, dedupe| names.declared(base, dedupe),
+        )])
+    }
+
     fn output_files(&self, config: &Config) -> Result<Vec<PathBuf>> {
         Ok(vec![PathBuf::from(
             FakerOptions::from_config(config)?.output.path,
@@ -184,7 +205,7 @@ fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<Strin
     out.push('\n');
 
     for (schema_name, schema) in schemas {
-        let factory = factory_names.name(&naming.schema_value_name(schema_name));
+        let factory = factory_names.schema(naming, schema_name);
         let type_name = schema_types.reference_type_name(schema_name);
         write_schema_factory(
             &mut out,
@@ -279,7 +300,7 @@ fn write_schema_factory(
             let _ = writeln!(out, "}}");
         }
         SchemaNode::Ref { name } => {
-            let target_factory = ctx.factory_names.name(&naming.schema_value_name(name));
+            let target_factory = ctx.factory_names.schema(naming, name);
             let is_enum = matches!(schemas.get(name), Some(SchemaNode::Enum { .. }));
             if is_enum {
                 let _ = writeln!(
@@ -319,7 +340,7 @@ fn write_schema_factory(
             .with_type(Some(&item_path));
             let item_expr = match items.as_ref() {
                 SchemaNode::Ref { name } => {
-                    let item_factory = ctx.factory_names.name(&naming.schema_value_name(name));
+                    let item_factory = ctx.factory_names.schema(naming, name);
                     format!("{item_factory}()")
                 }
                 other => faker_expr(other, naming, schemas, faker_ctx),

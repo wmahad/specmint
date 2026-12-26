@@ -5,7 +5,7 @@ use crate::adapter::ParsedSpec;
 use crate::banner;
 use crate::config::{Config, GenerateMode};
 use crate::error::{Error, Result};
-use crate::naming::Naming;
+use crate::naming::{Naming, SchemaNamer};
 
 pub struct OutputFile {
     pub relative_path: PathBuf,
@@ -58,9 +58,26 @@ pub trait Plugin: Send + Sync {
         Ok(Vec::new())
     }
 
+    fn schema_namers(&self, _config: &Config) -> Result<Vec<SchemaNamer>> {
+        Ok(Vec::new())
+    }
+
     fn output_files(&self, config: &Config) -> Result<Vec<PathBuf>>;
 
     fn generate(&self, ctx: &PluginContext<'_>) -> Result<Vec<OutputFile>>;
+}
+
+pub fn naming_for<'p>(
+    plugins: impl IntoIterator<Item = &'p dyn Plugin>,
+    config: &Config,
+    spec: &ParsedSpec,
+) -> Result<Naming> {
+    let mut namers = Vec::new();
+    for plugin in plugins {
+        namers.extend(plugin.schema_namers(config)?);
+    }
+    Ok(Naming::new(config.naming.clone())?
+        .with_declared_schemas(spec.schemas.keys().map(String::as_str), &namers))
 }
 
 pub fn run_plugin(
@@ -68,11 +85,18 @@ pub fn run_plugin(
     config: &Config,
     spec: &ParsedSpec,
 ) -> Result<Vec<OutputFile>> {
-    let naming =
-        Naming::new(config.naming.clone())?.with_schemas(spec.schemas.keys().map(String::as_str));
+    run_plugin_with_naming(plugin, config, spec, &naming_for([plugin], config, spec)?)
+}
+
+pub fn run_plugin_with_naming(
+    plugin: &dyn Plugin,
+    config: &Config,
+    spec: &ParsedSpec,
+    naming: &Naming,
+) -> Result<Vec<OutputFile>> {
     plugin.generate(&PluginContext {
         config,
-        naming: &naming,
+        naming,
         spec,
     })
 }
@@ -82,13 +106,20 @@ pub fn run_plugin_as_written(
     config: &Config,
     spec: &ParsedSpec,
 ) -> Result<Vec<OutputFile>> {
-    let naming =
-        Naming::new(config.naming.clone())?.with_schemas(spec.schemas.keys().map(String::as_str));
+    run_plugin_as_written_with_naming(plugin, config, spec, &naming_for([plugin], config, spec)?)
+}
+
+pub fn run_plugin_as_written_with_naming(
+    plugin: &dyn Plugin,
+    config: &Config,
+    spec: &ParsedSpec,
+    naming: &Naming,
+) -> Result<Vec<OutputFile>> {
     generate_as_written(
         plugin,
         &PluginContext {
             config,
-            naming: &naming,
+            naming,
             spec,
         },
     )
@@ -119,6 +150,17 @@ impl PluginRegistry {
 
     pub fn names(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.plugins.iter().map(|p| p.name())
+    }
+
+    pub fn naming(&self, config: &Config, spec: &ParsedSpec) -> Result<Naming> {
+        naming_for(
+            self.plugins
+                .iter()
+                .map(|plugin| plugin.as_ref())
+                .filter(|plugin| config.plugins.is_on(plugin.name())),
+            config,
+            spec,
+        )
     }
 
     pub fn select(

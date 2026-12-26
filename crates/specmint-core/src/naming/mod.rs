@@ -132,11 +132,43 @@ pub struct Naming {
     collisions: Vec<NameCollision>,
 }
 
-fn identifier_keys(base: &str) -> [String; 3] {
-    let type_name = as_type_name(base);
+type DeclaredNameFn = dyn Fn(&str, &str, &str) -> String + Send + Sync;
+
+pub struct SchemaNamer {
+    scope: &'static str,
+    name: Box<DeclaredNameFn>,
+}
+
+impl SchemaNamer {
+    pub fn new(
+        scope: &'static str,
+        name: impl Fn(&str, &str, &str) -> String + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            scope,
+            name: Box::new(name),
+        }
+    }
+}
+
+type IdentifierKey = (&'static str, String);
+
+fn identifier_keys(
+    schema_name: &str,
+    base: &str,
+    dedupe: &str,
+    namers: &[SchemaNamer],
+) -> Vec<IdentifierKey> {
+    let type_name = as_type_name(&format!("{base}{dedupe}"));
     let camel = to_case(&type_name, CaseStyle::CamelCase);
     let object = case::enum_object_name(&type_name);
-    [type_name, camel, object]
+    let mut keys = vec![("", type_name), ("", camel), ("", object)];
+    keys.extend(
+        namers
+            .iter()
+            .map(|namer| (namer.scope, (namer.name)(schema_name, base, dedupe))),
+    );
+    keys
 }
 
 #[derive(Debug, Clone)]
@@ -177,19 +209,27 @@ impl Naming {
         })
     }
 
-    pub fn with_schemas<'a>(mut self, names: impl IntoIterator<Item = &'a str>) -> Self {
-        let mut owners: HashMap<String, &str> = HashMap::new();
+    pub fn with_schemas<'a>(self, names: impl IntoIterator<Item = &'a str>) -> Self {
+        self.with_declared_schemas(names, &[])
+    }
+
+    pub fn with_declared_schemas<'a>(
+        mut self,
+        names: impl IntoIterator<Item = &'a str>,
+        namers: &[SchemaNamer],
+    ) -> Self {
+        let mut owners: HashMap<IdentifierKey, &str> = HashMap::new();
         let mut losers = Vec::new();
         for name in names {
             let base = self.natural_schema_base(name);
-            let keys = identifier_keys(&base);
+            let keys = identifier_keys(name, &base, "", namers);
             let clash = keys
                 .iter()
-                .find_map(|key| owners.get(key).map(|owner| (key.clone(), *owner)));
+                .find_map(|key| owners.get(key).map(|owner| (key.1.clone(), *owner)));
             match clash {
                 None => {
                     for key in keys {
-                        owners.insert(key, name);
+                        owners.entry(key).or_insert(name);
                     }
                     self.resolved.insert(
                         name.to_string(),
@@ -206,10 +246,10 @@ impl Naming {
             let mut counter = 2;
             let dedupe = loop {
                 let dedupe = format!("_{counter}");
-                let keys = identifier_keys(&format!("{base}{dedupe}"));
+                let keys = identifier_keys(name, &base, &dedupe, namers);
                 if keys.iter().all(|key| !owners.contains_key(key)) {
                     for key in keys {
-                        owners.insert(key, name);
+                        owners.entry(key).or_insert(name);
                     }
                     break dedupe;
                 }

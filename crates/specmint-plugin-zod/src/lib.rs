@@ -16,7 +16,8 @@ use specmint::config::{
 use specmint::cycles::{CycleKind, Cycles};
 use specmint::error::Result;
 use specmint::naming::{
-    Naming, apply_affix_rule, apply_affix_rule_with_suffix, property_key, quote, regex_literal,
+    Naming, SchemaNamer, apply_affix_rule, apply_affix_rule_with_suffix, property_key, quote,
+    regex_literal,
 };
 use specmint::plugin::{OutputFile, Plugin, PluginContext};
 use specmint_plugin_ts::{SchemaTypeNames, TsOptions, TsPlugin};
@@ -192,6 +193,20 @@ impl Plugin for ZodPlugin {
 
     fn check_options(&self, config: &Config) -> Result<()> {
         ZodOptions::from_config(config).map(|_| ())
+    }
+
+    fn schema_namers(&self, config: &Config) -> Result<Vec<SchemaNamer>> {
+        let options = ZodOptions::from_config(config)?;
+        let rule = default_naming().apply_patch(&options.naming);
+        let mut namers = vec![SchemaNamer::new(self.name(), move |_, base, dedupe| {
+            apply_affix_rule_with_suffix(base, dedupe, &rule)
+        })];
+        if options.inferred {
+            namers.push(SchemaNamer::new("zod inferred types", |_, base, dedupe| {
+                inferred_type_name(&format!("{base}{dedupe}"))
+            }));
+        }
+        Ok(namers)
     }
 
     fn output_files(&self, config: &Config) -> Result<Vec<PathBuf>> {

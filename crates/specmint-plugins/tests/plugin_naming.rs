@@ -261,7 +261,7 @@ fn colliding_schema_names_are_suffixed_consistently_in_every_plugin() {
     assert!(zod.contains("z.lazy(() => date_2Schema)"));
 
     let factories = &files["factories.ts"];
-    assert!(factories.contains("export function create_Date_2("));
+    assert!(factories.contains("export function createDate_2("));
     assert!(factories.contains("export function createPetX_2("));
     assert!(factories.contains("return createPetX_2(overrides);"));
 
@@ -300,6 +300,87 @@ components:
     assert!(types.contains("export type _unknownKey ="));
     assert!(files["zod.ts"].contains("export const stringSchema ="));
     assert!(files["zod.ts"].contains("export const unknownSchema ="));
-    assert!(files["factories.ts"].contains("export function createstring("));
+    assert!(files["factories.ts"].contains("export function createString("));
     assert!(files["factories.ts"].contains("): _string {"));
+}
+
+#[test]
+fn factory_names_take_the_configured_case_like_other_value_names() {
+    use specmint::testing::{files, spec};
+    use specmint_plugins::{FakerPlugin, TsPlugin};
+
+    let spec = spec(
+        r##"openapi: 3.0.3
+info: { title: cased, version: "1" }
+paths: {}
+components:
+  schemas:
+    pet_status: { type: string, enum: [a, b] }
+    Owner: { type: object, properties: { status: { $ref: "#/components/schemas/pet_status" } } }
+"##,
+    );
+    let snake = specmint::testing::config(serde_json::json!({
+        "plugins": { "ts": true, "faker": { "naming": { "case": "SnakeCase", "prefix": "make_" } } }
+    }));
+    let factories = &files(&[&TsPlugin, &FakerPlugin], &spec, &snake)["factories.ts"];
+    assert!(
+        factories.contains("export function make_pet_status("),
+        "{factories}"
+    );
+    assert!(
+        factories.contains("export function make_owner("),
+        "{factories}"
+    );
+}
+
+#[test]
+fn names_that_collide_only_in_a_plugins_configured_naming_are_suffixed_in_every_plugin() {
+    use specmint::testing::{assert_imports_resolve, files, spec};
+    use specmint_plugins::{FakerPlugin, MswPlugin, TsPlugin};
+
+    let spec = spec(
+        r##"openapi: 3.0.3
+info: { title: configured, version: "1" }
+paths:
+  /pets:
+    get:
+      operationId: listPets
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/APet" }
+components:
+  schemas:
+    Pet: { type: object, properties: { id: { type: string } } }
+    APet: { type: object, properties: { pet: { $ref: "#/components/schemas/Pet" } } }
+"##,
+    );
+    let cfg = specmint::testing::config(serde_json::json!({
+        "plugins": {
+            "ts": true,
+            "msw": { "parser": "faker" },
+            "faker": {
+                "overrides": [
+                    { "match": { "kind": "schemaName", "pattern": "^Pet$" }, "naming": { "prefix": "createA" } }
+                ]
+            }
+        }
+    }));
+    let files = files(&[&TsPlugin, &FakerPlugin, &MswPlugin], &spec, &cfg);
+
+    assert!(files["types.ts"].contains("export type Pet = {"));
+    assert!(files["types.ts"].contains("export type APet_2 = {"));
+    let factories = &files["factories.ts"];
+    assert!(
+        factories.contains("export function createAPet("),
+        "{factories}"
+    );
+    assert!(
+        factories.contains("export function createAPet_2("),
+        "{factories}"
+    );
+    assert_eq!(factories.matches("export function createAPet(").count(), 1);
+    assert_imports_resolve(&files, &["factories.ts", "handlers.ts"]);
 }

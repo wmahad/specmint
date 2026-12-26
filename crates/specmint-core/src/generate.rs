@@ -11,7 +11,7 @@ use crate::adapter::{
 use crate::config::{Config, DiscriminatorMode, GenerateMode, Validation};
 use crate::error::{Error, Result};
 use crate::input::Input;
-use crate::naming::Naming;
+
 use crate::plugin::{Plugin, PluginContext, PluginRegistry, Selection};
 use crate::source::{GenerateFingerprint, SourceLoader, hex_encode};
 use crate::write::{outputs_exist, write_outputs};
@@ -121,8 +121,7 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
         DiscriminatorMode::Propagate => propagate_discriminators(spec),
     };
     let spec = spec_filter.apply(spec);
-    let naming =
-        Naming::new(config.naming.clone())?.with_schemas(spec.schemas.keys().map(String::as_str));
+    let naming = registry.naming(&config, &spec)?;
     if config.adapter.validate != Validation::Off {
         let collisions = naming_problems(&naming);
         if config.adapter.validate == Validation::Strict && !collisions.is_empty() {
