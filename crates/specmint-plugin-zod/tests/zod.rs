@@ -1006,8 +1006,7 @@ components:
     assert_eq!(
         zod_warnings(yaml, json!({})),
         vec![
-            "Branch has a oneOf whose member Branch is recursive or cannot be merged, so zod.ts writes that member open: it accepts keys no member declares and a value that matches more than one member".to_string(),
-            "Tree has a oneOf whose member Branch is recursive or cannot be merged, so zod.ts writes that member open: it accepts keys no member declares and a value that matches more than one member".to_string(),
+            "Tree has a oneOf whose member Branch is recursive, so zod.ts writes that member open: it accepts keys no member declares and a value that matches more than one member".to_string(),
             "Grove has Tree in an allOf, a recursive oneOf that zod.ts cannot merge the other allOf parts into, so its strict members can reject a valid value with their keys".to_string()
         ]
     );
@@ -1202,7 +1201,27 @@ fn a_recursive_member_left_open_is_reported_by_name() {
     assert_eq!(
         zod_warnings(OPEN_MEMBERS, json!({})),
         vec![
-            "TwigVehicle has a oneOf whose member Twig is recursive or cannot be merged, so zod.ts writes that member open: it accepts keys no member declares and a value that matches more than one member".to_string()
+            "TwigVehicle has a oneOf whose member Twig is recursive, so zod.ts writes that member open: it accepts keys no member declares and a value that matches more than one member".to_string()
         ]
+    );
+}
+
+#[test]
+fn a_one_of_whose_members_are_all_left_open_is_reported() {
+    let yaml = r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:
+    Twig: { type: object, properties: { twigs: { type: array, items: { $ref: "#/components/schemas/Twig" } } } }
+    Root: { type: object, properties: { roots: { type: array, items: { $ref: "#/components/schemas/Root" } } } }
+    Plant: { oneOf: [{ $ref: "#/components/schemas/Twig" }, { $ref: "#/components/schemas/Root" }] }
+"##;
+    assert_eq!(
+        zod_warnings(yaml, json!({})),
+        ["Twig", "Root"].map(|member| format!(
+            "Plant has a oneOf whose member {member} is recursive, so zod.ts writes that member open: it accepts keys no member declares and a value that matches more than one member"
+        ))
     );
 }

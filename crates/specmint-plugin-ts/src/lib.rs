@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
@@ -253,6 +254,7 @@ pub struct SchemaTypeNames<'a> {
     styles: &'a TypeStyles,
     schemas: &'a IndexMap<String, SchemaNode>,
     ref_renderer: Option<&'a dyn Fn(&str) -> String>,
+    widened: Cell<bool>,
 }
 
 impl<'a> SchemaTypeNames<'a> {
@@ -266,6 +268,7 @@ impl<'a> SchemaTypeNames<'a> {
             styles,
             schemas,
             ref_renderer: None,
+            widened: Cell::new(false),
         }
     }
 
@@ -340,7 +343,10 @@ impl<'a> SchemaTypeNames<'a> {
 
     pub fn reference_adds_null(&self, schema_name: &str) -> bool {
         self.ref_renderer.is_none()
-            && self.enum_shape(schema_name) == Some(EnumShape::AsConstObject)
+            && matches!(
+                self.enum_shape(schema_name),
+                Some(EnumShape::TsEnum | EnumShape::AsConstObject)
+            )
             && matches!(
                 self.schemas.get(schema_name),
                 Some(SchemaNode::Enum { nullable: true, .. })
@@ -918,8 +924,12 @@ impl Plugin for TsPlugin {
     fn warnings(&self, ctx: &PluginContext<'_>, _selected: &[&str]) -> Result<Vec<String>> {
         let options = TsOptions::from_config(ctx.config)?;
         let path = &options.output.path;
-        Ok(options
-            .styles()?
+        let styles = options.styles()?;
+        let schema_types = SchemaTypeNames::new(ctx.naming, &styles, &ctx.spec.schemas);
+        let widened = render_types(ctx.spec, &schema_types, &options)
+            .map(|(_, widened)| widened)
+            .unwrap_or_default();
+        let mut warnings: Vec<String> = styles
             .enum_fallbacks(ctx.spec, ctx.naming)
             .into_iter()
             .map(|EnumFallback { subject, shape }| {
@@ -931,14 +941,20 @@ impl Plugin for TsPlugin {
                     "{subject} has a boolean value, which a TypeScript `enum` member cannot hold, so {path} writes it as {form}"
                 )
             })
-            .collect())
+            .collect();
+        warnings.extend(widened.into_iter().map(|subject| {
+            format!(
+                "{subject} has additionalProperties beside properties of another type, so {path} widens its index signature to their types: an extra key of one of those types type-checks"
+            )
+        }));
+        Ok(warnings)
     }
 
     fn generate(&self, ctx: &PluginContext<'_>) -> Result<Vec<OutputFile>> {
         let options = TsOptions::from_config(ctx.config)?;
         let styles = options.styles()?;
         let schema_types = SchemaTypeNames::new(ctx.naming, &styles, &ctx.spec.schemas);
-        let body = render_types(ctx.spec, &schema_types, &options)?;
+        let (body, _) = render_types(ctx.spec, &schema_types, &options)?;
         let contents = if options.compact {
             compact_blank_lines(&body)
         } else {
@@ -956,13 +972,17 @@ fn render_types(
     spec: &ParsedSpec,
     schema_types: &SchemaTypeNames<'_>,
     types_cfg: &TsOptions,
-) -> Result<String> {
+) -> Result<(String, Vec<String>)> {
     let mut out = String::new();
+    let mut widened = Vec::new();
 
     for (name, schema) in &spec.schemas {
         let type_name = schema_types.naming.schema_type_name(name);
         write_declaration(&mut out, name, &type_name, schema, schema_types)?;
         out.push('\n');
+        if schema_types.widened.take() {
+            widened.push(name.clone());
+        }
     }
 
     for op_names in OperationTypes::new(schema_types.naming, spec).iter() {
@@ -1011,9 +1031,12 @@ fn render_types(
 
         write_options_type(&mut out, op_names);
         write_responses_type(&mut out, op_names);
+        if schema_types.widened.take() {
+            widened.push(format!("operation {}", op.operation_id));
+        }
     }
 
-    Ok(out)
+    Ok((out, widened))
 }
 
 fn write_content_variants(
@@ -1423,7 +1446,26 @@ fn object_interface_body(
         ));
     };
 
+    object_body(
+        properties,
+        required,
+        readonly_properties,
+        additional_properties.as_deref(),
+        schema_types,
+        strip_readonly,
+    )
+}
+
+fn object_body(
+    properties: &IndexMap<String, SchemaNode>,
+    required: &[String],
+    readonly_properties: &[String],
+    additional_properties: Option<&SchemaNode>,
+    schema_types: &SchemaTypeNames<'_>,
+    strip_readonly: bool,
+) -> Result<String> {
     let mut body = String::from("{\n");
+    let mut fields = Vec::new();
     for (prop, prop_schema) in properties {
         if strip_readonly && readonly_properties.iter().any(|r| r == prop) {
             continue;
@@ -1441,13 +1483,37 @@ fn object_interface_body(
         } else {
             let _ = writeln!(body, "  {key}: {ts};");
         }
+        fields.push((optional, ts));
     }
     if let Some(additional) = additional_properties {
         let ts = schema_to_ts(additional, schema_types, strip_readonly)?;
-        let _ = writeln!(body, "  [key: string]: {ts};");
+        let index = index_type(ts, &fields, schema_types);
+        let _ = writeln!(body, "  [key: string]: {index};");
     }
     body.push('}');
     Ok(body)
+}
+
+fn index_type(
+    additional: String,
+    fields: &[(bool, String)],
+    schema_types: &SchemaTypeNames<'_>,
+) -> String {
+    if additional == "any" {
+        return additional;
+    }
+    let nullable_additional = additional.strip_suffix(" | null").map(str::to_string);
+    let mut parts = vec![additional];
+    for (_, ts) in fields {
+        if !parts.contains(ts) && nullable_additional.as_ref() != Some(ts) {
+            parts.push(ts.clone());
+            schema_types.widened.set(true);
+        }
+    }
+    if fields.iter().any(|(optional, _)| *optional) {
+        parts.push("undefined".into());
+    }
+    parts.join(" | ")
 }
 
 fn schema_to_ts(
@@ -1462,7 +1528,10 @@ fn schema_to_ts(
                 && let Some(resolved) = schemas.get(name)
                 && ref_should_expand_for_strip_readonly(resolved)
             {
-                return schema_to_ts(resolved, schema_types, true);
+                let widened = schema_types.widened.get();
+                let expanded = schema_to_ts(resolved, schema_types, true);
+                schema_types.widened.set(widened);
+                return expanded;
             }
             Ok(nullable_type(
                 &schema_types.render_ref(name),
@@ -1516,30 +1585,14 @@ fn schema_to_ts(
                 }
                 return Ok(nullable_type("any", *nullable));
             }
-            let mut body = String::from("{\n");
-            for (prop, prop_schema) in properties {
-                if strip_readonly && readonly_properties.iter().any(|r| r == prop) {
-                    continue;
-                }
-                let optional = !required.iter().any(|r| r == prop);
-                let ts = schema_to_ts(prop_schema, schema_types, strip_readonly)?;
-                let key = property_key(prop);
-                if let Some(desc) = prop_schema_description(prop_schema) {
-                    let _ = writeln!(body, "  /**");
-                    let _ = writeln!(body, "   * {desc}");
-                    let _ = writeln!(body, "   */");
-                }
-                if optional {
-                    let _ = writeln!(body, "  {key}?: {ts};");
-                } else {
-                    let _ = writeln!(body, "  {key}: {ts};");
-                }
-            }
-            if let Some(additional) = additional_properties {
-                let ts = schema_to_ts(additional, schema_types, strip_readonly)?;
-                let _ = writeln!(body, "  [key: string]: {ts};");
-            }
-            body.push('}');
+            let body = object_body(
+                properties,
+                required,
+                readonly_properties,
+                additional_properties.as_deref(),
+                schema_types,
+                strip_readonly,
+            )?;
             Ok(nullable_type(&body, *nullable))
         }
         SchemaNode::Enum {
@@ -1778,7 +1831,7 @@ fn merge_adjacent_allof_objects(items: &[SchemaNode]) -> Vec<SchemaNode> {
                 if left_ap.is_none() {
                     *left_ap = right_ap.clone();
                 }
-                *left_null = *left_null || *right_null;
+                *left_null = *left_null && *right_null;
                 if left_desc.is_none() {
                     *left_desc = right_desc.clone();
                 }

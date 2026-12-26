@@ -215,8 +215,8 @@ impl Plugin for ZodPlugin {
                 Finding::RecursiveUnion { schema, target } => format!(
                     "{schema} has {target} in an allOf, a recursive oneOf that {path} cannot merge the other allOf parts into, so its strict members can reject a valid value with their keys"
                 ),
-                Finding::OpenMember { schema, member } => format!(
-                    "{schema} has a oneOf whose member {member} is recursive or cannot be merged, so {path} writes that member open: it accepts keys no member declares and a value that matches more than one member"
+                Finding::OpenMember { schema, member, reason } => format!(
+                    "{schema} has a oneOf whose member {member} {reason}, so {path} writes that member open: it accepts keys no member declares and a value that matches more than one member"
                 ),
             })
             .collect();
@@ -279,8 +279,30 @@ fn annotated_components<'s>(schemas: &'s SchemaMap, cycles: &Cycles<'_>) -> Vec<
 #[derive(PartialEq, Eq)]
 enum Finding {
     OpenUnion(String),
-    RecursiveUnion { schema: String, target: String },
-    OpenMember { schema: String, member: String },
+    RecursiveUnion {
+        schema: String,
+        target: String,
+    },
+    OpenMember {
+        schema: String,
+        member: String,
+        reason: OpenReason,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OpenReason {
+    Recursive,
+    Unspreadable,
+}
+
+impl std::fmt::Display for OpenReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Recursive => "is recursive",
+            Self::Unspreadable => "is an allOf that cannot be merged",
+        })
+    }
 }
 
 fn render_zod(plugin: &PluginContext<'_>, zod: &ZodOptions) -> Result<(String, Vec<Finding>)> {
@@ -366,6 +388,7 @@ fn render_zod(plugin: &PluginContext<'_>, zod: &ZodOptions) -> Result<(String, V
             mini: zod.is_mini(output),
             cycles: &cycles,
             component: name,
+            owner: name,
             in_getter: false,
             inlined: None,
             siblings: &[],
@@ -394,6 +417,7 @@ struct ZodCtx<'a> {
     zod: &'a ZodOptions,
     cycles: &'a Cycles<'a>,
     component: &'a str,
+    owner: &'a str,
     in_getter: bool,
     mini: bool,
     inlined: Option<&'a InlineStack<'a>>,
@@ -455,6 +479,7 @@ fn schema_to_zod(schema: &SchemaNode, ctx: ZodCtx<'_>) -> Result<String> {
                 return schema_to_zod(
                     target_schema,
                     ZodCtx {
+                        owner: target,
                         inlined: Some(&inlined),
                         ..ctx
                     },
@@ -465,7 +490,13 @@ fn schema_to_zod(schema: &SchemaNode, ctx: ZodCtx<'_>) -> Result<String> {
                 && needs_siblings(target, &ctx)
             {
                 if !ctx.cycles.is_circular(name) {
-                    return schema_to_zod(target, ctx);
+                    return schema_to_zod(
+                        target,
+                        ZodCtx {
+                            owner: target_name,
+                            ..ctx
+                        },
+                    );
                 }
                 ctx.report(Finding::RecursiveUnion {
                     schema: ctx.component.to_string(),
@@ -592,61 +623,72 @@ fn schema_to_zod(schema: &SchemaNode, ctx: ZodCtx<'_>) -> Result<String> {
         }
         SchemaNode::Object { .. } => object_to_zod(schema, ObjectStyle::Open, &[], ctx)?,
         SchemaNode::AllOf { items, nullable } => all_of_to_zod(items, *nullable, ctx)?,
-        SchemaNode::OneOf {
-            items,
-            nullable,
-            discriminator,
-        }
-        | SchemaNode::AnyOf {
-            items,
-            nullable,
-            discriminator,
-        } => {
-            if items.is_empty() {
-                return Ok("z.never()".into());
-            }
-            let (tags, kind) = union_kind(schema, &ctx);
-            let any_strict = items.iter().any(|item| strictable(item, &ctx));
-            if kind == UnionKind::OpenStrictUnion && any_strict {
-                ctx.report(Finding::OpenUnion(ctx.component.to_string()));
-            }
-            if kind == UnionKind::StrictUnion && any_strict {
-                for (index, item) in items.iter().enumerate() {
-                    if left_open(item, &ctx) {
-                        ctx.report(Finding::OpenMember {
-                            schema: ctx.component.to_string(),
-                            member: match item {
-                                SchemaNode::Ref { name } => name.clone(),
-                                _ => format!("at index {index}"),
-                            },
-                        });
-                    }
-                }
-            }
-            let spreads = match kind {
-                UnionKind::StrictUnion => sibling_spreads(&ctx)?,
-                _ => Vec::new(),
-            };
-            let parts = union_members(items, &tags, discriminator.as_ref(), kind, &spreads, ctx)?;
-            let members = parts.join(", ");
-            let mut expr = match kind {
-                _ if parts.len() == 1 => members,
-                UnionKind::Discriminated(property) => {
-                    format!("z.discriminatedUnion({}, [{members}])", quote(property))
-                }
-                UnionKind::Xor => format!("z.xor([{members}])"),
-                UnionKind::StrictUnion | UnionKind::OpenStrictUnion | UnionKind::Union => {
-                    format!("z.union([{members}])")
-                }
-            };
-            if *nullable {
-                expr = nullable_expr(expr, &ctx);
-            }
-            expr
-        }
+        SchemaNode::OneOf { .. } | SchemaNode::AnyOf { .. } => union_to_zod(schema, ctx)?,
         SchemaNode::Unknown { .. } => "z.unknown()".into(),
     };
     Ok(base)
+}
+
+fn union_to_zod(schema: &SchemaNode, ctx: ZodCtx<'_>) -> Result<String> {
+    let (SchemaNode::OneOf {
+        items,
+        nullable,
+        discriminator,
+    }
+    | SchemaNode::AnyOf {
+        items,
+        nullable,
+        discriminator,
+    }) = schema
+    else {
+        return schema_to_zod(schema, ctx);
+    };
+    if items.is_empty() {
+        return Ok("z.never()".into());
+    }
+    let (tags, kind) = union_kind(schema, &ctx);
+    if kind == UnionKind::OpenStrictUnion && items.iter().any(|item| strictable(item, &ctx)) {
+        ctx.report(Finding::OpenUnion(ctx.component.to_string()));
+    }
+    if matches!(kind, UnionKind::StrictUnion | UnionKind::OpenStrictUnion) {
+        report_open_members(items, &ctx);
+    }
+    let spreads = match kind {
+        UnionKind::StrictUnion => sibling_spreads(&ctx)?,
+        _ => Vec::new(),
+    };
+    let parts = union_members(items, &tags, discriminator.as_ref(), kind, &spreads, ctx)?;
+    let members = parts.join(", ");
+    let expr = match kind {
+        _ if parts.len() == 1 => members,
+        UnionKind::Discriminated(property) => {
+            format!("z.discriminatedUnion({}, [{members}])", quote(property))
+        }
+        UnionKind::Xor => format!("z.xor([{members}])"),
+        UnionKind::StrictUnion | UnionKind::OpenStrictUnion | UnionKind::Union => {
+            format!("z.union([{members}])")
+        }
+    };
+    Ok(if *nullable {
+        nullable_expr(expr, &ctx)
+    } else {
+        expr
+    })
+}
+
+fn report_open_members(items: &[SchemaNode], ctx: &ZodCtx<'_>) {
+    for (index, item) in items.iter().enumerate() {
+        if let MemberPlan::Open(reason) = member_plan(item, ctx) {
+            ctx.report(Finding::OpenMember {
+                schema: ctx.owner.to_string(),
+                member: match item {
+                    SchemaNode::Ref { name } => name.clone(),
+                    _ => format!("at index {index}"),
+                },
+                reason,
+            });
+        }
+    }
 }
 
 fn all_of_to_zod(items: &[SchemaNode], nullable: bool, ctx: ZodCtx<'_>) -> Result<String> {
@@ -783,11 +825,7 @@ fn object_to_zod(
     let mut expr = object_call(style, &format!("\n{}\n", fields.join(",\n")));
     if let Some(ap) = additional_properties {
         let ap_expr = schema_to_zod(ap, ctx)?;
-        expr = if ctx.mini {
-            format!("z.catchall({expr}, {ap_expr})")
-        } else {
-            format!("{expr}.catchall({ap_expr})")
-        };
+        expr = catchall_expr(expr, ap_expr, &ctx);
     }
     if *nullable {
         expr = nullable_expr(expr, &ctx);
@@ -948,6 +986,34 @@ fn optional_expr(expr: String, ctx: &ZodCtx<'_>) -> String {
     }
 }
 
+fn catchall_expr(expr: String, additional: String, ctx: &ZodCtx<'_>) -> String {
+    if ctx.mini {
+        format!("z.catchall({expr}, {additional})")
+    } else {
+        format!("{expr}.catchall({additional})")
+    }
+}
+
+fn extended_ref(name: &str, shape: &str, ctx: ZodCtx<'_>) -> String {
+    if ctx.mini {
+        let base = ctx.zod.schema_name_for(ctx.naming, name);
+        lazy(format!("z.extend({base}, {shape})"), ctx)
+    } else {
+        ref_expr(name, &format!(".extend({shape})"), ctx)
+    }
+}
+
+fn chained_strict_ref(name: &str, shape: Option<&str>, ctx: ZodCtx<'_>) -> Option<String> {
+    let extend = shape
+        .map(|shape| format!(".extend({shape})"))
+        .unwrap_or_default();
+    (!ctx.mini).then(|| ref_expr(name, &format!("{extend}.strict()"), ctx))
+}
+
+fn tag_shape(property: &str, literal: &str) -> String {
+    format!("{{ {}: {literal} }}", property_key(property))
+}
+
 fn length_checks(length: LengthBounds) -> Vec<Check> {
     [
         ("min", "minLength", length.min),
@@ -1076,12 +1142,7 @@ fn tagged_member(
         let tag = Some((property, literal.as_str()));
         return strict_ref(name, arm.object, spreads, tag, ctx);
     }
-    let shape = format!("{{ {}: {literal} }}", property_key(property));
-    if ctx.mini {
-        let base = ctx.zod.schema_name_for(ctx.naming, name);
-        return lazy(format!("z.extend({base}, {shape})"), ctx);
-    }
-    ref_expr(name, &format!(".extend({shape})"), ctx)
+    extended_ref(name, &tag_shape(property, &literal), ctx)
 }
 
 fn strict_ref(
@@ -1092,13 +1153,12 @@ fn strict_ref(
     ctx: ZodCtx<'_>,
 ) -> String {
     let nullable = matches!(object, SchemaNode::Object { nullable: true, .. });
-    if !ctx.mini && spreads.is_empty() && !nullable {
-        let extend = tag
-            .map(|(property, literal)| {
-                format!(".extend({{ {}: {literal} }})", property_key(property))
-            })
-            .unwrap_or_default();
-        return ref_expr(name, &format!("{extend}.strict()"), ctx);
+    let shape = tag.map(|(property, literal)| tag_shape(property, literal));
+    if spreads.is_empty()
+        && !nullable
+        && let Some(strict) = chained_strict_ref(name, shape.as_deref(), ctx)
+    {
+        return strict;
     }
     let target = ctx
         .cycles
@@ -1185,10 +1245,59 @@ fn resolve<'s>(schema: &'s SchemaNode, ctx: &ZodCtx<'s>) -> Option<&'s SchemaNod
     }
 }
 
-fn strict_member(item: &SchemaNode, spreads: &[Spread<'_>], ctx: ZodCtx<'_>) -> Result<String> {
+enum MemberPlan<'s> {
+    Strict(ObjectArm<'s>),
+    Merge(Vec<Leaf<'s>>),
+    AsWritten,
+    Open(OpenReason),
+}
+
+fn member_plan<'s>(item: &'s SchemaNode, ctx: &ZodCtx<'s>) -> MemberPlan<'s> {
+    if let Some(arm) = object_arm(item, ctx) {
+        return if arm.closed() {
+            MemberPlan::Strict(arm)
+        } else {
+            MemberPlan::AsWritten
+        };
+    }
+    if let Some(leaves) = merge_leaves(item, ctx).filter(|leaves| !leaves.is_empty()) {
+        return MemberPlan::Merge(leaves);
+    }
+    if absorbs(item, ctx) {
+        return MemberPlan::AsWritten;
+    }
+    let recursive = matches!(item, SchemaNode::Ref { name } if ctx.cycles.is_circular(name));
+    match resolve(item, ctx) {
+        Some(SchemaNode::Object {
+            additional_properties: None,
+            ..
+        }) => MemberPlan::Open(OpenReason::Recursive),
+        Some(SchemaNode::AllOf { items, .. })
+            if items.iter().all(|part| {
+                !matches!(
+                    resolve(part, ctx),
+                    Some(SchemaNode::OneOf { .. } | SchemaNode::AnyOf { .. })
+                )
+            }) =>
+        {
+            MemberPlan::Open(if recursive {
+                OpenReason::Recursive
+            } else {
+                OpenReason::Unspreadable
+            })
+        }
+        _ => MemberPlan::AsWritten,
+    }
+}
+
+fn strict_member<'s>(
+    item: &'s SchemaNode,
+    spreads: &[Spread<'_>],
+    ctx: ZodCtx<'s>,
+) -> Result<String> {
     let keeps_null = spreads.iter().all(|spread| spread.nullable);
-    match object_arm(item, &ctx).filter(ObjectArm::closed) {
-        Some(ObjectArm { via_ref: None, .. }) => {
+    match member_plan(item, &ctx) {
+        MemberPlan::Strict(ObjectArm { via_ref: None, .. }) => {
             let item = with_nullable(item, keeps_null);
             let object = object_to_zod(&item, ObjectStyle::Strict, spreads, ctx)?;
             Ok(if spreads.is_empty() {
@@ -1197,7 +1306,7 @@ fn strict_member(item: &SchemaNode, spreads: &[Spread<'_>], ctx: ZodCtx<'_>) -> 
                 lazy(object, ctx)
             })
         }
-        Some(
+        MemberPlan::Strict(
             arm @ ObjectArm {
                 via_ref: Some(name),
                 ..
@@ -1210,39 +1319,25 @@ fn strict_member(item: &SchemaNode, spreads: &[Spread<'_>], ctx: ZodCtx<'_>) -> 
                 strict
             })
         }
-        None => match merge_leaves(item, &ctx) {
-            Some(leaves) if !leaves.is_empty() => {
-                let own = leaf_spreads(leaves, &ctx)?;
-                Ok(strict_spreads(spreads, own, None, ctx))
-            }
-            _ => schema_to_zod(item, ctx),
-        },
+        MemberPlan::Merge(leaves) => {
+            let nullable = keeps_null && leaves.iter().all(Leaf::nullable);
+            let own = leaf_spreads(leaves, &ctx)?;
+            let strict = strict_spreads(spreads, own, None, ctx);
+            Ok(if nullable {
+                nullable_expr(strict, &ctx)
+            } else {
+                strict
+            })
+        }
+        MemberPlan::AsWritten | MemberPlan::Open(_) => schema_to_zod(item, ctx),
     }
 }
 
-fn strictable(item: &SchemaNode, ctx: &ZodCtx<'_>) -> bool {
-    object_arm(item, ctx).filter(ObjectArm::closed).is_some()
-        || (object_arm(item, ctx).is_none()
-            && merge_leaves(item, ctx).is_some_and(|leaves| !leaves.is_empty()))
-}
-
-fn left_open(item: &SchemaNode, ctx: &ZodCtx<'_>) -> bool {
-    if strictable(item, ctx) || absorbs(item, ctx) {
-        return false;
-    }
-    match resolve(item, ctx) {
-        Some(SchemaNode::Object {
-            additional_properties: None,
-            ..
-        }) => true,
-        Some(SchemaNode::AllOf { items, .. }) => items.iter().all(|part| {
-            !matches!(
-                resolve(part, ctx),
-                Some(SchemaNode::OneOf { .. } | SchemaNode::AnyOf { .. })
-            )
-        }),
-        _ => false,
-    }
+fn strictable<'s>(item: &'s SchemaNode, ctx: &ZodCtx<'s>) -> bool {
+    matches!(
+        member_plan(item, ctx),
+        MemberPlan::Strict(_) | MemberPlan::Merge(_)
+    )
 }
 
 fn needs_siblings<'s>(schema: &'s SchemaNode, ctx: &ZodCtx<'s>) -> bool {
@@ -1272,6 +1367,13 @@ fn needs_siblings<'s>(schema: &'s SchemaNode, ctx: &ZodCtx<'s>) -> bool {
 enum Leaf<'s> {
     Component(&'s str, &'s SchemaNode),
     Inline(&'s SchemaNode),
+}
+
+impl Leaf<'_> {
+    fn nullable(&self) -> bool {
+        let (Leaf::Component(_, object) | Leaf::Inline(object)) = self;
+        matches!(object, SchemaNode::Object { nullable: true, .. })
+    }
 }
 
 fn merge_leaves<'s>(part: &'s SchemaNode, ctx: &ZodCtx<'s>) -> Option<Vec<Leaf<'s>>> {
