@@ -9,6 +9,8 @@ import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
+import { loadBinding } from "../src/binding.mts";
+
 const packageDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const cli = path.join(packageDir, "dist", "cli.mjs");
 const tinySpec = path.join(packageDir, "..", "..", "crates", "specmint-core", "tests", "fixtures", "tiny.openapi.yaml");
@@ -261,4 +263,86 @@ test("a rerun prints spec problems, then plugin warnings, then notes", async (t)
     { err: 'note: the responses type of operation `listPets` and the responses type of operation `listPets` both name the identifier `ListPetsResponses`; the latter is emitted as `ListPetsResponses_2` (at paths["/owners"].get)' },
     { out: path.join(dir, "gen", "zod.ts") },
   ]);
+});
+
+test("a function config receives watch: true", async (t) => {
+  const dir = project(
+    [
+      'import { writeFileSync } from "node:fs";',
+      "export default (cli) => {",
+      '  writeFileSync(new URL("./cli.json", import.meta.url), JSON.stringify(cli));',
+      '  return { input: "spec.yaml", cache: { dir: ".cache" }, output: { path: "gen" }, plugins: { ts: true } };',
+      "};",
+    ].join("\n"),
+    "specmint.config.mjs",
+  );
+  const watch = new Watch(dir);
+  t.after(() => watch.stop());
+  await watch.untilWatching();
+  assert.deepEqual(JSON.parse(readFileSync(path.join(dir, "cli.json"), "utf8")), {
+    watch: true,
+    logLevel: "info",
+    force: false,
+  });
+});
+
+test("with an array config, editing one spec regenerates only that config", async (t) => {
+  const dir = project([
+    { name: "pets", input: "spec.yaml", cache: { dir: ".cache" }, output: { path: "gen/pets" }, plugins: { ts: true } },
+    { name: "other", input: "other.yaml", cache: { dir: ".cache" }, output: { path: "gen/other" }, plugins: { ts: true } },
+  ]);
+  copyFileSync(tinySpec, path.join(dir, "other.yaml"));
+  const watch = new Watch(dir);
+  t.after(() => watch.stop());
+
+  assert.deepEqual(await watch.untilWatching(), [
+    { err: "specmint: generating pets" },
+    { out: path.join(dir, "gen", "pets", "types.ts") },
+    { err: "specmint: generating other" },
+    { out: path.join(dir, "gen", "other", "types.ts") },
+    { err: "specmint: watching specmint.config.json, spec.yaml, other.yaml" },
+  ]);
+  await watch.quiet();
+
+  writeFileSync(path.join(dir, "other.yaml"), readFileSync(tinySpec, "utf8").replaceAll("Pet", "Animal"));
+  assert.deepEqual(await watch.until((line) => "out" in line), [
+    { err: "specmint: other.yaml changed" },
+    { err: "specmint: generating other" },
+    { out: path.join(dir, "gen", "other", "types.ts") },
+  ]);
+  await watch.quiet();
+});
+
+test("the affected configs come from the targets as they were before the run, as in the Rust CLI", () => {
+  const dir = project([{ name: "pets", ...CONFIG }]);
+  copyFileSync(tinySpec, path.join(dir, "other.yaml"));
+  const binding = loadBinding();
+  const source = { configPath: path.join(dir, "specmint.config.json") };
+  const targets = binding.watchTargets(source);
+  writeFileSync(source.configPath, JSON.stringify([{ name: "pets", ...CONFIG, input: "other.yaml" }]));
+
+  assert.deepEqual(binding.watchAffected(targets, [path.join(dir, "spec.yaml")]), [0]);
+  assert.deepEqual(binding.watchAffected(targets, [path.join(dir, "other.yaml")]), []);
+  assert.equal(binding.watchAffected(targets, [source.configPath]), null);
+});
+
+test("a failed config is retried by the same bytes after another config succeeds", async (t) => {
+  const dir = project([
+    { name: "pets", input: "spec.yaml", cache: { dir: ".cache" }, output: { path: "gen/pets" }, plugins: { ts: true } },
+    { name: "other", input: "other.yaml", cache: { dir: ".cache" }, output: { path: "gen/other" }, plugins: { ts: true } },
+  ]);
+  writeFileSync(path.join(dir, "spec.yaml"), "openapi: [");
+  copyFileSync(tinySpec, path.join(dir, "other.yaml"));
+  const watch = new Watch(dir);
+  t.after(() => watch.stop());
+  await watch.untilWatching();
+  await watch.quiet();
+
+  writeFileSync(path.join(dir, "other.yaml"), readFileSync(tinySpec, "utf8").replaceAll("Pet", "Animal"));
+  await watch.until((line) => "out" in line);
+  await watch.quiet();
+
+  writeFileSync(path.join(dir, "spec.yaml"), "openapi: [");
+  const seen = await watch.until((line) => "err" in line && line.err.startsWith("error: pets: "));
+  assert.deepEqual(seen.slice(0, 2), [{ err: "specmint: spec.yaml changed" }, { err: "specmint: generating pets" }]);
 });

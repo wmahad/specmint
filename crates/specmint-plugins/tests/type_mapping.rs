@@ -103,7 +103,7 @@ fn date_type_string_keeps_iso_strings_everywhere() {
     assert_has(
         &files,
         "factories.ts",
-        &["born: faker.date.anytime().toISOString()"],
+        &["born: faker.date.anytime({ refDate: '2025-01-01T00:00:00.000Z' }).toISOString()"],
     );
     assert!(!files.contains_key(".specmint/revivers.ts"));
     assert_lacks(&files, "clients/getPet.ts", &["revive"]);
@@ -121,7 +121,11 @@ fn date_type_date_makes_date_times_dates_in_every_plugin() {
             "day: z.iso.date()",
         ],
     );
-    assert_has(&files, "factories.ts", &["born: faker.date.anytime(),"]);
+    assert_has(
+        &files,
+        "factories.ts",
+        &["born: faker.date.anytime({ refDate: '2025-01-01T00:00:00.000Z' }),"],
+    );
     assert_has(
         &files,
         ".specmint/revivers.ts",
@@ -175,7 +179,7 @@ fn integer_type_bigint_makes_int64_a_bigint_in_every_plugin() {
         "handlers.ts",
         &[
             "function bigintJson(body: unknown, init: ResponseInit): Response {",
-            "return bigintJson(body, { status: 200 });",
+            "bigintJson(body, { status: 200 })",
         ],
     );
     assert_lacks(&files, "handlers.ts", &["HttpResponse.json("]);

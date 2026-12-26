@@ -116,6 +116,7 @@ export type ClientValidator =
 export type MethodGroupSetting = boolean | MethodGroupOptions;
 
 export interface Config {
+  name?: string;
   root?: string;
   input: Input;
   cache?: CacheConfig;
@@ -246,8 +247,11 @@ export interface EnumOverride {
 }
 export interface FakerOptions {
   output?: PluginOutput;
-  seed?: number;
+  seed?: number | number[];
   locale?: FakerLocale;
+  typeMode?: "inferred" | "schema";
+  dateParser?: "faker" | "dayjs" | "moment";
+  regexGenerator?: "faker" | "randexp";
   naming?: AffixNamingPatch;
   overrides?: AffixOverride[];
 }

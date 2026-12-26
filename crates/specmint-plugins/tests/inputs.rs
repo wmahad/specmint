@@ -147,11 +147,11 @@ fn every_plugin_writes_the_specs_key_order_from_a_file_an_inline_string_or_an_ob
             label,
             &files["factories.ts"],
             &[
-                "export function createZoo(",
+                "export function createZoo<",
                 "    zone: ",
                 "    keeper: ",
                 "    acres: ",
-                "export function createAnimal(",
+                "export function createAnimal<",
                 "    yak: ",
                 "    bear: ",
                 "    moose: ",

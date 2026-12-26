@@ -1789,6 +1789,39 @@ fn returned_shape<'a>(
     Some(response_body_shape(&content.media_type(), schema))
 }
 
+pub fn text_scalar_schema<'a>(
+    operation: &'a OperationNode,
+    code: &str,
+    schemas: &'a IndexMap<String, SchemaNode>,
+) -> Option<&'a SchemaNode> {
+    let content = operation.status_content(code)?;
+    let declared = content.schema.as_ref()?;
+    if !matches!(
+        response_body_shape(&content.media_type(), declared),
+        BodyShape::Text
+    ) {
+        return None;
+    }
+    let mut resolved = declared;
+    for _ in 0..schemas.len() {
+        let SchemaNode::Ref { name } = resolved else {
+            break;
+        };
+        resolved = schemas.get(specmint::cycles::resolve_ref_name(name, schemas))?;
+    }
+    let scalar = match resolved {
+        SchemaNode::Primitive { primitive, .. } => matches!(
+            primitive,
+            PrimitiveKind::Integer | PrimitiveKind::Number | PrimitiveKind::Boolean
+        ),
+        SchemaNode::Enum { values, .. } => values
+            .iter()
+            .all(|value| matches!(value, EnumValue::Number(_) | EnumValue::Bool(_))),
+        _ => false,
+    };
+    scalar.then_some(declared)
+}
+
 fn string_node(format: Option<&str>) -> SchemaNode {
     SchemaNode::Primitive {
         primitive: PrimitiveKind::String,

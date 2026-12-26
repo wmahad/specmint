@@ -1,6 +1,8 @@
-use crate::FactoryNames;
 use crate::helpers::{Helper, Helpers};
 use crate::names;
+use crate::patterns::{faker_gap, faker_throws};
+use crate::syntax::{CLASS_PUNCTUATION, Translated, expand, translate, unicode_escapes};
+use crate::{DateParser, FactoryNames, FactoryParam, RegexGenerator, TypeMode, factory_param};
 use specmint::adapter::{
     Constraints, Discriminator, EnumValue, MemberTag, NumberBounds, PrimitiveKind, SchemaMap,
     SchemaNode, fixed_values,
@@ -75,6 +77,23 @@ pub struct FakerCtx<'a> {
     pub schema_types: &'a SchemaTypeNames<'a>,
     pub type_path: Option<&'a TypePath>,
     pub helpers: &'a Helpers,
+    pub values: ValueOptions,
+}
+
+#[derive(Clone, Copy)]
+pub struct ValueOptions {
+    pub type_mode: TypeMode,
+    pub date_parser: DateParser,
+    pub regex_generator: RegexGenerator,
+}
+
+impl ValueOptions {
+    fn unknown_value(self) -> &'static str {
+        match self.type_mode {
+            TypeMode::Inferred => "undefined as unknown",
+            TypeMode::Schema => "undefined as never",
+        }
+    }
 }
 
 impl<'a> FakerCtx<'a> {
@@ -84,6 +103,7 @@ impl<'a> FakerCtx<'a> {
         factory_names: &'a FactoryNames,
         schema_types: &'a SchemaTypeNames<'a>,
         helpers: &'a Helpers,
+        values: ValueOptions,
     ) -> Self {
         Self {
             root_schema,
@@ -92,6 +112,7 @@ impl<'a> FakerCtx<'a> {
             schema_types,
             type_path: None,
             helpers,
+            values,
         }
     }
 
@@ -127,7 +148,7 @@ pub fn faker_expr(
             constraints,
             ..
         } => mapped_faker(*primitive, format.as_deref(), constraints, ctx)
-            .unwrap_or_else(|| primitive_faker(*primitive, format.as_deref(), constraints)),
+            .unwrap_or_else(|| primitive_faker(*primitive, format.as_deref(), constraints, ctx)),
         SchemaNode::Enum { values, .. } => {
             let literals = enum_literal_list(values);
             match ctx.type_path {
@@ -209,7 +230,7 @@ pub fn faker_expr(
             discriminator,
             ..
         } => faker_union_expr(items, discriminator.as_ref(), naming, schemas, ctx),
-        SchemaNode::Unknown { .. } => "undefined as never".into(),
+        SchemaNode::Unknown { .. } => ctx.values.unknown_value().into(),
     }
 }
 
@@ -346,8 +367,12 @@ fn tag_entry(
             return None;
         };
         let factory = ctx.factory_names.schema(naming, name);
+        let instance = match factory_param(item, schemas, ctx.values.type_mode) {
+            FactoryParam::Generic => "<object>",
+            _ => "",
+        };
         return Some(TagEntry::Assert(format!(
-            "ReturnType<typeof {factory}> & {{ {}: {} }}",
+            "ReturnType<typeof {factory}{instance}> & {{ {}: {} }}",
             property_key(property),
             ctx.schema_types.tag_type(item, property, values)
         )));
@@ -449,7 +474,7 @@ fn mapped_faker(
     ctx: FakerCtx<'_>,
 ) -> Option<String> {
     if ctx.schema_types.mapping().mapped(primitive, format)? == Mapped::Date {
-        return Some("faker.date.anytime()".into());
+        return Some(any_date());
     }
     let bounds = &constraints.number;
     let min = match (bounds.minimum, bounds.exclusive_minimum) {
@@ -472,9 +497,10 @@ fn primitive_faker(
     primitive: PrimitiveKind,
     format: Option<&str>,
     constraints: &Constraints,
+    ctx: FakerCtx<'_>,
 ) -> String {
     match primitive {
-        PrimitiveKind::String => string_faker_from_format(format, constraints),
+        PrimitiveKind::String => string_faker(format, constraints, ctx.values, ctx.helpers),
         PrimitiveKind::Integer | PrimitiveKind::Number => {
             number_faker(primitive, format, &constraints.number)
         }
@@ -668,9 +694,20 @@ fn number_faker(primitive: PrimitiveKind, format: Option<&str>, bounds: &NumberB
     }
 }
 
-const CLASS_PUNCTUATION: &str = "-!@#$&()`.+,\"/";
+const REFERENCE_DATE: &str = "2025-01-01T00:00:00.000Z";
+fn any_date() -> String {
+    format!("faker.date.anytime({{ refDate: '{REFERENCE_DATE}' }})")
+}
 
-fn to_faker_pattern(pattern: &str) -> String {
+fn pattern_literal(source: &str, flags: &str) -> String {
+    if flags.contains('u') {
+        format!("{}{flags}", regex_literal(&unicode_escapes(source)))
+    } else {
+        format!("{}{flags}", regex_literal(source))
+    }
+}
+
+pub(crate) fn to_faker_pattern(pattern: &str) -> String {
     let chars: Vec<char> = pattern.chars().collect();
     let mut result = String::new();
     let mut in_class = false;
@@ -702,8 +739,8 @@ fn to_faker_pattern(pattern: &str) -> String {
                     result.push_str(members);
                     result.push(']');
                 }
-            } else if CLASS_PUNCTUATION.contains(next) {
-                if in_class {
+            } else if next != '_' && CLASS_PUNCTUATION.contains(next) {
+                if in_class || next == '-' {
                     result.push(next);
                 } else {
                     result.push('[');
@@ -765,26 +802,69 @@ fn open_ended_repeats(pattern: &str) -> String {
     out
 }
 
-fn string_faker_from_format(format: Option<&str>, constraints: &Constraints) -> String {
-    if let Some(pattern) = &constraints.pattern {
-        return format!(
-            "faker.helpers.fromRegExp({})",
-            regex_literal(&to_faker_pattern(pattern))
-        );
+fn pattern_faker(
+    pattern: &str,
+    constraints: &Constraints,
+    generator: RegexGenerator,
+    helpers: &Helpers,
+) -> String {
+    let random = || alphanumeric_with_bounds(constraints.length.min, constraints.length.max);
+    let Ok(Translated { source, flags }) = translate(pattern) else {
+        return random();
+    };
+    match generator {
+        RegexGenerator::Faker => {
+            if faker_gap(&source).is_some() {
+                if let Some(expanded) = expand(&source) {
+                    return expanded;
+                }
+                if faker_throws(&source) {
+                    return random();
+                }
+            }
+            format!(
+                "faker.helpers.fromRegExp({})",
+                pattern_literal(&to_faker_pattern(&source), &flags)
+            )
+        }
+        RegexGenerator::Randexp => format!(
+            "{}({})",
+            helpers.name(Helper::FromPattern),
+            pattern_literal(&source, &flags)
+        ),
     }
+}
+
+fn string_faker(
+    format: Option<&str>,
+    constraints: &Constraints,
+    values: ValueOptions,
+    helpers: &Helpers,
+) -> String {
+    if let Some(pattern) = &constraints.pattern {
+        return pattern_faker(pattern, constraints, values.regex_generator, helpers);
+    }
+    let date = |faker_slice: &str, library_format: &str| match values.date_parser.library() {
+        Some(library) => {
+            helpers.use_date_library();
+            format!("{library}.utc({}).format('{library_format}')", any_date())
+        }
+        None => format!("{}.toISOString(){faker_slice}", any_date()),
+    };
     match format {
         Some("uuid") | Some("uuidv4") => "faker.string.uuid()".into(),
-        Some("date-time") | Some("date-time-utc") => "faker.date.anytime().toISOString()".into(),
-        Some("date") => "faker.date.anytime().toISOString().slice(0, 10)".into(),
-        Some("time") => "faker.date.anytime().toISOString().slice(11, 19)".into(),
+        Some("date-time") => date("", "YYYY-MM-DDTHH:mm:ssZ"),
+        Some("date-time-utc") => format!("{}.toISOString()", any_date()),
+        Some("date") => date(".slice(0, 10)", "YYYY-MM-DD"),
+        Some("time") => date(".slice(11, 19)", "HH:mm:ss"),
         Some("uri") | Some("url") | Some("uri-reference") => "faker.internet.url()".into(),
         Some("email") => "faker.internet.email()".into(),
         Some("hostname") => "faker.internet.domainName()".into(),
         Some("ipv4") => "faker.internet.ipv4()".into(),
         Some("ipv6") => "faker.internet.ipv6()".into(),
         Some("password") => "faker.internet.password()".into(),
-        Some("jwt") => "faker.internet.jwt()".into(),
-        Some("ulid") => "faker.string.ulid()".into(),
+        Some("jwt") => format!("faker.internet.jwt({{ refDate: '{REFERENCE_DATE}' }})"),
+        Some("ulid") => format!("faker.string.ulid({{ refDate: '{REFERENCE_DATE}' }})"),
         Some("iban") => "faker.finance.iban()".into(),
         Some("duration") => "'P1D'".into(),
         Some("base64") => "btoa(faker.string.alpha())".into(),
@@ -858,7 +938,7 @@ fn faker_expr_for_property(
         }
         _ => None,
     };
-    inferred.unwrap_or_else(|| primitive_faker(*primitive, format.as_deref(), constraints))
+    inferred.unwrap_or_else(|| primitive_faker(*primitive, format.as_deref(), constraints, ctx))
 }
 
 fn fit_length(expr: &str, constraints: &Constraints) -> String {
@@ -874,9 +954,72 @@ fn fit_length(expr: &str, constraints: &Constraints) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{number_faker, string_faker_from_format, to_faker_pattern};
+    use super::{ValueOptions, any_date, number_faker, string_faker, to_faker_pattern};
+    use crate::helpers::{Helper, Helpers};
     use crate::names::{number_expr, string_expr};
+    use crate::{DateParser, RegexGenerator, TypeMode};
     use specmint::adapter::{Constraints, LengthBounds, NumberBounds, PrimitiveKind};
+
+    const DEFAULTS: ValueOptions = ValueOptions {
+        type_mode: TypeMode::Inferred,
+        date_parser: DateParser::Faker,
+        regex_generator: RegexGenerator::Faker,
+    };
+
+    fn string_faker_from_format(format: Option<&str>, constraints: &Constraints) -> String {
+        string_faker(format, constraints, DEFAULTS, &Helpers::default())
+    }
+
+    #[test]
+    fn date_parsers_format_dates_with_their_library() {
+        for (parser, library) in [(DateParser::Dayjs, "dayjs"), (DateParser::Moment, "moment")] {
+            let values = ValueOptions {
+                date_parser: parser,
+                ..DEFAULTS
+            };
+            let helpers = Helpers::default();
+            let date = any_date();
+            let format =
+                |format| string_faker(Some(format), &Constraints::default(), values, &helpers);
+            assert_eq!(
+                format("date"),
+                format!("{library}.utc({date}).format('YYYY-MM-DD')")
+            );
+            assert_eq!(
+                format("date-time"),
+                format!("{library}.utc({date}).format('YYYY-MM-DDTHH:mm:ssZ')")
+            );
+            assert_eq!(
+                format("time"),
+                format!("{library}.utc({date}).format('HH:mm:ss')")
+            );
+            assert!(helpers.uses_date_library());
+        }
+        let helpers = Helpers::default();
+        assert_eq!(
+            string_faker(Some("date"), &Constraints::default(), DEFAULTS, &helpers),
+            format!("{}.toISOString().slice(0, 10)", any_date())
+        );
+        assert!(!helpers.uses_date_library());
+    }
+
+    #[test]
+    fn randexp_generates_the_pattern_as_written() {
+        let constraints = Constraints {
+            pattern: Some(r"^[a-z]+(-[a-z]+)?$".into()),
+            ..Constraints::default()
+        };
+        let values = ValueOptions {
+            regex_generator: RegexGenerator::Randexp,
+            ..DEFAULTS
+        };
+        let helpers = Helpers::default();
+        assert_eq!(
+            string_faker(None, &constraints, values, &helpers),
+            r"fromPattern(/^[a-z]+(-[a-z]+)?$/)"
+        );
+        assert!(helpers.uses(Helper::FromPattern));
+    }
 
     fn format_only(format: &str) -> String {
         string_faker_from_format(Some(format), &Constraints::default())
@@ -886,8 +1029,14 @@ mod tests {
     fn formats_use_dedicated_faker_apis() {
         assert_eq!(format_only("uuid"), "faker.string.uuid()");
         assert_eq!(format_only("email"), "faker.internet.email()");
-        assert_eq!(format_only("jwt"), "faker.internet.jwt()");
-        assert_eq!(format_only("ulid"), "faker.string.ulid()");
+        assert_eq!(
+            format_only("jwt"),
+            "faker.internet.jwt({ refDate: '2025-01-01T00:00:00.000Z' })"
+        );
+        assert_eq!(
+            format_only("ulid"),
+            "faker.string.ulid({ refDate: '2025-01-01T00:00:00.000Z' })"
+        );
         assert_eq!(format_only("iban"), "faker.finance.iban()");
         assert_eq!(format_only("duration"), "'P1D'");
         assert_eq!(
@@ -897,7 +1046,7 @@ mod tests {
         assert_eq!(format_only("int64"), "faker.number.bigInt().toString()");
         assert_eq!(
             format_only("date-time"),
-            "faker.date.anytime().toISOString()"
+            format!("{}.toISOString()", any_date())
         );
         let plain = string_faker_from_format(None, &Constraints::default());
         assert!(plain.contains("alphanumeric"));

@@ -24,6 +24,9 @@ const mswStub = [
   "  export class HttpResponse<T = unknown> extends Response {",
   "    constructor(body?: BodyInit | null, init?: ResponseInit);",
   "    static json<T>(body: T, init?: ResponseInit): HttpResponse<T>;",
+  "    static text(body?: string | null, init?: ResponseInit): HttpResponse<string>;",
+  "    static xml(body?: string | null, init?: ResponseInit): HttpResponse<string>;",
+  "    static html(body?: string | null, init?: ResponseInit): HttpResponse<string>;",
   "  }",
   "  export function delay(ms?: number): Promise<void>;",
   "}",
@@ -33,6 +36,9 @@ const mswStub = [
 const mswRuntime = [
   "export class HttpResponse extends Response {",
   "  static json(body, init) { return new HttpResponse(JSON.stringify(body), init); }",
+  "  static text(body, init) { return new HttpResponse(body, init); }",
+  "  static xml(body, init) { return new HttpResponse(body, init); }",
+  "  static html(body, init) { return new HttpResponse(body, init); }",
   "}",
   "const route = (method) => (path, resolver) => ({ info: { method, path }, resolver });",
   "export const http = { all: route('all'), get: route('get'), post: route('post'), put: route('put'), patch: route('patch'), delete: route('delete'), head: route('head'), options: route('options') };",
@@ -567,3 +573,84 @@ test("client validation checks revived values, large integers included", async (
     server.close();
   }
 });
+
+const examplesSpec = `
+openapi: 3.0.3
+info: { title: examples, version: "1" }
+paths:
+  /pets:
+    get:
+      operationId: getPet
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Pet" }
+              example: { id: 9007199254740993, born: "2020-01-02T03:04:05Z", seen: ["2021-01-01T00:00:00Z"] }
+        default:
+          description: error
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Pet" }
+              example: { id: 1, born: "2020-01-02T03:04:05Z" }
+  /born:
+    get:
+      operationId: getBorn
+      responses:
+        "200":
+          description: ok
+          content:
+            text/plain:
+              schema: { type: string, format: date-time }
+              example: "2020-01-02T03:04:05Z"
+  /count:
+    get:
+      operationId: getCount
+      responses:
+        "200":
+          description: ok
+          content:
+            text/plain:
+              schema: { type: integer, format: int64 }
+              example: 12
+components:
+  schemas:
+    Pet:
+      type: object
+      required: [id, born]
+      properties:
+        id: { type: integer, format: int64 }
+        born: { type: string, format: date-time }
+        seen: { type: array, items: { type: string, format: date-time } }
+`;
+
+for (const parser of ["data", "faker"]) {
+  test(`handlers with the ${parser} parser send typed examples and bodies for dates and bigints`, async () => {
+    const project = path.join(dir, `examples-${parser}`);
+    mkdirSync(project, { recursive: true });
+    writeFileSync(path.join(project, "spec.yaml"), examplesSpec);
+    generate(project, { dateType: "date", integerType: "bigint" }, { ts: true, faker: true, msw: { parser } });
+    typecheck(tsFiles(path.join(project, "gen")));
+
+    const msw = path.join(project, "node_modules", "msw");
+    mkdirSync(msw, { recursive: true });
+    writeFileSync(path.join(msw, "package.json"), JSON.stringify({ type: "module", exports: "./index.js" }));
+    writeFileSync(path.join(msw, "index.js"), mswRuntime);
+    symlinkSync(path.join(packageDir, "node_modules", "@faker-js"), path.join(project, "node_modules", "@faker-js"), "dir");
+    const handlers = await import(pathToFileURL(path.join(project, "gen", "handlers.ts")).href);
+    const body = async (handler: () => { resolver: (info: object) => Promise<Response> }): Promise<string> =>
+      (await handler().resolver({})).text();
+
+    assert.equal(
+      await body(handlers.getPetHandler),
+      '{"id":9007199254740993,"born":"2020-01-02T03:04:05.000Z","seen":["2021-01-01T00:00:00.000Z"]}',
+    );
+    assert.match(await body(handlers.getBornHandler), /^2020-01-02T03:04:05(\.000)?Z$/);
+    assert.equal(await body(handlers.getCountHandler), "12");
+    assert.equal(
+      await (await handlers.getBornHandler(new Date("2022-03-04T05:06:07Z")).resolver({})).text(),
+      "2022-03-04T05:06:07.000Z",
+    );
+  });
+}
