@@ -15,7 +15,7 @@ const packageDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const manifest = JSON.parse(readFileSync(path.join(packageDir, "package.json"), "utf8")) as {
   napi: { targets: string[] };
 };
-type Step = { name?: string; id?: string; uses?: string; with?: Record<string, unknown>; env?: Record<string, string>; run?: string };
+type Step = { name?: string; id?: string; if?: string; uses?: string; with?: Record<string, unknown>; env?: Record<string, string>; run?: string };
 type Job = { if?: string; env?: Record<string, string>; strategy?: { matrix: { settings: Record<string, string>[]; exclude?: string } }; steps: Step[] };
 const github = path.join(packageDir, "..", "..", ".github");
 const workflow = parse(readFileSync(path.join(github, "workflows", "release.yml"), "utf8")) as {
