@@ -66,11 +66,12 @@ const cases = [
 
 for (const [{ label, write }, parser] of cases.flatMap((spec) => ["data", "faker"].map((parser) => [spec, parser] as const))) {
   const name = `${label}-${parser}`;
+  const client = parser === "faker" ? { validator: "zod" } : true;
   const reactQuery =
     parser === "data"
       ? { hooks: true, suspense: true, returnType: "full", infinite: { queryParam: "limit" } }
       : { hooks: false, infinite: { queryParam: "limit" } };
-  test(`${name} with every plugin, msw parser ${parser}, React Query ${JSON.stringify(reactQuery)} and no banner passes tsc --strict --noUnusedLocals --noUnusedParameters`, () => {
+  test(`${name} with every plugin, msw parser ${parser}${parser === "faker" ? ", client validation" : ""}, React Query ${JSON.stringify(reactQuery)} and no banner passes tsc --strict --noUnusedLocals --noUnusedParameters`, () => {
     const project = path.join(dir, name);
     mkdirSync(project);
     write(path.join(project, "spec.yaml"));
@@ -80,7 +81,7 @@ for (const [{ label, write }, parser] of cases.flatMap((spec) => ["data", "faker
       JSON.stringify({
         input: "spec.yaml",
         output: { path: "gen", defaultBanner: false },
-        plugins: { ts: true, faker: true, msw: { parser }, zod: true, client: true, reactQuery },
+        plugins: { ts: true, faker: true, msw: { parser }, zod: true, client, reactQuery },
       }),
     );
     const generated = spawnSync(process.execPath, [cli, "--force"], { cwd: project, encoding: "utf8" });

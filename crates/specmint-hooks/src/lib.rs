@@ -384,7 +384,7 @@ impl HookOperation<'_, '_> {
             HookReturnType::Full => {
                 format!(
                     "RequestResult<{}>",
-                    result_type_arguments(self.types, "true")
+                    result_type_arguments(self.types, "true", false)
                 )
             }
         }

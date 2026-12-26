@@ -93,13 +93,26 @@ type SuccessResult<TResponses, THeaders> = [SuccessKey<TResponses>] extends [nev
   ? UndeclaredSuccess
   : SuccessResultUnion<TResponses, THeaders>;
 
+type InvalidResult<TInvalid> = [TInvalid] extends [never]
+  ? never
+  : {
+      status: number;
+      data: undefined;
+      error: TInvalid;
+      contentType: string | undefined;
+      headers: Headers;
+      request: Request;
+      response: Response;
+    };
+
 export type RequestResult<
   TResponses,
   ThrowOnError extends boolean = true,
   THeaders = Record<never, never>,
+  TInvalid = never,
 > = ThrowOnError extends true
   ? SuccessResult<TResponses, THeaders>
-  : SuccessResult<TResponses, THeaders> | ErrorResultUnion<TResponses, THeaders>;
+  : SuccessResult<TResponses, THeaders> | ErrorResultUnion<TResponses, THeaders> | InvalidResult<TInvalid>;
 
 export type Unwrappable<T extends { data: unknown; error: unknown }> = Promise<T> & {
   unwrap: () => Promise<Extract<T, { error: undefined }>['data']>;
@@ -125,7 +138,8 @@ export type UnwrappedResult<
   TResponses,
   ThrowOnError extends boolean = true,
   THeaders = Record<never, never>,
-> = Unwrapped<RequestResult<TResponses, ThrowOnError, THeaders>, ThrowOnError>;
+  TInvalid = never,
+> = Unwrapped<RequestResult<TResponses, ThrowOnError, THeaders, TInvalid>, ThrowOnError>;
 
 export function unwrapResult<T extends { data: unknown; error: unknown }, ThrowOnError extends boolean>(
   promise: Promise<T>,
@@ -171,6 +185,31 @@ export type ResolvedRequest = {
 
 export type Transport = (request: ResolvedRequest) => Promise<{ request: Request; response: Response }>;
 
+export type ValidationIssue = { message: string; path: PropertyKey[] };
+
+type StandardIssue = {
+  readonly message: string;
+  readonly path?: ReadonlyArray<PropertyKey | { readonly key: PropertyKey }> | undefined;
+};
+
+type StandardResult = { readonly value: unknown; readonly issues?: undefined } | { readonly issues: ReadonlyArray<StandardIssue> };
+
+export type StandardSchema = {
+  readonly '~standard': { readonly validate: (value: unknown) => StandardResult | Promise<StandardResult> };
+};
+
+export type Validators = {
+  body?: StandardSchema | Record<string, StandardSchema> | undefined;
+  bodyRequired?: boolean | undefined;
+  path?: StandardSchema | undefined;
+  query?: StandardSchema | undefined;
+  headers?: StandardSchema | undefined;
+  cookies?: StandardSchema | undefined;
+  responses?: Record<string, StandardSchema | Record<string, StandardSchema>> | undefined;
+};
+
+export type ValidationPart = Exclude<keyof Validators, 'bodyRequired' | 'responses'> | 'response';
+
 export type RequestConfig = {
   baseURL?: string;
   serverURL?: string;
@@ -190,6 +229,7 @@ export type RequestConfig = {
   mediaTypes?: MediaTypes;
   security?: SecurityRequirement[] | undefined;
   auth?: AuthResolver | undefined;
+  validators?: Validators | undefined;
 };
 
 export type Options<TData extends DataShape, ThrowOnError extends boolean = true> = Omit<
@@ -214,9 +254,9 @@ export type ClientConfig = {
 export type UrlConfig = Pick<RequestConfig, 'baseURL' | 'serverURL' | 'url' | 'path' | 'query' | 'styles'>;
 
 export type ClientInstance = {
-  <TResponses = unknown, ThrowOnError extends boolean = true, THeaders = Record<never, never>>(
+  <TResponses = unknown, ThrowOnError extends boolean = true, THeaders = Record<never, never>, TInvalid = never>(
     config: RequestConfig & { throwOnError?: ThrowOnError },
-  ): Promise<RequestResult<TResponses, ThrowOnError, THeaders>>;
+  ): Promise<RequestResult<TResponses, ThrowOnError, THeaders, TInvalid>>;
   getConfig: () => ClientConfig;
   setConfig: (config: ClientConfig) => ClientConfig;
   getUrl: (config: UrlConfig) => string;
@@ -271,4 +311,48 @@ export type ResponseErrorOf<TResponses> = [ErrorStatus<TResponses>] extends [nev
 
 export function isResponseError<TResponses = unknown>(error: unknown): error is ResponseErrorOf<TResponses> {
   return ResponseError.is(error);
+}
+
+function issuePath(path: PropertyKey[]): string {
+  return path
+    .map((key, index) => (typeof key === 'number' ? `[${key}]` : `${index ? '.' : ''}${String(key)}`))
+    .join('');
+}
+
+export class ValidationError extends Error {
+  part: ValidationPart;
+  issues: ValidationIssue[];
+  value: unknown;
+  status: number | undefined;
+  request: Request | undefined;
+  response: Response | undefined;
+
+  constructor(config: {
+    part: ValidationPart;
+    issues: ValidationIssue[];
+    value: unknown;
+    target: string;
+    status?: number | undefined;
+    request?: Request | undefined;
+    response?: Response | undefined;
+  }) {
+    const subject = config.part === 'response' ? `The ${config.status} response of ${config.target}` : `The ${config.part} of ${config.target}`;
+    const issues = config.issues.map((issue) => (issue.path.length ? `${issuePath(issue.path)}: ${issue.message}` : issue.message));
+    super(`${subject} is invalid: ${issues.join('; ')}`);
+    this.name = 'ValidationError';
+    this.part = config.part;
+    this.issues = config.issues;
+    this.value = config.value;
+    this.status = config.status;
+    this.request = config.request;
+    this.response = config.response;
+  }
+
+  static is(error: unknown): error is ValidationError {
+    return error instanceof Error && error.name === 'ValidationError';
+  }
+}
+
+export function isValidationError(error: unknown): error is ValidationError {
+  return ValidationError.is(error);
 }
