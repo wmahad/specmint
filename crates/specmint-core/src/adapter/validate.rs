@@ -40,7 +40,7 @@ pub struct SpecNote {
 }
 
 impl SpecNote {
-    fn new(message: impl Into<String>, location: impl Into<String>) -> Self {
+    pub(crate) fn new(message: impl Into<String>, location: impl Into<String>) -> Self {
         Self {
             message: message.into(),
             location: location.into(),
@@ -103,7 +103,7 @@ pub fn problems_message(problems: &[SpecProblem]) -> String {
     msg
 }
 
-fn key(base: &str, name: &str) -> String {
+pub(crate) fn key(base: &str, name: &str) -> String {
     let plain = is_identifier_name(name);
     if plain && base.is_empty() {
         name.to_string()
@@ -114,7 +114,7 @@ fn key(base: &str, name: &str) -> String {
     }
 }
 
-fn index(base: &str, i: usize) -> String {
+pub(crate) fn index(base: &str, i: usize) -> String {
     format!("{base}[{i}]")
 }
 

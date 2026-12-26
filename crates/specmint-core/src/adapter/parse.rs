@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use crate::adapter::discriminator::{Inheritance, narrow_inherited_children};
 use crate::adapter::model::*;
+use crate::adapter::swagger::{convert_swagger, is_swagger, swagger_location};
 use crate::adapter::validate::{
     SpecFindings, discriminator_findings, inheritance_findings, problems_message, validate_openapi,
 };
@@ -22,19 +23,39 @@ pub fn parse_and_validate(
     bytes: &[u8],
     validation: Validation,
 ) -> Result<(ParsedSpec, SpecFindings)> {
-    let (doc, spec) = load_openapi_with_document(bytes)?;
+    let Loaded {
+        source,
+        doc,
+        spec,
+        conversion,
+    } = load_spec(bytes)?;
+    let swagger = conversion.is_some();
     let mut findings = match validation {
         Validation::Off => SpecFindings::default(),
-        Validation::Warn | Validation::Strict => validate_openapi(&spec, &doc),
+        Validation::Warn | Validation::Strict => {
+            let mut findings = conversion.unwrap_or_default();
+            let validated = validate_openapi(&spec, &source);
+            findings.problems.extend(validated.problems);
+            findings.notes.extend(validated.notes);
+            findings
+        }
     };
     let (parsed, inheritance) = convert_spec_reporting(spec)?;
     if validation != Validation::Off {
-        let inherited = inheritance_findings(&inheritance);
-        findings.problems.extend(inherited.problems);
-        findings.notes.extend(inherited.notes);
+        let mut converted = inheritance_findings(&inheritance);
         let discriminators = discriminator_findings(&doc, &parsed);
-        findings.problems.extend(discriminators.problems);
-        findings.notes.extend(discriminators.notes);
+        converted.problems.extend(discriminators.problems);
+        converted.notes.extend(discriminators.notes);
+        if swagger {
+            for problem in &mut converted.problems {
+                problem.location = swagger_location(&problem.location);
+            }
+            for note in &mut converted.notes {
+                note.location = swagger_location(&note.location);
+            }
+        }
+        findings.problems.extend(converted.problems);
+        findings.notes.extend(converted.notes);
     }
     if validation == Validation::Strict && !findings.problems.is_empty() {
         return Err(Error::adapter(problems_message(&findings.problems)));
@@ -42,14 +63,38 @@ pub fn parse_and_validate(
     Ok((parsed, findings))
 }
 
-pub(crate) fn load_openapi(bytes: &[u8]) -> Result<OpenAPI> {
-    Ok(load_openapi_with_document(bytes)?.1)
+struct Loaded {
+    source: Value,
+    doc: Value,
+    spec: OpenAPI,
+    conversion: Option<SpecFindings>,
 }
 
-pub(crate) fn load_openapi_with_document(bytes: &[u8]) -> Result<(Value, OpenAPI)> {
-    let doc = load_document(bytes)?;
+fn load_spec(bytes: &[u8]) -> Result<Loaded> {
+    let source = load_document(bytes)?;
+    let (doc, conversion) = if is_swagger(&source) {
+        let (doc, findings) = convert_swagger(&source);
+        (doc, Some(findings))
+    } else {
+        (source.clone(), None)
+    };
     let spec = deserialize_openapi(&doc)?;
-    Ok((doc, spec))
+    Ok(Loaded {
+        source,
+        doc,
+        spec,
+        conversion,
+    })
+}
+
+pub(crate) fn load_openapi(bytes: &[u8]) -> Result<OpenAPI> {
+    Ok(load_spec(bytes)?.spec)
+}
+
+#[cfg(test)]
+pub(crate) fn load_openapi_with_document(bytes: &[u8]) -> Result<(Value, OpenAPI)> {
+    let loaded = load_spec(bytes)?;
+    Ok((loaded.doc, loaded.spec))
 }
 
 fn deserialize_openapi(original: &Value) -> Result<OpenAPI> {

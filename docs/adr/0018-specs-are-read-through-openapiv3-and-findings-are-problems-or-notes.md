@@ -2,11 +2,14 @@
 
 specmint parses specs with the `openapiv3` crate, which models OpenAPI 3.0. Real specs tagged `openapi: 3.0.3` still use 3.1 features, so those are rewritten into 3.0 shapes before deserializing: `const` becomes `enum: [value]` plus `x-const: true` (openapiv3 drops bare `const`), `type: [T, "null"]` becomes `type: T` with `nullable: true`, and `type: null` is read as a null primitive. A `$ref` callback at operation level is not supported by openapiv3 and fails the parse with an error naming where it is.
 
+A Swagger 2.0 document (`swagger: "2.0"`) is converted to an OpenAPI 3.0 document first, the way kubb v5 runs swagger2openapi, and then read like any other: the Swagger Petstore parses to the same model as swagger2openapi's output. What has no 3.0 form (a `tsv` collection format, `multi` outside a query or form, a file parameter outside `formData`, a second body parameter, an example for a media type the response doesn't produce, a field Swagger 2.0 doesn't define) is reported at its location in the 2.0 document, never dropped silently; findings about schemas are reported under `definitions`, and `$ref`s are checked on the 2.0 document. A `swagger` version other than 2.0 is a spec problem.
+
 Validation runs on the typed model (duplicate operation ids, path-parameter mismatches, a version other than 3.0.x), except for `$ref`s, which are checked on the document as the author wrote it, before the 3.0 rewrites, as kubb's parser does. Every `$ref` in the document is either resolved or reported, at one of two severities:
 
 | Finding | Severity |
 |---|---|
-| A duplicate operationId, a path template without a path parameter, a version other than 3.0.x | spec problem |
+| A duplicate operationId, a path template without a path parameter, a version other than 3.0.x (or 2.0 for `swagger`), a Swagger 2.0 construct that is invalid where it is | spec problem |
+| A Swagger 2.0 construct that is valid but has no OpenAPI 3.0 form | note |
 | A security requirement naming a scheme `components.securitySchemes` does not declare | spec problem |
 | Further entries in a path's or operation's `servers`, of which only the first is used | note |
 | Two declarations that would share a name in an output file (ADR 0003), using the naming of the plugins on in the config, or every plugin's default naming without one | spec problem |
