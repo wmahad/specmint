@@ -389,8 +389,8 @@ fn a_nullable_as_const_enum_adds_null_where_kubb_merges_the_reference() {
     );
     assert!(types.contains("  kind: NullableKindKey | null;"), "{types}");
     assert!(
-        types.contains("  kinds?: NullableKindKey[];"),
-        "array items keep only their own nullability:\n{types}"
+        types.contains("  kinds?: (NullableKindKey | null)[];"),
+        "array items take the null their zod schema accepts:\n{types}"
     );
     assert!(
         types.contains("export type FindPetsStatus200 = NullableKindKey | null;"),

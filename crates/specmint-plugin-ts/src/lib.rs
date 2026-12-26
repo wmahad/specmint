@@ -275,7 +275,7 @@ impl<'a> SchemaTypeNames<'a> {
     }
 
     pub fn type_expression(&self, schema: &SchemaNode) -> Result<String> {
-        slot_type(schema, self, false)
+        schema_to_ts(schema, self, false)
     }
 
     fn render_ref(&self, schema_name: &str) -> String {
@@ -998,7 +998,7 @@ fn render_types(
         }
 
         if let (Some(body_name), Some(body)) = (op_names.body(), &op.request_body) {
-            let ts = slot_type(body, schema_types, types_cfg.strip_readonly)?;
+            let ts = schema_to_ts(body, schema_types, types_cfg.strip_readonly)?;
             let _ = writeln!(out, "export type {body_name} = {ts};");
             out.push('\n');
         }
@@ -1024,9 +1024,9 @@ fn write_content_variants(
 ) -> Result<()> {
     for variant in variants {
         let ts = match variant.shape {
-            BodyShape::Schema(schema) if strip_readonly => slot_type(schema, schema_types, true)?,
+            BodyShape::Schema(schema) if strip_readonly => schema_to_ts(schema, schema_types, true)?,
             BodyShape::Schema(schema) => {
-                slot_type(&schema.without_write_only(), schema_types, false)?
+                schema_to_ts(&schema.without_write_only(), schema_types, false)?
             }
             BodyShape::Unknown => "any".to_string(),
             BodyShape::Text => "string".to_string(),
@@ -1136,7 +1136,7 @@ fn write_param_group(
                 out.push('\n');
                 reference
             }
-            _ => slot_type(&p.schema, schema_types, false)?,
+            _ => schema_to_ts(&p.schema, schema_types, false)?,
         };
         fields.push((p.name.as_str(), !p.required, ts));
     }
@@ -1169,14 +1169,14 @@ fn write_response_type(
         out.push('\n');
         let rewritten = rewrite_error_code_refs(status.schema, &reference);
         let rewritten = rewritten.without_write_only();
-        let ts = slot_type(&rewritten, schema_types, false)?;
+        let ts = schema_to_ts(&rewritten, schema_types, false)?;
         let _ = writeln!(out, "export type {type_name} = {ts};");
         out.push('\n');
         return Ok(());
     }
 
     let schema = status.schema.without_write_only();
-    let ts = slot_type(&schema, schema_types, false)?;
+    let ts = schema_to_ts(&schema, schema_types, false)?;
     let _ = writeln!(out, "export type {type_name} = {ts};");
     out.push('\n');
     Ok(())
@@ -1394,7 +1394,7 @@ fn write_declaration(
             let _ = writeln!(out, "export interface {type_name} {body}");
         }
         _ => {
-            let ts = slot_type(schema, schema_types, false)?;
+            let ts = schema_to_ts(schema, schema_types, false)?;
             let _ = writeln!(out, "export type {type_name} = {ts};");
         }
     }
@@ -1427,7 +1427,7 @@ fn object_interface_body(
             continue;
         }
         let optional = !required.iter().any(|r| r == prop);
-        let ts = slot_type(prop_schema, schema_types, strip_readonly)?;
+        let ts = schema_to_ts(prop_schema, schema_types, strip_readonly)?;
         let key = property_key(prop);
         if let Some(desc) = prop_schema_description(prop_schema) {
             let _ = writeln!(body, "  /**");
@@ -1441,22 +1441,11 @@ fn object_interface_body(
         }
     }
     if let Some(additional) = additional_properties {
-        let ts = slot_type(additional, schema_types, strip_readonly)?;
+        let ts = schema_to_ts(additional, schema_types, strip_readonly)?;
         let _ = writeln!(body, "  [key: string]: {ts};");
     }
     body.push('}');
     Ok(body)
-}
-
-fn slot_type(
-    schema: &SchemaNode,
-    schema_types: &SchemaTypeNames<'_>,
-    strip_readonly: bool,
-) -> Result<String> {
-    let ts = schema_to_ts(schema, schema_types, strip_readonly)?;
-    let adds_null =
-        matches!(schema, SchemaNode::Ref { name } if schema_types.reference_adds_null(name));
-    Ok(nullable_type(&ts, adds_null))
 }
 
 fn schema_to_ts(
@@ -1473,7 +1462,10 @@ fn schema_to_ts(
             {
                 return schema_to_ts(resolved, schema_types, true);
             }
-            Ok(schema_types.render_ref(name))
+            Ok(nullable_type(
+                &schema_types.render_ref(name),
+                schema_types.reference_adds_null(name),
+            ))
         }
         SchemaNode::Primitive {
             primitive,
@@ -1492,7 +1484,7 @@ fn schema_to_ts(
             items, nullable, ..
         } => {
             let inner = schema_to_ts(items, schema_types, strip_readonly)?;
-            let shape = array_item_shape(items, strip_readonly, schemas);
+            let shape = item_shape(items, schema_types, strip_readonly);
             let array_ty = match shape {
                 ArrayItemShape::UnionOrIntersection => format!("({inner})[]"),
                 ArrayItemShape::Plain => format!("{inner}[]"),
@@ -1515,7 +1507,7 @@ fn schema_to_ts(
                             return Ok(nullable_type("any", *nullable));
                         }
                         other => {
-                            let ts = slot_type(other, schema_types, strip_readonly)?;
+                            let ts = schema_to_ts(other, schema_types, strip_readonly)?;
                             return Ok(nullable_type(&format!("Record<string, {ts}>"), *nullable));
                         }
                     }
@@ -1528,7 +1520,7 @@ fn schema_to_ts(
                     continue;
                 }
                 let optional = !required.iter().any(|r| r == prop);
-                let ts = slot_type(prop_schema, schema_types, strip_readonly)?;
+                let ts = schema_to_ts(prop_schema, schema_types, strip_readonly)?;
                 let key = property_key(prop);
                 if let Some(desc) = prop_schema_description(prop_schema) {
                     let _ = writeln!(body, "  /**");
@@ -1542,7 +1534,7 @@ fn schema_to_ts(
                 }
             }
             if let Some(additional) = additional_properties {
-                let ts = slot_type(additional, schema_types, strip_readonly)?;
+                let ts = schema_to_ts(additional, schema_types, strip_readonly)?;
                 let _ = writeln!(body, "  [key: string]: {ts};");
             }
             body.push('}');
@@ -1577,7 +1569,7 @@ fn schema_to_ts(
                 .iter()
                 .map(|i| {
                     let ts = schema_to_ts(i, schema_types, strip_readonly)?;
-                    Ok(match array_item_shape(i, strip_readonly, schemas) {
+                    Ok(match item_shape(i, schema_types, strip_readonly) {
                         ArrayItemShape::UnionOrIntersection => format!("({ts})"),
                         ArrayItemShape::Plain => ts,
                     })
@@ -1665,6 +1657,19 @@ fn ref_should_expand_for_strip_readonly(resolved: &SchemaNode) -> bool {
 enum ArrayItemShape {
     UnionOrIntersection,
     Plain,
+}
+
+fn item_shape(
+    item: &SchemaNode,
+    schema_types: &SchemaTypeNames<'_>,
+    strip_readonly: bool,
+) -> ArrayItemShape {
+    match item {
+        SchemaNode::Ref { name } if schema_types.reference_adds_null(name) => {
+            ArrayItemShape::UnionOrIntersection
+        }
+        _ => array_item_shape(item, strip_readonly, schema_types.schemas),
+    }
 }
 
 fn array_item_shape(

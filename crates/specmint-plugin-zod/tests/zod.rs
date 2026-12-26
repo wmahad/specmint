@@ -705,7 +705,7 @@ components:
         json!({}),
     );
     assert!(
-        zod.contains("export const paymentSchema = z.union([z.lazy(() => cardSchema.strict()), z.lazy(() => cashSchema)]);"),
+        zod.contains("export const paymentSchema = z.union([z.lazy(() => cardSchema.strict()), z.lazy(() => z.strictObject({ ...cashSchema.def.innerType.shape })).nullable()]);"),
         "{zod}"
     );
 }
@@ -1006,7 +1006,201 @@ components:
     assert_eq!(
         zod_warnings(yaml, json!({})),
         vec![
+            "Branch has a oneOf whose member Branch is recursive or cannot be merged, so zod.ts writes that member open: it accepts keys no member declares and a value that matches more than one member".to_string(),
+            "Tree has a oneOf whose member Branch is recursive or cannot be merged, so zod.ts writes that member open: it accepts keys no member declares and a value that matches more than one member".to_string(),
             "Grove has Tree in an allOf, a recursive oneOf that zod.ts cannot merge the other allOf parts into, so its strict members can reject a valid value with their keys".to_string()
+        ]
+    );
+}
+
+const MINI_PROPERTIES: &str = r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:
+    Item:
+      type: object
+      required: [code]
+      properties:
+        code: { type: string, minLength: 2, maxLength: 4, pattern: "^[A-Z]+$" }
+        count: { type: integer, minimum: 1, maximum: 10, nullable: true }
+        ratio: { type: number, minimum: 0, exclusiveMinimum: true }
+        tags: { type: array, maxItems: 2, items: { type: string } }
+        extra: { type: object, additionalProperties: { type: integer } }
+"##;
+
+#[test]
+fn zod_mini_writes_optional_nullable_and_checks_in_their_functional_form() {
+    let zod = zod_with(MINI_PROPERTIES, json!({ "importPath": "zod/mini" }));
+    assert!(
+        zod.contains("  code: z.string().check(z.minLength(2), z.maxLength(4), z.regex(/^[A-Z]+$/)),"),
+        "{zod}"
+    );
+    assert!(
+        zod.contains("  count: z.optional(z.nullable(z.int().check(z.gte(1), z.lte(10)))),"),
+        "{zod}"
+    );
+    assert!(
+        zod.contains("  ratio: z.optional(z.number().check(z.gt(0))),"),
+        "{zod}"
+    );
+    assert!(
+        zod.contains("  tags: z.optional(z.array(z.string()).check(z.maxLength(2))),"),
+        "{zod}"
+    );
+    assert!(
+        zod.contains("  extra: z.optional(z.catchall(z.object({\n\n}), z.int()))"),
+        "{zod}"
+    );
+    for chained in [
+        ").optional(",
+        ").nullable(",
+        ").min(",
+        ").max(",
+        ").gt(",
+        ").regex(",
+        ").catchall(",
+        ").strict(",
+    ] {
+        assert!(!zod.contains(chained), "{chained}: {zod}");
+    }
+}
+
+#[test]
+fn zod_mini_coerces_integers_with_an_int_check() {
+    let zod = zod_with(
+        MINI_PROPERTIES,
+        json!({ "importPath": "zod/mini", "coercion": true }),
+    );
+    assert!(
+        zod.contains("z.coerce.number().check(z.int(), z.gte(1), z.lte(10))"),
+        "{zod}"
+    );
+}
+
+#[test]
+fn zod_keeps_chained_checks() {
+    let zod = zod_with(MINI_PROPERTIES, json!({}));
+    assert!(
+        zod.contains("  count: z.int().min(1).max(10).nullable().optional(),"),
+        "{zod}"
+    );
+}
+
+const ENUM_CYCLE: &str = r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:
+    Color: { type: string, enum: [red, green] }
+    Maybe: { type: string, enum: [a, b], nullable: true }
+    Bag:
+      type: array
+      items:
+        oneOf:
+          - { $ref: "#/components/schemas/Bag" }
+          - { $ref: "#/components/schemas/Color" }
+          - { $ref: "#/components/schemas/Maybe" }
+    Forest:
+      type: array
+      items: { $ref: "#/components/schemas/Forest" }
+"##;
+
+fn zod_and_types(yaml: &str, ts: serde_json::Value) -> (String, String) {
+    let files = files(
+        &[&TsPlugin, &ZodPlugin],
+        &spec(yaml),
+        &config(json!({ "plugins": { "ts": ts, "zod": true } })),
+    );
+    (files["zod.ts"].clone(), files["types.ts"].clone())
+}
+
+#[test]
+fn a_cycle_through_a_typescript_enum_writes_its_own_type_with_the_enum_values() {
+    let (zod, _) = zod_and_types(ENUM_CYCLE, json!({ "enum": { "type": "enum" } }));
+    assert!(
+        zod.contains("import type { Forest } from './types';\n"),
+        "{zod}"
+    );
+    assert!(
+        zod.contains(
+            "type Bag = (Bag | z.infer<typeof colorSchema> | z.infer<typeof maybeSchema>)[];"
+        ),
+        "{zod}"
+    );
+    assert!(
+        zod.contains("export const bagSchema: z.ZodType<Bag> = "),
+        "{zod}"
+    );
+}
+
+#[test]
+fn a_nullable_as_const_enum_in_a_cycles_union_keeps_its_null() {
+    let (zod, types) = zod_and_types(ENUM_CYCLE, json!({}));
+    assert!(
+        types.contains("export type Bag = (Bag | ColorKey | MaybeKey | null)[];"),
+        "{types}"
+    );
+    assert!(
+        zod.contains("import type { Bag, Forest } from './types';\n"),
+        "{zod}"
+    );
+}
+
+const OPEN_MEMBERS: &str = r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:
+    VBase: { type: object, required: [id], properties: { id: { type: string } } }
+    Extra: { type: object, required: [note], properties: { note: { type: string } } }
+    Car: { type: object, required: [wheels], properties: { wheels: { type: integer } } }
+    Bike: { type: object, required: [pedals], properties: { pedals: { type: boolean } } }
+    NullableBike: { type: object, nullable: true, required: [pedals], properties: { pedals: { type: boolean } } }
+    NullableBase: { type: object, nullable: true, required: [id], properties: { id: { type: string } } }
+    NullableVehicle: { allOf: [{ $ref: "#/components/schemas/VBase" }, { oneOf: [{ $ref: "#/components/schemas/Car" }, { $ref: "#/components/schemas/NullableBike" }] }] }
+    ComposedVehicle: { allOf: [{ $ref: "#/components/schemas/VBase" }, { oneOf: [{ $ref: "#/components/schemas/Car" }, { allOf: [{ $ref: "#/components/schemas/Bike" }, { $ref: "#/components/schemas/Extra" }] }] }] }
+    NullableBaseVehicle: { allOf: [{ $ref: "#/components/schemas/NullableBase" }, { oneOf: [{ $ref: "#/components/schemas/Car" }, { $ref: "#/components/schemas/Bike" }] }] }
+    Twig: { type: object, properties: { twigs: { type: array, items: { $ref: "#/components/schemas/Twig" } } } }
+    TwigVehicle: { allOf: [{ $ref: "#/components/schemas/VBase" }, { oneOf: [{ $ref: "#/components/schemas/Car" }, { $ref: "#/components/schemas/Twig" }] }] }
+"##;
+
+#[test]
+fn a_nullable_member_of_a_one_of_in_an_all_of_is_merged_and_loses_its_null() {
+    let zod = zod_with(OPEN_MEMBERS, json!({}));
+    assert!(
+        zod.contains("export const nullableVehicleSchema = z.union([z.lazy(() => z.strictObject({ ...vBaseSchema.shape, ...carSchema.shape })), z.lazy(() => z.strictObject({ ...vBaseSchema.shape, ...nullableBikeSchema.def.innerType.shape }))]);"),
+        "{zod}"
+    );
+}
+
+#[test]
+fn an_all_of_member_of_a_one_of_is_merged_into_one_strict_object() {
+    let zod = zod_with(OPEN_MEMBERS, json!({}));
+    assert!(
+        zod.contains("export const composedVehicleSchema = z.union([z.lazy(() => z.strictObject({ ...vBaseSchema.shape, ...carSchema.shape })), z.lazy(() => z.strictObject({ ...vBaseSchema.shape, ...bikeSchema.shape, ...extraSchema.shape }))]);"),
+        "{zod}"
+    );
+}
+
+#[test]
+fn a_nullable_all_of_part_is_merged_into_the_strict_members() {
+    let zod = zod_with(OPEN_MEMBERS, json!({}));
+    assert!(
+        zod.contains("export const nullableBaseVehicleSchema = z.union([z.lazy(() => z.strictObject({ ...nullableBaseSchema.def.innerType.shape, ...carSchema.shape })), z.lazy(() => z.strictObject({ ...nullableBaseSchema.def.innerType.shape, ...bikeSchema.shape }))]);"),
+        "{zod}"
+    );
+}
+
+#[test]
+fn a_recursive_member_left_open_is_reported_by_name() {
+    assert_eq!(
+        zod_warnings(OPEN_MEMBERS, json!({})),
+        vec![
+            "TwigVehicle has a oneOf whose member Twig is recursive or cannot be merged, so zod.ts writes that member open: it accepts keys no member declares and a value that matches more than one member".to_string()
         ]
     );
 }

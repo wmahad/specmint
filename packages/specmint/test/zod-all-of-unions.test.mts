@@ -354,3 +354,73 @@ test("a key shared by allOf parts keeps every part's constraints and requirednes
   accepts(schemas.noteVehicleSchema, { note: "abc", wheels: 4 });
   rejects(schemas.noteVehicleSchema, { note: "ABCDEF", wheels: 4 });
 });
+
+const openMemberSpec = `
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:
+    VBase: { type: object, required: [id], properties: { id: { type: string } } }
+    Extra: { type: object, required: [note], properties: { note: { type: string } } }
+    Car: { type: object, required: [wheels], properties: { wheels: { type: integer } } }
+    Bike: { type: object, required: [pedals], properties: { pedals: { type: boolean } } }
+    NullableBike: { type: object, nullable: true, required: [pedals], properties: { pedals: { type: boolean } } }
+    NullableVehicle: { allOf: [{ $ref: "#/components/schemas/VBase" }, { oneOf: [{ $ref: "#/components/schemas/Car" }, { $ref: "#/components/schemas/NullableBike" }] }] }
+    InlineNullableVehicle: { allOf: [{ $ref: "#/components/schemas/VBase" }, { oneOf: [{ $ref: "#/components/schemas/Car" }, { type: object, nullable: true, required: [pedals], properties: { pedals: { type: boolean } } }] }] }
+    ComposedVehicle: { allOf: [{ $ref: "#/components/schemas/VBase" }, { oneOf: [{ $ref: "#/components/schemas/Car" }, { allOf: [{ $ref: "#/components/schemas/Bike" }, { $ref: "#/components/schemas/Extra" }] }] }] }
+    NullableBase: { type: object, nullable: true, required: [id], properties: { id: { type: string } } }
+    NullableBaseVehicle: { allOf: [{ $ref: "#/components/schemas/NullableBase" }, { oneOf: [{ $ref: "#/components/schemas/Car" }, { $ref: "#/components/schemas/Bike" }] }] }
+    NullableRide: { oneOf: [{ $ref: "#/components/schemas/Car" }, { $ref: "#/components/schemas/NullableBike" }] }
+    OpenBike: { type: object, required: [pedals], properties: { pedals: { type: boolean } }, additionalProperties: { type: boolean } }
+    OpenVehicle: { allOf: [{ $ref: "#/components/schemas/VBase" }, { oneOf: [{ $ref: "#/components/schemas/Car" }, { $ref: "#/components/schemas/OpenBike" }] }] }
+    Twig: { type: object, properties: { twigs: { type: array, items: { $ref: "#/components/schemas/Twig" } } } }
+    TwigVehicle: { allOf: [{ $ref: "#/components/schemas/VBase" }, { oneOf: [{ $ref: "#/components/schemas/Car" }, { $ref: "#/components/schemas/Twig" }] }] }
+`;
+
+for (const importPath of ["zod", "zod/mini"]) {
+  const suffix = importPath.replace("/", "-");
+  const project = path.join(dir, `open-${suffix}`);
+
+  test(`a union member that was left open in an allOf is merged and strict with ${importPath}`, async () => {
+    const output = generate(project, openMemberSpec, importPath);
+    for (const file of ["types.ts", "zod.ts"]) {
+      const generatedFile = path.join(project, "gen", file);
+      writeFileSync(generatedFile, readFileSync(generatedFile, "utf8").replace("// @ts-nocheck\n", ""));
+    }
+    const checked = spawnSync(
+      tsc,
+      ["--noEmit", "--strict", "--module", "nodenext", "--moduleResolution", "nodenext", "--target", "es2023", "--allowImportingTsExtensions", "--skipLibCheck", "--types", "", "--pretty", "false", path.join("gen", "types.ts"), path.join("gen", "zod.ts")],
+      { cwd: project, encoding: "utf8" },
+    );
+    assert.equal(checked.stdout + checked.stderr, "");
+    const schemas = await import(path.join(project, "gen", "zod.ts"));
+
+    for (const name of ["nullableVehicleSchema", "inlineNullableVehicleSchema"]) {
+      accepts(schemas[name], { id: "v1", wheels: 4 });
+      accepts(schemas[name], { id: "v2", pedals: true });
+      rejects(schemas[name], { id: "v3", pedals: true, wheels: 4 });
+      rejects(schemas[name], { id: "v4", pedals: true, wings: 2 });
+      rejects(schemas[name], null);
+      rejects(schemas[name], { pedals: true });
+    }
+    accepts(schemas.composedVehicleSchema, { id: "v1", pedals: true, note: "n" });
+    rejects(schemas.composedVehicleSchema, { id: "v2", pedals: true, note: "n", wings: 2 });
+    rejects(schemas.composedVehicleSchema, { id: "v3", pedals: true });
+    accepts(schemas.nullableBaseVehicleSchema, { id: "v1", wheels: 4 });
+    rejects(schemas.nullableBaseVehicleSchema, { id: "v2", wheels: 4, pedals: true });
+    rejects(schemas.nullableBaseVehicleSchema, null);
+    accepts(schemas.nullableRideSchema, null);
+    accepts(schemas.nullableRideSchema, { pedals: true });
+    rejects(schemas.nullableRideSchema, { pedals: true, wings: 2 });
+
+    assert.doesNotMatch(output, /NullableVehicle|InlineNullableVehicle|ComposedVehicle|NullableBaseVehicle|NullableRide|OpenVehicle/);
+    assert.match(output, /TwigVehicle has a oneOf whose member Twig/);
+  });
+
+  test(`a union member left open in an allOf is reported by validate with ${importPath}`, () => {
+    const validated = spawnSync(process.execPath, [cli, "validate"], { cwd: project, encoding: "utf8" });
+    assert.equal(validated.status, 0, validated.stderr);
+    assert.match(validated.stdout + validated.stderr, /TwigVehicle has a oneOf whose member Twig/);
+  });
+}
