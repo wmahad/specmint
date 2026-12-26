@@ -202,6 +202,18 @@ impl GenerateFingerprint {
         }
     }
 
+    pub fn for_config(cache_dir: &Path, name: Option<&str>) -> Self {
+        match name {
+            None => Self::in_cache_dir(cache_dir),
+            Some(name) => {
+                let key = hex_encode(Sha256::digest(name.as_bytes()));
+                Self {
+                    path: cache_dir.join(format!("last-generate.{}.json", &key[..16])),
+                }
+            }
+        }
+    }
+
     pub fn read_hash(&self) -> Result<Option<String>> {
         if !self.path.exists() {
             return Ok(None);

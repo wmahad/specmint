@@ -111,6 +111,7 @@ export type ClientValidator =
 export type MethodGroupSetting = boolean | MethodGroupOptions;
 
 export interface Config {
+  name?: string;
   root?: string;
   input: Input;
   cache?: CacheConfig;

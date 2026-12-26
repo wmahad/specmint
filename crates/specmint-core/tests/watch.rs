@@ -4,7 +4,9 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
 use specmint::generate::ConfigSource;
-use specmint::watch::{UnwatchedInput, WatchEvent, WatchTargets, Watcher, watch_targets};
+use specmint::watch::{
+    Unwatched, UnwatchedInput, WatchEvent, WatchTargets, Watcher, watch_targets,
+};
 use tempfile::tempdir;
 
 const WAIT: Duration = Duration::from_secs(5);
@@ -57,8 +59,9 @@ fn a_local_spec_and_the_config_are_watched() {
         targets,
         WatchTargets {
             files: vec![config, dir.join("spec.yaml")],
-            unwatched_input: None,
+            unwatched: Vec::new(),
             config_imports_unwatched: false,
+            specs_by_config: vec![vec![dir.join("spec.yaml")]],
         }
     );
 }
@@ -87,10 +90,11 @@ fn a_remote_input_leaves_only_the_config_watched_and_says_so() {
 
     assert_eq!(targets.files, vec![config.clone()]);
     assert_eq!(
-        targets.unwatched_input,
-        Some(UnwatchedInput::NotLocal(
-            "https://example.com/openapi.yaml".to_owned()
-        ))
+        targets.unwatched,
+        vec![Unwatched {
+            name: None,
+            reason: UnwatchedInput::NotLocal("https://example.com/openapi.yaml".to_owned()),
+        }]
     );
     assert_eq!(
         targets.announcement(),
@@ -110,8 +114,9 @@ fn an_inline_spec_lives_in_the_config_so_watching_the_config_covers_it() {
         targets,
         WatchTargets {
             files: vec![config],
-            unwatched_input: None,
+            unwatched: Vec::new(),
             config_imports_unwatched: false,
+            specs_by_config: vec![Vec::new()],
         }
     );
 }
@@ -126,8 +131,11 @@ fn a_broken_config_is_still_watched() {
 
     assert_eq!(targets.files, vec![config]);
     assert_eq!(
-        targets.unwatched_input,
-        Some(UnwatchedInput::ConfigNotLoaded)
+        targets.unwatched,
+        vec![Unwatched {
+            name: None,
+            reason: UnwatchedInput::ConfigNotLoaded,
+        }]
     );
     assert!(targets.announcement().starts_with(
         "specmint: the config can't be loaded, so the spec is not watched until it loads\n"
@@ -146,6 +154,56 @@ fn a_config_that_is_not_json_says_its_imports_are_not_watched() {
     let targets = watch_targets(&ConfigSource::Path(json), None);
     assert!(!targets.config_imports_unwatched);
     assert!(!targets.announcement().contains("files imported by"));
+}
+
+fn write_array_config(dir: &Path) -> PathBuf {
+    let path = dir.join("specmint.config.json");
+    std::fs::write(
+        &path,
+        r#"[{"name":"pets","input":"pets.yaml","output":{"path":"gen/pets"},"plugins":{"ts":true}},{"name":"remote","input":"https://example.com/openapi.yaml","output":{"path":"gen/remote"},"plugins":{"ts":true}},{"name":"store","input":"store.yaml","output":{"path":"gen/store"},"plugins":{"ts":true}}]"#,
+    )
+    .unwrap();
+    path
+}
+
+#[test]
+fn an_array_config_watches_every_configs_spec_and_names_the_unwatched_ones() {
+    let dir = tempdir().unwrap();
+    let dir = real(dir.path());
+    let config = write_array_config(&dir);
+
+    let targets = watch_targets(&ConfigSource::Path(config.clone()), None);
+
+    assert_eq!(
+        targets.files,
+        vec![config, dir.join("pets.yaml"), dir.join("store.yaml")]
+    );
+    assert_eq!(
+        targets.specs_by_config,
+        vec![
+            vec![dir.join("pets.yaml")],
+            Vec::new(),
+            vec![dir.join("store.yaml")]
+        ]
+    );
+    assert!(targets.announcement().starts_with(
+        "specmint: remote: https://example.com/openapi.yaml is not a local file, so its spec is not watched\n"
+    ));
+}
+
+#[test]
+fn only_the_configs_whose_spec_changed_are_affected_and_a_config_edit_affects_all() {
+    let dir = tempdir().unwrap();
+    let dir = real(dir.path());
+    let config = write_array_config(&dir);
+    let targets = watch_targets(&ConfigSource::Path(config.clone()), None);
+
+    assert_eq!(targets.affected(&[dir.join("store.yaml")]), Some(vec![2]));
+    assert_eq!(
+        targets.affected(&[dir.join("pets.yaml"), dir.join("store.yaml")]),
+        Some(vec![0, 2])
+    );
+    assert_eq!(targets.affected(&[config, dir.join("pets.yaml")]), None);
 }
 
 #[test]
