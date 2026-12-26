@@ -128,6 +128,10 @@ for (const [label, adapter] of settings) {
   });
 }
 
+function testBoth(title: string, run: (transport: "fetch" | "axios") => Promise<void>): void {
+  for (const transport of ["fetch", "axios"] as const) test(`${title} (${transport})`, () => run(transport));
+}
+
 const runtimeSpec = (port: number) => `
 openapi: 3.0.3
 info: { title: runtime, version: "1" }
@@ -207,23 +211,32 @@ function runtimeProject(label: string, port: number): string {
   return project;
 }
 
+const hasSource = (() => {
+  let seen = false;
+  JSON.parse("1", (_key, value: unknown, context?: { source?: string }) => {
+    seen = context?.source === "1";
+    return value;
+  });
+  return seen;
+})();
+
 const big = "9007199254740993";
 const petJson = `{"id":${big},"count":2,"born":"2024-01-02T03:04:05.000Z","day":"2024-01-02","friends":[{"id":7,"born":"2023-05-06T07:08:09.000Z","friends":[]}]}`;
 
-test("dateType date, integerType bigint, server and camelCase path params hold at runtime in every plugin", async () => {
+testBoth("dateType date, integerType bigint, server and camelCase path params hold at runtime in every plugin", async (transport) => {
   const { server, port, seen } = await listen((request) =>
     request.method === "GET" && request.url?.startsWith("/api/pets/404")
       ? { status: 500, body: `{"at":"2024-02-03T00:00:00.000Z"}` }
       : { status: request.method === "POST" ? 201 : 200, body: petJson },
   );
   try {
-    const project = runtimeProject("dates", port);
+    const project = runtimeProject(`dates-${transport}`, port);
     const output = generate(project, {
       dateType: "date",
       integerType: "bigint",
       pathParamsCasing: "camelcase",
       server: { variables: { host: "127.0.0.1", port: String(port) } },
-    });
+    }, { ts: true, faker: true, msw: { parser: "faker" }, zod: true, client: { transport } });
     assert.doesNotMatch(output, /error/i);
     typecheck(tsFiles(path.join(project, "gen")));
     const load = (file: string) => import(pathToFileURL(path.join(project, "gen", file)).href);
@@ -239,6 +252,7 @@ test("dateType date, integerType bigint, server and camelCase path params hold a
     assert.equal(got.data.count, 2);
     assert.ok(got.data.friends[0].born instanceof Date);
     assert.equal(got.data.friends[0].id, 7n);
+    assert.equal(got.data.id, hasSource ? BigInt(big) : 9007199254740992n);
 
     const failed = await clients.getPet({ path: { petId: 404n }, throwOnError: false });
     assert.ok(failed.error.at instanceof Date);
@@ -271,11 +285,11 @@ test("dateType date, integerType bigint, server and camelCase path params hold a
   }
 });
 
-test("by default dates stay strings and int64 stays a number at runtime", async () => {
+testBoth("by default dates stay strings and int64 stays a number at runtime", async (transport) => {
   const { server, port } = await listen(() => ({ status: 200, body: petJson.replace(big, "12") }));
   try {
-    const project = runtimeProject("defaults", port);
-    generate(project, {});
+    const project = runtimeProject(`defaults-${transport}`, port);
+    generate(project, {}, { ts: true, faker: true, msw: { parser: "faker" }, zod: true, client: { transport } });
     typecheck(tsFiles(path.join(project, "gen")));
     const clients = await import(pathToFileURL(path.join(project, "gen", "clients", "index.ts")).href);
     const got = await clients.getPet({ baseURL: `http://127.0.0.1:${port}/api`, path: { pet_id: 5 } });
@@ -288,11 +302,11 @@ test("by default dates stay strings and int64 stays a number at runtime", async 
   }
 });
 
-test("contentType picks the media type the client sends", async () => {
+testBoth("contentType picks the media type the client sends", async (transport) => {
   const { server, port, seen } = await listen(() => ({ status: 201, body: petJson }));
   try {
-    const project = runtimeProject("content-type", port);
-    generate(project, { contentType: "application/xml", server: { variables: { host: "127.0.0.1", port: String(port) } } }, { ts: true, client: true });
+    const project = runtimeProject(`content-type-${transport}`, port);
+    generate(project, { contentType: "application/xml", server: { variables: { host: "127.0.0.1", port: String(port) } } }, { ts: true, client: { transport } });
     typecheck(tsFiles(path.join(project, "gen")));
     const clients = await import(pathToFileURL(path.join(project, "gen", "clients", "index.ts")).href);
     await clients.addPet({ body: "<pet/>" });
@@ -395,7 +409,7 @@ test("enums root keeps a multi-value discriminator tag parseable by zod", async 
   assert.equal(zod.homeSchema.safeParse({ pets: [{ kind: "cow" }] }).success, false);
 });
 
-test("revivers follow the discriminator, and only convert what every member of another union agrees on", async () => {
+testBoth("revivers follow the discriminator, and only convert what every member of another union agrees on", async (transport) => {
   const { server, port } = await listen((request) => ({
     status: 200,
     body: request.url === "/pet"
@@ -403,8 +417,8 @@ test("revivers follow the discriminator, and only convert what every member of a
       : `{"at":"2024","both":"2024-01-02T03:04:05Z","left":5,"next":{"both":"2024-01-02T03:04:05Z","at":"2024"}}`,
   }));
   try {
-    const project = specProject("unions", unionSpec(port));
-    const output = generate(project, { dateType: "date", integerType: "bigint", server: {} }, everyPlugin);
+    const project = specProject(`unions-${transport}`, unionSpec(port));
+    const output = generate(project, { dateType: "date", integerType: "bigint", server: {} }, { ...everyPlugin, client: { transport } });
     assert.match(output, /`\(Left \| Right\)\.at`/);
     typecheck(tsFiles(path.join(project, "gen")));
     const clients = await load(project, "clients/index.ts");
@@ -440,21 +454,12 @@ components:
     Id: { type: integer, format: int64 }
 `;
 
-const hasSource = (() => {
-  let seen = false;
-  JSON.parse("1", (_key, value: unknown, context?: { source?: string }) => {
-    seen = context?.source === "1";
-    return value;
-  });
-  return seen;
-})();
-
-test("bigint parameters make serializable query keys, camelCase like the url, and large responses stay exact", async () => {
+testBoth("bigint parameters make serializable query keys, camelCase like the url, and large responses stay exact", async (transport) => {
   const body = `{"big":9007199254740993,"count":9007199254740993,"extra":[9007199254740993]}`;
   const { server, port, seen } = await listen(() => ({ status: 200, body }));
   try {
-    const project = specProject("keys", keysSpec(port));
-    generate(project, { integerType: "bigint", pathParamsCasing: "camelcase", server: {} }, { ts: true, client: true, reactQuery: { hooks: false } });
+    const project = specProject(`keys-${transport}`, keysSpec(port));
+    generate(project, { integerType: "bigint", pathParamsCasing: "camelcase", server: {} }, { ts: true, client: { transport }, reactQuery: { hooks: false } });
     typecheck(tsFiles(path.join(project, "gen")));
     const hooks = await load(project, "hooks/index.ts");
     const options = { path: { petId: 9007199254740993n }, query: { ids: [1n] } };
@@ -553,16 +558,16 @@ paths:
   assert.match(output, /adapter\.contentType/);
 });
 
-test("client validation checks revived values, large integers included", async () => {
+testBoth("client validation checks revived values, large integers included", async (transport) => {
   const { server, port } = await listen(() => ({ status: 200, body: `{"at":"2024-01-02T03:04:05Z","id":9007199254740993,"count":3}` }));
   try {
     const project = specProject(
-      "validated",
+      `validated-${transport}`,
       strictSpec
         .replace("info:", `servers: [{ url: "http://127.0.0.1:${port}" }]\ninfo:`)
         .replace("maybe: {", "count: { type: integer }\n        maybe: {"),
     );
-    generate(project, { dateType: "date", integerType: "bigint", server: {} }, { ts: true, zod: true, client: { validator: "zod" } });
+    generate(project, { dateType: "date", integerType: "bigint", server: {} }, { ts: true, zod: true, client: { transport, validator: "zod" } });
     typecheck(tsFiles(path.join(project, "gen")));
     const clients = await load(project, "clients/index.ts");
     const { data } = await clients.getA();

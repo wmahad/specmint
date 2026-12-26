@@ -22,7 +22,7 @@ use specmint::naming::{
     object_key, property_key, quote,
 };
 use specmint::plugin::{ActiveDependency, OutputFile, Plugin, PluginContext};
-use specmint::write::{file_in, import_between, import_specifier};
+use specmint::write::{file_in, import_between, import_specifier, path_between};
 
 use revive::{OperationReviver, REVIVERS_FILE, REVIVERS_IMPORT, Revivers};
 use specmint_plugin_ts::{
@@ -35,9 +35,21 @@ use specmint_plugin_zod::{
 
 pub struct ClientPlugin;
 
+fn msw_takes_the_server(config: &Config) -> Result<bool> {
+    #[derive(Deserialize)]
+    struct MswBase {
+        #[serde(rename = "baseURL")]
+        base_url: Option<String>,
+    }
+    let msw = config.plugins.section::<MswBase>("msw")?;
+    Ok(msw
+        .and_then(|msw| msw.base_url)
+        .is_none_or(|url| url == "*"))
+}
+
 const RUNTIME_DIR: &str = ".specmint";
 
-const RUNTIME: [(&str, &str); 6] = [
+const RUNTIME: [(&str, &str); 5] = [
     ("auth.ts", include_str!("../templates/auth.ts")),
     ("client.ts", include_str!("../templates/client.ts")),
     ("mediaTypes.ts", include_str!("../templates/mediaTypes.ts")),
@@ -45,9 +57,39 @@ const RUNTIME: [(&str, &str); 6] = [
         "serializers.ts",
         include_str!("../templates/serializers.ts"),
     ),
-    ("transport.ts", include_str!("../templates/transport.ts")),
     ("types.ts", include_str!("../templates/types.ts")),
 ];
+
+const TRANSPORT_FILE: &str = "transport.ts";
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ClientTransport {
+    #[default]
+    Fetch,
+    Axios,
+}
+
+impl ClientTransport {
+    fn template(self) -> &'static str {
+        match self {
+            Self::Fetch => include_str!("../templates/transport.ts"),
+            Self::Axios => include_str!("../templates/axiosTransport.ts"),
+        }
+    }
+
+    fn template_files(self) -> impl Iterator<Item = (&'static str, &'static str)> {
+        RUNTIME
+            .into_iter()
+            .chain([(TRANSPORT_FILE, self.template())])
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClientRuntime<'a> {
+    Bundled(ClientTransport),
+    Custom(&'a str),
+}
 
 struct FormMediaType {
     content_type: &'static str,
@@ -112,13 +154,31 @@ const EXTENSION_PLACEHOLDER: &str = "{{ext}}";
 
 const BARREL_NAME: &str = "index";
 
-fn barrel_runtime_exports() -> impl Iterator<Item = &'static str> {
-    RUNTIME
-        .iter()
-        .filter(|(file, _)| matches!(*file, "client.ts" | "types.ts"))
+const VALIDATION_ERROR: &str = "ValidationError";
+
+fn barrel_runtime_exports(transport: ClientTransport) -> impl Iterator<Item = &'static str> {
+    transport
+        .template_files()
+        .filter(|(file, _)| matches!(*file, "client.ts" | "types.ts" | TRANSPORT_FILE))
         .flat_map(|(_, source)| source.lines())
         .filter_map(|line| line.strip_prefix("export "))
         .flat_map(exported_names)
+}
+
+fn reserved_names(options: &ClientOptions) -> Vec<&'static str> {
+    match options.runtime() {
+        ClientRuntime::Bundled(transport) => barrel_runtime_exports(transport).collect(),
+        ClientRuntime::Custom(_) => {
+            let imports = options.return_type.runtime_imports();
+            imports
+                .types
+                .iter()
+                .chain(imports.values)
+                .copied()
+                .chain(options.validator.response.then_some(VALIDATION_ERROR))
+                .collect()
+        }
+    }
 }
 
 fn exported_names(declaration: &'static str) -> Vec<&'static str> {
@@ -142,6 +202,11 @@ fn exported_names(declaration: &'static str) -> Vec<&'static str> {
     }
 }
 
+struct RuntimeImports {
+    types: &'static [&'static str],
+    values: &'static [&'static str],
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ClientReturnType {
@@ -154,6 +219,23 @@ pub enum ClientReturnType {
 impl ClientReturnType {
     pub fn client_call_is_async(self) -> bool {
         !matches!(self, Self::Data)
+    }
+
+    fn runtime_imports(self) -> RuntimeImports {
+        match self {
+            Self::Full => RuntimeImports {
+                types: &["Options", "RequestResult", "Unwrappable"],
+                values: &["client", "resolveThrowOnError", "withUnwrap"],
+            },
+            Self::Data => RuntimeImports {
+                types: &["Options", "UnwrappedResult"],
+                values: &["client", "resolveThrowOnError", "unwrapResult"],
+            },
+            Self::Plain => RuntimeImports {
+                types: &["Options", "RequestResult"],
+                values: &["client", "resolveThrowOnError"],
+            },
+        }
     }
 }
 
@@ -171,6 +253,10 @@ pub struct ClientOptions {
     #[serde(default)]
     pub validator: ClientValidator,
     #[serde(default)]
+    pub transport: Option<ClientTransport>,
+    #[serde(default)]
+    pub import_path: Option<String>,
+    #[serde(default)]
     pub naming: AffixNamingPatch,
     #[serde(default)]
     pub overrides: Vec<AffixOverride>,
@@ -184,6 +270,8 @@ impl Default for ClientOptions {
             throw_on_error_default: true,
             return_type: ClientReturnType::Full,
             validator: ClientValidator::default(),
+            transport: None,
+            import_path: None,
             naming: AffixNamingPatch::default(),
             overrides: Vec::new(),
         }
@@ -344,7 +432,50 @@ impl ClientOptions {
                 options.output.path
             )));
         }
+        if let Some(import_path) = &options.import_path {
+            if import_path.trim().is_empty() {
+                return Err(Error::config(
+                    "plugins.client.importPath is empty; name your client module, or leave importPath out to write the bundled runtime",
+                ));
+            }
+            if options.transport.is_some() {
+                return Err(Error::config(
+                    "plugins.client.transport picks how the bundled runtime sends requests, and plugins.client.importPath replaces that runtime with your own; remove one of them",
+                ));
+            }
+            if options.base_url.is_some() {
+                return Err(Error::config(
+                    "plugins.client.baseURL is written into the bundled runtime, which plugins.client.importPath replaces; set the base URL in your client module instead",
+                ));
+            }
+        }
         Ok(options)
+    }
+
+    pub fn runtime(&self) -> ClientRuntime<'_> {
+        match &self.import_path {
+            Some(import_path) => ClientRuntime::Custom(import_path),
+            None => ClientRuntime::Bundled(self.transport()),
+        }
+    }
+
+    fn transport(&self) -> ClientTransport {
+        self.transport.unwrap_or_default()
+    }
+
+    pub fn runtime_import(&self, output: &OutputConfig, from: &str) -> String {
+        match self.runtime() {
+            ClientRuntime::Custom(import_path) => {
+                let name = from.rsplit('/').next().unwrap_or(from);
+                let in_client_folder = from == self.file(name);
+                if in_client_folder || !is_relative(import_path) {
+                    import_path.to_string()
+                } else {
+                    path_between(output, from, &self.file(import_path))
+                }
+            }
+            ClientRuntime::Bundled(_) => import_between(output, from, &runtime_file("client.ts")),
+        }
     }
 
     pub fn function_names(&self) -> Result<FunctionNames> {
@@ -361,7 +492,11 @@ impl ClientOptions {
     }
 }
 
-pub fn runtime_file(name: &str) -> String {
+fn is_relative(specifier: &str) -> bool {
+    matches!(specifier, "." | "..") || specifier.starts_with("./") || specifier.starts_with("../")
+}
+
+fn runtime_file(name: &str) -> String {
     format!("{RUNTIME_DIR}/{name}")
 }
 
@@ -497,12 +632,15 @@ impl Plugin for ClientPlugin {
     }
 
     fn output_files(&self, config: &Config) -> Result<Vec<PathBuf>> {
-        ClientOptions::from_config(config)?;
-        let mut files: Vec<PathBuf> = RUNTIME
-            .iter()
-            .map(|(name, _)| PathBuf::from(runtime_file(name)))
-            .collect();
-        files.push(PathBuf::from(runtime_file("config.ts")));
+        let options = ClientOptions::from_config(config)?;
+        let mut files: Vec<PathBuf> = match options.runtime() {
+            ClientRuntime::Bundled(transport) => transport
+                .template_files()
+                .map(|(name, _)| PathBuf::from(runtime_file(name)))
+                .chain([PathBuf::from(runtime_file("config.ts"))])
+                .collect(),
+            ClientRuntime::Custom(_) => Vec::new(),
+        };
         if config.adapter.type_mapping().revives() {
             files.push(PathBuf::from(runtime_file(REVIVERS_FILE)));
         }
@@ -513,7 +651,10 @@ impl Plugin for ClientPlugin {
         let options = ClientOptions::from_config(config)?;
         Ok(Some(BarrelFolder {
             internal: vec![RUNTIME_DIR.to_string()],
-            public: vec![runtime_file("client.ts")],
+            public: match options.runtime() {
+                ClientRuntime::Bundled(_) => vec![runtime_file("client.ts")],
+                ClientRuntime::Custom(_) => Vec::new(),
+            },
             ..BarrelFolder::new(options.file(""))
         }))
     }
@@ -529,7 +670,8 @@ impl Plugin for ClientPlugin {
             Slot::Reserved,
         )];
         declarations.extend(
-            barrel_runtime_exports()
+            reserved_names(&options)
+                .into_iter()
                 .map(|name| Declaration::new(barrel.clone(), name, Slot::Reserved)),
         );
         let operation_types = OperationTypes::new(ctx.naming, ctx.spec);
@@ -568,21 +710,24 @@ impl Plugin for ClientPlugin {
         Ok(declarations)
     }
 
-    fn warnings(&self, ctx: &PluginContext<'_>, _selected: &[&str]) -> Result<Vec<String>> {
+    fn warnings(&self, ctx: &PluginContext<'_>, selected: &[&str]) -> Result<Vec<String>> {
         let strip_readonly = TsOptions::from_config(ctx.config)?.strip_readonly;
         let options = ClientOptions::from_config(ctx.config)?;
+        let runtime = options.runtime();
         let mut warnings: Vec<String> = ctx
             .spec
             .operations
             .iter()
             .filter(|operation| cannot_be_fetched(operation))
-            .map(|operation| {
-                format!(
-                    "fetch cannot send a TRACE request, so the client writes no function for {}",
-                    operation.operation_id
-                )
-            })
+            .map(|operation| trace_warning(runtime, &operation.operation_id))
             .collect();
+        if let (ClientRuntime::Custom(import_path), Some(server)) = (runtime, &ctx.spec.base_url)
+            && !(selected.contains(&"msw") && msw_takes_the_server(ctx.config)?)
+        {
+            warnings.push(format!(
+                "adapter.server picks {server}, which nothing uses, because plugins.client.importPath replaces the runtime it is written into; set the base URL in {import_path} instead"
+            ));
+        }
         let mapping = ctx.config.adapter.type_mapping();
         if mapping.revives() {
             let revivers = Revivers::new(&ctx.spec.schemas, ctx.naming, mapping);
@@ -603,7 +748,14 @@ impl Plugin for ClientPlugin {
             .collect();
         for operation in operations {
             let id = &operation.operation_id;
-            warnings.extend(security_warnings(operation, &ctx.spec.security_schemes));
+            warnings.extend(security_warnings(
+                runtime,
+                operation,
+                &ctx.spec.security_schemes,
+            ));
+            if matches!(runtime, ClientRuntime::Custom(_)) {
+                continue;
+            }
             warnings.extend(slot_warnings(operation, &ctx.spec.security_schemes));
             if operation.request_body.is_some() && !sends_body(operation) {
                 warnings.push(format!(
@@ -651,26 +803,12 @@ impl Plugin for ClientPlugin {
     fn generate(&self, ctx: &PluginContext<'_>) -> Result<Vec<OutputFile>> {
         let options = ClientOptions::from_config(ctx.config)?;
         let output = &ctx.config.output;
-        let mut files: Vec<OutputFile> = RUNTIME
-            .iter()
-            .map(|(name, source)| OutputFile {
-                relative_path: PathBuf::from(runtime_file(name)),
-                contents: source.replace(EXTENSION_PLACEHOLDER, output.extension.ts.as_str()),
-            })
-            .collect();
-        let forms = form_media_types(ctx.spec);
-        files.extend(forms.iter().map(|form| {
-            OutputFile {
-                relative_path: PathBuf::from(runtime_file(form.module)),
-                contents: form
-                    .source
-                    .replace(EXTENSION_PLACEHOLDER, output.extension.ts.as_str()),
+        let mut files = match options.runtime() {
+            ClientRuntime::Bundled(transport) => {
+                runtime_files(output, &options, transport, ctx.spec)
             }
-        }));
-        files.push(OutputFile {
-            relative_path: PathBuf::from(runtime_file("config.ts")),
-            contents: render_config(output, &options, ctx.spec.base_url.as_deref(), &forms),
-        });
+            ClientRuntime::Custom(_) => Vec::new(),
+        };
         let mapping = ctx.config.adapter.type_mapping();
         let revivers = mapping
             .revives()
@@ -694,7 +832,7 @@ impl Plugin for ClientPlugin {
                 types,
                 &OperationRender {
                     name: &name,
-                    runtime: &import_between(output, &file, &runtime_file("client.ts")),
+                    runtime: &options.runtime_import(output, &file),
                     ts_file: &import_between(output, &file, &ts_file),
                     return_type: options.return_type,
                     throw_on_error_default: options.throw_on_error_default,
@@ -727,6 +865,28 @@ impl Plugin for ClientPlugin {
         }
         Ok(files)
     }
+}
+
+fn runtime_files(
+    output: &OutputConfig,
+    options: &ClientOptions,
+    transport: ClientTransport,
+    spec: &specmint::adapter::ParsedSpec,
+) -> Vec<OutputFile> {
+    let extension = output.extension.ts.as_str();
+    let forms = form_media_types(spec);
+    transport
+        .template_files()
+        .chain(forms.iter().map(|form| (form.module, form.source)))
+        .map(|(name, source)| OutputFile {
+            relative_path: PathBuf::from(runtime_file(name)),
+            contents: source.replace(EXTENSION_PLACEHOLDER, extension),
+        })
+        .chain([OutputFile {
+            relative_path: PathBuf::from(runtime_file("config.ts")),
+            contents: render_config(output, options, spec.base_url.as_deref(), &forms),
+        }])
+        .collect()
 }
 
 pub fn options_required(operation: &OperationNode) -> bool {
@@ -1136,7 +1296,39 @@ fn security_literal(operation: &OperationNode, schemes: &SecuritySchemes) -> Opt
     (!requirements.is_empty()).then(|| format!("[{}]", requirements.join(", ")))
 }
 
-fn security_warnings(operation: &OperationNode, schemes: &SecuritySchemes) -> Vec<String> {
+fn trace_warning(runtime: ClientRuntime<'_>, id: &str) -> String {
+    match runtime {
+        ClientRuntime::Bundled(ClientTransport::Fetch) => {
+            format!("fetch cannot send a TRACE request, so the client writes no function for {id}")
+        }
+        ClientRuntime::Bundled(ClientTransport::Axios) => {
+            format!("a web Request cannot carry TRACE, so the client writes no function for {id}")
+        }
+        ClientRuntime::Custom(_) => {
+            format!("the client writes no function for the TRACE operation {id}")
+        }
+    }
+}
+
+fn mutual_tls_warning(runtime: ClientRuntime<'_>, name: &str, id: &str) -> String {
+    match runtime {
+        ClientRuntime::Bundled(ClientTransport::Fetch) => format!(
+            "fetch cannot present a client certificate, so the transport must supply the mutualTLS scheme {name} of {id}"
+        ),
+        ClientRuntime::Bundled(ClientTransport::Axios) => format!(
+            "axios presents a client certificate only through an httpsAgent in options, so the transport must supply the mutualTLS scheme {name} of {id}"
+        ),
+        ClientRuntime::Custom(_) => format!(
+            "the generated functions pass no mutualTLS scheme, so your client must supply the mutualTLS scheme {name} of {id}"
+        ),
+    }
+}
+
+fn security_warnings(
+    runtime: ClientRuntime<'_>,
+    operation: &OperationNode,
+    schemes: &SecuritySchemes,
+) -> Vec<String> {
     let id = &operation.operation_id;
     let mut warnings = Vec::new();
     for name in operation
@@ -1147,9 +1339,7 @@ fn security_warnings(operation: &OperationNode, schemes: &SecuritySchemes) -> Ve
         if !matches!(schemes.get(name), Some(SecurityScheme::MutualTls)) {
             continue;
         }
-        let warning = format!(
-            "fetch cannot present a client certificate, so the transport must supply the mutualTLS scheme {name} of {id}"
-        );
+        let warning = mutual_tls_warning(runtime, name, id);
         if !warnings.contains(&warning) {
             warnings.push(warning);
         }
@@ -1204,8 +1394,6 @@ fn slot_warnings(operation: &OperationNode, schemes: &SecuritySchemes) -> Vec<St
 }
 
 struct Variant {
-    type_imports: &'static [&'static str],
-    value_imports: &'static [&'static str],
     return_type: String,
     opening: String,
     indent: &'static str,
@@ -1381,15 +1569,13 @@ fn render_operation(types: &OperationTypeNames<'_>, render: &OperationRender<'_>
         type_arguments.push_str(", Record<never, never>");
     }
     if checks_responses {
-        type_arguments.push_str(", ValidationError");
+        let _ = write!(type_arguments, ", {VALIDATION_ERROR}");
     }
     let result = format!("RequestResult<{type_arguments}>");
     let call = format!("apiClient<{type_arguments}>({{");
     let throw_on_error = format!("resolveThrowOnError(config.throwOnError, {fallback})");
     let variant = match render.return_type {
         ClientReturnType::Full => Variant {
-            type_imports: &["Options", "RequestResult", "Unwrappable"],
-            value_imports: &["client", "resolveThrowOnError", "withUnwrap"],
             return_type: format!("Unwrappable<{result}>"),
             opening: format!("\n  return withUnwrap<{result}>(\n    {call}\n"),
             indent: "    ",
@@ -1397,8 +1583,6 @@ fn render_operation(types: &OperationTypeNames<'_>, render: &OperationRender<'_>
             closing: "    }),\n  );\n",
         },
         ClientReturnType::Data => Variant {
-            type_imports: &["Options", "UnwrappedResult"],
-            value_imports: &["client", "resolveThrowOnError", "unwrapResult"],
             return_type: format!("Promise<UnwrappedResult<{type_arguments}>>"),
             opening: format!(
                 "  const throwOnError = {throw_on_error};\n\n  return unwrapResult(\n    {call}\n"
@@ -1408,8 +1592,6 @@ fn render_operation(types: &OperationTypeNames<'_>, render: &OperationRender<'_>
             closing: "    }),\n    throwOnError,\n  );\n",
         },
         ClientReturnType::Plain => Variant {
-            type_imports: &["Options", "RequestResult"],
-            value_imports: &["client", "resolveThrowOnError"],
             return_type: format!("Promise<{result}>"),
             opening: format!("\n  return {call}\n"),
             indent: "  ",
@@ -1419,9 +1601,10 @@ fn render_operation(types: &OperationTypeNames<'_>, render: &OperationRender<'_>
     };
 
     let mut out = String::new();
-    let mut runtime_types = variant.type_imports.to_vec();
+    let imports = render.return_type.runtime_imports();
+    let mut runtime_types = imports.types.to_vec();
     if checks_responses {
-        runtime_types.push("ValidationError");
+        runtime_types.push(VALIDATION_ERROR);
     }
     let _ = writeln!(
         out,
@@ -1453,7 +1636,7 @@ fn render_operation(types: &OperationTypeNames<'_>, render: &OperationRender<'_>
     let _ = writeln!(
         out,
         "import {{ {} }} from {};",
-        variant.value_imports.join(", "),
+        imports.values.join(", "),
         quote(render.runtime)
     );
     if let Some(ReviveImport { module, .. }) = &render.revive {

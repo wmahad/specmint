@@ -106,6 +106,13 @@ const outputs = {
   lenient: { returnType: "data", throwOnErrorDefault: false },
 } as const;
 
+const transports = ["fetch", "axios"] as const;
+type HttpTransport = (typeof transports)[number];
+
+function folderOf(name: string, transport: HttpTransport): string {
+  return transport === "fetch" ? name : `axios-${name}`;
+}
+
 function tsFiles(root: string): string[] {
   return readdirSync(root, { recursive: true, encoding: "utf8" })
     .filter((file) => file.endsWith(".ts"))
@@ -116,7 +123,10 @@ before(() => {
   symlinkSync(path.join(packageDir, "node_modules"), path.join(dir, "node_modules"), "dir");
   writeFileSync(path.join(dir, "package.json"), JSON.stringify({ type: "module" }));
   writeFileSync(path.join(dir, "secure.yaml"), secureSpec);
-  for (const [name, client] of Object.entries(outputs)) {
+  const clients = Object.entries(outputs).flatMap(([name, client]) =>
+    transports.map((transport) => [folderOf(name, transport), { transport, ...client }] as const),
+  );
+  for (const [name, client] of clients) {
     writeFileSync(
       path.join(dir, `${name}.config.json`),
       JSON.stringify({ input: "secure.yaml", output: { path: name, extension: { ".ts": ".ts" } }, plugins: { ts: true, client } }),
@@ -217,6 +227,7 @@ export async function calls(): Promise<void> {
 
 test("the generated clients and a call site type-check under tsc --strict --noUnusedLocals --noUnusedParameters", () => {
   writeFileSync(path.join(dir, "check.mts"), callSite);
+  writeFileSync(path.join(dir, "axios-check.mts"), callSite.replaceAll('from "./', 'from "./axios-'));
   const result = spawnSync(
     tsc,
     [
@@ -235,7 +246,8 @@ test("the generated clients and a call site type-check under tsc --strict --noUn
       "--pretty", "false",
       "--types", "node",
       "check.mts",
-      ...Object.keys(outputs).flatMap((name) => tsFiles(path.join(dir, name))),
+      "axios-check.mts",
+      ...Object.keys(outputs).flatMap((name) => transports.flatMap((transport) => tsFiles(path.join(dir, folderOf(name, transport))))),
     ],
     { cwd: dir, encoding: "utf8" },
   );
@@ -269,13 +281,20 @@ function json(status: number, body: unknown, headers: Record<string, string> = {
   return () => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
 }
 
-async function load(name: keyof typeof outputs) {
-  const api = await import(pathToFileURL(path.join(dir, name, "clients", "index.ts")).href);
+async function load(name: keyof typeof outputs, transport: HttpTransport) {
+  const api = await import(pathToFileURL(path.join(dir, folderOf(name, transport), "clients", "index.ts")).href);
+  if (transport === "axios") api.getAxiosInstance().defaults.adapter = "fetch";
   if (name !== "full") api.client.setConfig({ baseURL: "https://stub.example.com" });
   return api;
 }
 
-test("an operation sends the API key or token its security asks for, and none when it needs none", async () => {
+type Load = (name: keyof typeof outputs) => Promise<any>;
+
+function testBoth(title: string, run: (load: Load, transport: HttpTransport) => Promise<void>): void {
+  for (const transport of transports) test(`${title} (${transport})`, () => run((name) => load(name, transport), transport));
+}
+
+testBoth("an operation sends the API key or token its security asks for, and none when it needs none", async (load) => {
   const api = await load("full");
   const asked: unknown[] = [];
   api.client.setConfig({
@@ -326,7 +345,7 @@ test("an operation sends the API key or token its security asks for, and none wh
   api.client.setConfig({ auth: undefined });
 });
 
-test("an operation or path server wins over the configured base URL, and a call's own wins over both", async () => {
+testBoth("an operation or path server wins over the configured base URL, and a call's own wins over both", async (load) => {
   const api = await load("full");
   await api.getRegional();
   await api.putRegional();
@@ -337,7 +356,7 @@ test("an operation or path server wins over the configured base URL, and a call'
   );
 });
 
-test("results carry headers, and calls throw or return errors by status as configured", async () => {
+testBoth("results carry headers, and calls throw or return errors by status as configured", async (load) => {
   const api = await load("full");
   reply = json(200, [{ id: 1 }], { "x-total": "1" });
   const found = await api.listItems();
@@ -357,7 +376,7 @@ test("results carry headers, and calls throw or return errors by status as confi
   });
 });
 
-test("returnType data resolves to the body, plain to the full result without unwrap", async () => {
+testBoth("returnType data resolves to the body, plain to the full result without unwrap", async (load) => {
   const data = await load("data");
   const plain = await load("plain");
   reply = json(200, [{ id: 2 }]);
@@ -373,7 +392,7 @@ test("returnType data resolves to the body, plain to the full result without unw
   assert.deepEqual(full.error, { reason: "no key" });
 });
 
-test("throwOnErrorDefault false returns error results unless a call asks to throw", async () => {
+testBoth("throwOnErrorDefault false returns error results unless a call asks to throw", async (load) => {
   const lenient = await load("lenient");
   reply = json(404, { missing: "items" });
   const result = await lenient.listItems();
@@ -384,13 +403,13 @@ test("throwOnErrorDefault false returns error results unless a call asks to thro
   assert.deepEqual(await lenient.listItems({ throwOnError: true }), [{ id: 3 }]);
 });
 
-test("schemes of one requirement that share a header send the first one's credential", async () => {
+testBoth("schemes of one requirement that share a header send the first one's credential", async (load) => {
   const api = await load("full");
   await api.getTwice({ auth: (auth: { id: string }) => `${auth.id}-token` });
   assert.equal(sent[0].headers.authorization, "Bearer bearer-token");
 });
 
-test("an explicit undefined keeps the operation's server and security", async () => {
+testBoth("an explicit undefined keeps the operation's server and security", async (load) => {
   const api = await load("full");
   await api.getRegional({ baseURL: undefined });
   await api.listItems({ baseURL: undefined, security: undefined, auth: "key" }).catch(() => undefined);
@@ -399,25 +418,38 @@ test("an explicit undefined keeps the operation's server and security", async ()
   assert.equal(sent[1].headers["x-api-key"], "key");
 });
 
-test("a call's relative or empty base URL is sent as it is", async () => {
+testBoth("a call's relative or empty base URL is sent as it is", async (load, transport) => {
   const api = await load("full");
-  const stubbed = globalThis.fetch;
+  const page = "https://page.example.com";
   const urls: string[] = [];
   const RealRequest = globalThis.Request;
-  globalThis.Request = class extends RealRequest {
-    constructor(input: string | URL | Request, init?: RequestInit) {
-      urls.push(String(input));
-      super(new URL(String(input), "https://page.example.com"), init);
-    }
-  } as typeof Request;
+  const location = Object.getOwnPropertyDescriptor(globalThis, "location");
+  if (transport === "axios") {
+    Object.defineProperty(globalThis, "location", { value: { href: `${page}/` }, configurable: true });
+    api.getAxiosInstance().defaults.adapter = async (config: { url: string }) => {
+      urls.push(config.url);
+      return { data: null, status: 204, statusText: "", headers: {}, config };
+    };
+  } else {
+    globalThis.Request = class extends RealRequest {
+      constructor(input: string | URL | Request, init?: RequestInit) {
+        urls.push(String(input));
+        super(new URL(String(input), page), init);
+      }
+    } as typeof Request;
+  }
   try {
-    await api.getPublic({ baseURL: "/proxy" });
+    const proxied = await api.getPublic({ baseURL: "/proxy" });
+    assert.equal(proxied.request.url, `${page}/proxy/public`);
     await api.getPublic({ baseURL: "" });
     await api.putRegional({ baseURL: "/proxy" });
     await api.putRegional();
   } finally {
     globalThis.Request = RealRequest;
-    globalThis.fetch = stubbed;
+    if (transport === "axios") {
+      if (location) Object.defineProperty(globalThis, "location", location);
+      else Reflect.deleteProperty(globalThis, "location");
+    }
   }
   assert.deepEqual(urls, ["/proxy/public", "/public", "/proxy/regional", "https://env.example.com/v3/regional"]);
 });

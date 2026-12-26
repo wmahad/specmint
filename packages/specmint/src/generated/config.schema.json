@@ -1111,6 +1111,13 @@
         "validator": {
           "$ref": "#/$defs/ClientValidator"
         },
+        "transport": {
+          "$ref": "#/$defs/ClientTransport"
+        },
+        "importPath": {
+          "type": "string",
+          "default": null
+        },
         "naming": {
           "$ref": "#/$defs/AffixNamingPatch"
         },
@@ -1164,6 +1171,13 @@
         }
       ],
       "default": false
+    },
+    "ClientTransport": {
+      "type": "string",
+      "enum": [
+        "fetch",
+        "axios"
+      ]
     },
     "ReactQueryOptions": {
       "type": "object",

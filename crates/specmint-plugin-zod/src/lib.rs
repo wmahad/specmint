@@ -560,7 +560,7 @@ fn render_zod(plugin: &PluginContext<'_>, zod: &ZodOptions) -> Result<(String, V
         let _ = writeln!(
             out,
             "import type {{ {names} }} from '{}';",
-            ts.import_path(output)
+            ts.import_path(output, &zod.output.path)
         );
     }
     if !declared.is_empty() {

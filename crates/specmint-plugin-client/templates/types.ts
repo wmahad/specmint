@@ -1,5 +1,6 @@
 import type { MediaTypes, RequestBody } from './mediaTypes{{ext}}';
 import type { Styles } from './serializers{{ext}}';
+import type { TransportOptions } from './transport{{ext}}';
 
 export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'HEAD' | 'OPTIONS' | 'TRACE';
 
@@ -182,7 +183,7 @@ export type ResolvedRequest = {
   headers: Record<string, string>;
   body?: RequestBody | undefined;
   signal?: AbortSignal | undefined;
-  options?: RequestInit | undefined;
+  options?: TransportOptions | undefined;
 };
 
 export type Transport = (request: ResolvedRequest) => Promise<{ request: Request; response: Response }>;
@@ -225,7 +226,7 @@ export type RequestConfig = {
   contentType?: ContentType | undefined;
   styles?: Styles | undefined;
   signal?: AbortSignal | undefined;
-  options?: RequestInit | undefined;
+  options?: TransportOptions | undefined;
   throwOnError?: boolean;
   transport?: Transport;
   mediaTypes?: MediaTypes;
@@ -248,7 +249,7 @@ export type Options<TData extends DataShape, ThrowOnError extends boolean = true
 export type ClientConfig = {
   baseURL?: string;
   headers?: HeadersInit;
-  options?: RequestInit;
+  options?: TransportOptions;
   throwOnError?: boolean;
   transport?: Transport;
   mediaTypes?: MediaTypes;

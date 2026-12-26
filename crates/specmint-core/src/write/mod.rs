@@ -163,10 +163,6 @@ pub fn outputs_exist(output_dir: &Path, relative_files: &[PathBuf]) -> bool {
         .all(|rel| output_dir.join(rel).is_file())
 }
 
-pub fn relative_import(output: &OutputConfig, file: &str) -> String {
-    import_between(output, "", file)
-}
-
 pub fn file_in(dir: &str, name: &str) -> String {
     let dir = dir.trim_end_matches('/');
     if dir.is_empty() || dir == "." {
@@ -177,24 +173,43 @@ pub fn file_in(dir: &str, name: &str) -> String {
 }
 
 pub fn import_between(output: &OutputConfig, from_file: &str, to_file: &str) -> String {
-    let parts = |path: &str| -> Vec<String> {
-        path.split(['/', '\\'])
-            .filter(|part| !part.is_empty() && *part != ".")
-            .map(str::to_string)
-            .collect()
-    };
-    let mut from = parts(from_file);
-    from.pop();
-    let to = parts(to_file);
-    let shared = from.iter().zip(&to).take_while(|(a, b)| a == b).count();
-    let ups = from.len() - shared;
-    let rest = to[shared..].join("/");
-    let specifier = if ups == 0 {
-        format!("./{rest}")
+    import_specifier(output, &path_between(output, from_file, to_file))
+}
+
+pub fn path_between(output: &OutputConfig, from_file: &str, to: &str) -> String {
+    let leaves_root = path_parts(&[], from_file)
+        .first()
+        .is_some_and(|part| part == "..");
+    let root = if leaves_root {
+        let path = std::path::absolute(&output.path).unwrap_or_else(|_| output.path.clone());
+        path_parts(&[], &path.to_string_lossy())
     } else {
-        format!("{}{rest}", "../".repeat(ups))
+        Vec::new()
     };
-    import_specifier(output, &specifier)
+    let mut from = path_parts(&root, from_file);
+    from.pop();
+    let to = path_parts(&root, to);
+    let shared = from.iter().zip(&to).take_while(|(a, b)| a == b).count();
+    let mut parts = vec![".."; from.len() - shared];
+    if parts.is_empty() {
+        parts.push(".");
+    }
+    parts.extend(to[shared..].iter().map(String::as_str));
+    parts.join("/")
+}
+
+fn path_parts(base: &[String], path: &str) -> Vec<String> {
+    let mut parts = base.to_vec();
+    for part in path.split(['/', '\\']) {
+        match part {
+            "" | "." => {}
+            ".." if parts.last().is_some_and(|last| last != "..") => {
+                parts.pop();
+            }
+            part => parts.push(part.to_string()),
+        }
+    }
+    parts
 }
 
 pub fn import_specifier(output: &OutputConfig, specifier: &str) -> String {

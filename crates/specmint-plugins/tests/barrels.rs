@@ -76,7 +76,7 @@ fn a_named_root_barrel_re_exports_single_file_plugins_directly_and_the_client_th
     );
     assert!(root.contains(", createPet, "), "{root}");
     assert!(
-        root.contains("export { getPet, listPets, defaultTransport, "),
+        root.contains("export { getPet, listPets, createClient, "),
         "{root}"
     );
     assert!(!files.contains_key("types/index.ts"));
@@ -178,10 +178,7 @@ fn a_client_writing_to_the_output_root_is_listed_in_the_root_barrel_directly() {
         root.contains("export { getPetById } from './getPetById';"),
         "{root}"
     );
-    assert!(
-        root.contains("export { defaultTransport, createClient"),
-        "{root}"
-    );
+    assert!(root.contains("export { createClient, client"), "{root}");
     assert!(!root.contains("./.specmint/types'"), "{root}");
     assert_eq!(
         files
