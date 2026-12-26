@@ -777,3 +777,236 @@ fn propagate_lets_each_member_carry_its_own_literal() {
     );
     assert!(zod.contains("  method: z.literal('card'),\n"), "{zod}");
 }
+
+const ALL_OF_UNIONS: &str = r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:
+    VBase:
+      type: object
+      required: [id]
+      properties:
+        id: { type: string }
+    Extra:
+      type: object
+      required: [note]
+      properties:
+        note: { type: string }
+    Car:
+      type: object
+      required: [wheels]
+      properties:
+        wheels: { type: integer }
+    Bike:
+      type: object
+      required: [pedals]
+      properties:
+        pedals: { type: boolean }
+    Boat:
+      type: object
+      required: [sails]
+      properties:
+        sails: { type: integer }
+    Ride:
+      oneOf:
+        - $ref: "#/components/schemas/Car"
+        - $ref: "#/components/schemas/Bike"
+    Vehicle:
+      allOf:
+        - $ref: "#/components/schemas/VBase"
+        - oneOf:
+            - $ref: "#/components/schemas/Car"
+            - $ref: "#/components/schemas/Bike"
+    InlineVehicle:
+      allOf:
+        - $ref: "#/components/schemas/VBase"
+        - oneOf:
+            - type: object
+              required: [wheels]
+              properties:
+                wheels: { type: integer }
+            - $ref: "#/components/schemas/Bike"
+    RefVehicle:
+      allOf:
+        - $ref: "#/components/schemas/VBase"
+        - $ref: "#/components/schemas/Ride"
+    NestedVehicle:
+      allOf:
+        - $ref: "#/components/schemas/VBase"
+        - allOf:
+            - $ref: "#/components/schemas/Extra"
+            - oneOf:
+                - $ref: "#/components/schemas/Car"
+                - oneOf:
+                    - $ref: "#/components/schemas/Bike"
+                    - $ref: "#/components/schemas/Boat"
+    TaggedVehicle:
+      allOf:
+        - $ref: "#/components/schemas/VBase"
+        - oneOf:
+            - $ref: "#/components/schemas/Car"
+            - $ref: "#/components/schemas/Bike"
+            - type: object
+              required: [sails]
+              properties:
+                sails: { type: integer }
+          discriminator: { propertyName: kind }
+    Clash:
+      allOf:
+        - oneOf:
+            - $ref: "#/components/schemas/Car"
+            - $ref: "#/components/schemas/Bike"
+        - anyOf:
+            - $ref: "#/components/schemas/VBase"
+            - $ref: "#/components/schemas/Extra"
+"##;
+
+fn zod_warnings(yaml: &str, options: serde_json::Value) -> Vec<String> {
+    let parsed = spec(yaml);
+    let cfg = config(json!({ "plugins": { "zod": options } }));
+    let naming = specmint::naming::Naming::new(cfg.naming.clone()).unwrap();
+    let ctx = specmint::plugin::PluginContext {
+        config: &cfg,
+        naming: &naming,
+        spec: &parsed,
+    };
+    specmint::plugin::Plugin::warnings(&ZodPlugin, &ctx, &["zod"]).unwrap()
+}
+
+#[test]
+fn a_one_of_in_an_all_of_merges_the_other_parts_into_each_strict_member_instead_of_intersecting_them()
+ {
+    let zod = zod_with(ALL_OF_UNIONS, json!({}));
+    assert!(
+        zod.contains("export const vehicleSchema = z.union([z.lazy(() => z.strictObject({ ...vBaseSchema.shape, ...carSchema.shape })), z.lazy(() => z.strictObject({ ...vBaseSchema.shape, ...bikeSchema.shape }))]);"),
+        "{zod}"
+    );
+}
+
+#[test]
+fn an_inline_one_of_member_in_an_all_of_spreads_the_other_parts_first() {
+    let zod = zod_with(ALL_OF_UNIONS, json!({}));
+    assert!(
+        zod.contains("export const inlineVehicleSchema = z.union([z.lazy(() => z.strictObject({\n  ...vBaseSchema.shape,\n  wheels: z.int()\n})), z.lazy(() => z.strictObject({ ...vBaseSchema.shape, ...bikeSchema.shape }))]);"),
+        "{zod}"
+    );
+}
+
+#[test]
+fn a_ref_to_a_one_of_in_an_all_of_is_written_in_place_with_the_other_parts_merged() {
+    let zod = zod_with(ALL_OF_UNIONS, json!({}));
+    assert!(
+        zod.contains("export const refVehicleSchema = z.union([z.lazy(() => z.strictObject({ ...vBaseSchema.shape, ...carSchema.shape })), z.lazy(() => z.strictObject({ ...vBaseSchema.shape, ...bikeSchema.shape }))]);"),
+        "{zod}"
+    );
+    assert!(
+        zod.contains("export const rideSchema = z.union([z.lazy(() => carSchema.strict()), z.lazy(() => bikeSchema.strict())]);"),
+        "{zod}"
+    );
+}
+
+#[test]
+fn a_union_nested_in_an_all_of_merges_every_outer_part() {
+    let zod = zod_with(ALL_OF_UNIONS, json!({}));
+    assert!(
+        zod.contains("z.lazy(() => z.strictObject({ ...vBaseSchema.shape, ...extraSchema.shape, ...carSchema.shape }))"),
+        "{zod}"
+    );
+    assert!(
+        zod.contains("z.union([z.lazy(() => z.strictObject({ ...vBaseSchema.shape, ...extraSchema.shape, ...bikeSchema.shape })), z.lazy(() => z.strictObject({ ...vBaseSchema.shape, ...extraSchema.shape, ...boatSchema.shape }))])"),
+        "{zod}"
+    );
+}
+
+#[test]
+fn a_tagged_strict_member_in_an_all_of_merges_the_other_parts_before_its_tag() {
+    let zod = zod_with(ALL_OF_UNIONS, json!({}));
+    assert!(
+        zod.contains("z.lazy(() => z.strictObject({ ...vBaseSchema.shape, ...carSchema.shape, kind: z.literal('Car') }))"),
+        "{zod}"
+    );
+}
+
+#[test]
+fn zod_mini_merges_the_other_parts_the_same_way() {
+    let zod = zod_with(ALL_OF_UNIONS, json!({ "importPath": "zod/mini" }));
+    assert!(
+        zod.contains("z.union([z.lazy(() => z.strictObject({ ...vBaseSchema.shape, ...carSchema.shape })), z.lazy(() => z.strictObject({ ...vBaseSchema.shape, ...bikeSchema.shape }))])"),
+        "{zod}"
+    );
+    assert!(
+        zod.contains("z.lazy(() => z.strictObject({ ...vBaseSchema.shape, ...carSchema.shape, kind: z.literal('Car') }))"),
+        "{zod}"
+    );
+}
+
+#[test]
+fn zod_mini_writes_a_strict_member_outside_an_all_of_with_strict_object() {
+    let zod = zod_with(ALL_OF_UNIONS, json!({ "importPath": "zod/mini" }));
+    assert!(
+        zod.contains("export const rideSchema = z.union([z.lazy(() => z.strictObject({ ...carSchema.shape })), z.lazy(() => z.strictObject({ ...bikeSchema.shape }))]);"),
+        "{zod}"
+    );
+    assert!(!zod.contains(".strict()"), "{zod}");
+}
+
+#[test]
+fn a_one_of_whose_all_of_parts_cannot_be_merged_keeps_open_members_and_is_reported() {
+    let zod = zod_with(ALL_OF_UNIONS, json!({}));
+    assert!(
+        zod.contains("export const clashSchema = z.intersection(z.union([z.lazy(() => carSchema), z.lazy(() => bikeSchema)]), z.union([z.lazy(() => vBaseSchema), z.lazy(() => extraSchema)]));"),
+        "{zod}"
+    );
+    assert_eq!(
+        zod_warnings(ALL_OF_UNIONS, json!({})),
+        vec![
+            "Clash has a oneOf in an allOf whose other parts are not plain objects, so zod.ts writes its members open: it accepts a value that matches more than one of them".to_string()
+        ]
+    );
+}
+
+#[test]
+fn a_one_of_in_an_all_of_is_not_reported_under_xor() {
+    assert!(zod_warnings(ALL_OF_UNIONS, json!({ "oneOfType": "xor" })).is_empty());
+}
+
+#[test]
+fn a_recursive_one_of_in_an_all_of_is_reported() {
+    let yaml = r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:
+    VBase:
+      type: object
+      required: [id]
+      properties:
+        id: { type: string }
+    Leaf:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string }
+    Branch:
+      type: object
+      properties:
+        children: { type: array, items: { $ref: "#/components/schemas/Tree" } }
+    Tree:
+      oneOf:
+        - $ref: "#/components/schemas/Leaf"
+        - $ref: "#/components/schemas/Branch"
+    Grove:
+      allOf:
+        - $ref: "#/components/schemas/VBase"
+        - $ref: "#/components/schemas/Tree"
+"##;
+    assert_eq!(
+        zod_warnings(yaml, json!({})),
+        vec![
+            "Grove has Tree in an allOf, a recursive oneOf that zod.ts cannot merge the other allOf parts into, so its strict members can reject a valid value with their keys".to_string()
+        ]
+    );
+}
