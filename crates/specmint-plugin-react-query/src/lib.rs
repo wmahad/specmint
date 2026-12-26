@@ -300,29 +300,43 @@ impl Render<'_, '_, '_> {
             "import type {{ {} }} from {runtime};",
             self.operation.client_types().join(", ")
         );
-        let _ = writeln!(
-            out,
-            "import type {{ {} }} from {};",
-            self.operation.ts_types().join(", "),
-            quote(&self.ts_file)
-        );
+        let ts_file = quote(&self.ts_file);
+        let type_imports: Vec<String> = self
+            .operation
+            .type_imports()
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        if !type_imports.is_empty() {
+            let _ = writeln!(
+                out,
+                "import type {{ {} }} from {ts_file};",
+                type_imports.join(", ")
+            );
+        }
+        if let Some((name, _)) = self.operation.value_import() {
+            let _ = writeln!(out, "import {{ {name} }} from {ts_file};");
+        }
         let _ = writeln!(out, "import {{ {} }} from {library};", values.join(", "));
         let _ = writeln!(
             out,
             "import {{ {} }} from {client};",
             self.operation.client_function
         );
+        out.push('\n');
+        out.push_str(&self.operation.local_types.source);
         match self.operation.kind {
             HookKind::Query => {
-                for variant in self.operation.variants(self.hooks) {
-                    out.push('\n');
+                for (position, variant) in
+                    self.operation.variants(self.hooks).into_iter().enumerate()
+                {
+                    if position > 0 {
+                        out.push('\n');
+                    }
                     self.query(&mut out, variant);
                 }
             }
-            HookKind::Mutation => {
-                out.push('\n');
-                self.mutation(&mut out);
-            }
+            HookKind::Mutation => self.mutation(&mut out),
         }
         out
     }

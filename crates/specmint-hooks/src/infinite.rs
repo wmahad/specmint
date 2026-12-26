@@ -2,18 +2,17 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::Value;
 
-use specmint::adapter::{
-    EnumValue, OperationNode, ParameterLocation, ParameterNode, PrimitiveKind, SchemaMap,
-    SchemaNode,
-};
+use specmint::adapter::{OperationNode, ParameterLocation, ParameterNode, SchemaNode};
 use specmint::error::{Error, Result};
-use specmint::naming::{property_key, quote};
+use specmint::naming::{Slot, property_key, quote};
+use specmint_plugin_ts::{
+    BodyShape, EnumShape, OperationTypeNames, enum_values_of, response_body_shape,
+};
 
 use crate::HookReturnType;
+use crate::page_type::{Ty, Types};
 
 const DEFAULT_QUERY_PARAM: &str = "id";
-
-const MAX_REF_DEPTH: usize = 64;
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(untagged)]
@@ -166,6 +165,36 @@ impl Infinite {
         })
     }
 
+    fn read_next_param(&self) -> Option<&Vec<String>> {
+        self.next_param
+            .as_ref()
+            .filter(|_| self.get_next_page_param.is_none())
+    }
+
+    fn read_previous_param(&self) -> Option<&Vec<String>> {
+        self.previous_param
+            .as_ref()
+            .filter(|_| self.get_previous_page_param.is_none())
+    }
+
+    pub fn ignored_paths(&self) -> impl Iterator<Item = (&'static str, &'static str)> {
+        [
+            (
+                "nextParam",
+                "getNextPageParam",
+                self.next_param.is_some() && self.get_next_page_param.is_some(),
+            ),
+            (
+                "previousParam",
+                "getPreviousPageParam",
+                self.previous_param.is_some() && self.get_previous_page_param.is_some(),
+            ),
+        ]
+        .into_iter()
+        .filter(|(_, _, ignored)| *ignored)
+        .map(|(path, function, _)| (path, function))
+    }
+
     fn initial_literal(&self) -> String {
         match &self.initial_page_param {
             Value::String(value) => quote(value),
@@ -181,6 +210,7 @@ pub struct Paging {
     pub initial_page_param: String,
     pub get_next_page_param: String,
     pub get_previous_page_param: Option<String>,
+    pub value_import: Option<(String, Slot)>,
     nullable: bool,
 }
 
@@ -206,46 +236,59 @@ impl Paging {
     }
 }
 
-pub struct PagingInput<'s> {
+pub(crate) struct PagingInput<'s> {
     pub plugin: &'s str,
     pub infinite: &'s Infinite,
-    pub schemas: &'s SchemaMap,
-    pub options_type: &'s str,
+    pub types: Types<'s>,
+    pub names: &'s OperationTypeNames<'s>,
     pub return_type: HookReturnType,
 }
 
 impl PagingInput<'_> {
-    pub fn resolve(
-        &self,
-        operation: &OperationNode,
-    ) -> Option<std::result::Result<Paging, String>> {
-        let parameter = self.infinite.page_parameter(operation)?;
-        Some(self.paging(operation, parameter))
+    pub fn resolve(&self) -> Option<std::result::Result<Paging, String>> {
+        let parameter = self.infinite.page_parameter(self.names.operation())?;
+        Some(self.paging(parameter))
     }
 
-    fn paging(
-        &self,
-        operation: &OperationNode,
-        parameter: &ParameterNode,
-    ) -> std::result::Result<Paging, String> {
+    fn parameter_type(&self, parameter: &ParameterNode) -> Ty {
+        if let Some(values) = enum_values_of(&parameter.schema)
+            && !self.types.styles.inlines_enums()
+            && let Some(name) = self
+                .names
+                .parameter_enum(ParameterLocation::Query, &parameter.name)
+            && self.types.styles.inline_enum_shape(values) == EnumShape::TsEnum
+        {
+            return self
+                .types
+                .ts_enum(&name.name, &name.name, &name.slot, values);
+        }
+        self.types.of(&parameter.schema)
+    }
+
+    fn paging(&self, parameter: &ParameterNode) -> std::result::Result<Paging, String> {
         let infinite = self.infinite;
         let key = |name: &str| format!("plugins.{}.infinite.{name}", self.plugin);
         let name = &parameter.name;
-        let schema = resolve(&parameter.schema, self.schemas);
+        let target = self.parameter_type(parameter);
         let initial = &infinite.initial_page_param;
-        if !fits(initial, schema, self.schemas) {
-            return Err(format!(
-                "its `{name}` query parameter is {}, which {} `{}` is not",
-                describe(schema),
-                key("initialPageParam"),
-                infinite.initial_literal()
-            ));
+        let mut initial_page_param = infinite.initial_literal();
+        let mut value_import = None;
+        if !target.accepts(initial) {
+            let Some(member) = target.member(initial) else {
+                return Err(format!(
+                    "its `{name}` query parameter is {}, which {} `{initial_page_param}` is not",
+                    target.describe(),
+                    key("initialPageParam"),
+                ));
+            };
+            initial_page_param = member.expression.clone();
+            value_import = Some((member.type_name.clone(), member.slot.clone()));
         }
         if infinite.counts_pages() {
-            if !is_number(schema) {
+            if !target.is_number() {
                 return Err(format!(
                     "the default infinite page params count pages, but its `{name}` query parameter is {}; set {} or {}",
-                    describe(schema),
+                    target.describe(),
                     key("nextParam"),
                     key("getNextPageParam")
                 ));
@@ -258,15 +301,15 @@ impl PagingInput<'_> {
                 ));
             }
         }
-        let bodies = success_bodies(operation);
+        let bodies = success_bodies(self.names.operation());
         for (option, path) in [
-            ("nextParam", &infinite.next_param),
-            ("previousParam", &infinite.previous_param),
+            ("nextParam", infinite.read_next_param()),
+            ("previousParam", infinite.read_previous_param()),
         ] {
             let Some(path) = path else {
                 continue;
             };
-            if let Err(problem) = self.check_path(&bodies, path, schema) {
+            if let Err(problem) = self.check_path(&bodies, path, &target) {
                 return Err(format!("{} `{}` {problem}", key(option), path.join(".")));
             }
         }
@@ -302,7 +345,7 @@ impl PagingInput<'_> {
         let nullable = initial.is_null();
         let base = format!(
             "NonNullable<NonNullable<{}['query']>[{}]>",
-            self.options_type,
+            self.names.options(),
             quote(name)
         );
         Ok(Paging {
@@ -312,62 +355,95 @@ impl PagingInput<'_> {
             } else {
                 base
             },
-            initial_page_param: initial_literal,
+            initial_page_param,
             get_next_page_param,
             get_previous_page_param,
+            value_import,
             nullable,
         })
     }
 
     fn check_path(
         &self,
-        bodies: &[Option<&SchemaNode>],
+        bodies: &[Body],
         path: &[String],
-        parameter: &SchemaNode,
+        target: &Ty,
     ) -> std::result::Result<(), String> {
         if bodies.is_empty() {
             return Err(
                 "reads the response, but the operation declares no success response".to_string(),
             );
         }
+        if has_no_content(bodies) {
+            return Err(
+                "reads the response, but the operation's success response has no content"
+                    .to_string(),
+            );
+        }
+        let missing = || "is not in its response".to_string();
         for body in bodies {
-            let Some(body) = body else {
-                return Err("reads the response, but a success response has no schema".to_string());
+            let shapes = match body {
+                Body::NoContent => continue,
+                Body::NoSchema => {
+                    return Err(
+                        "reads the response, but a success response has no schema".to_string()
+                    );
+                }
+                Body::Shapes(shapes) => shapes,
             };
-            let leaves = walk(body, path, self.schemas, 0)
-                .ok_or_else(|| "is not in its response".to_string())?;
-            if let Some(leaf) = leaves
-                .into_iter()
-                .find(|leaf| clashes(leaf, parameter, self.schemas))
-            {
-                return Err(format!(
-                    "is {} in its response, but the page query parameter is {}",
-                    describe(resolve(leaf, self.schemas)),
-                    describe(parameter)
-                ));
+            for shape in shapes {
+                let Shape::Schema(schema) = shape else {
+                    return Err(missing());
+                };
+                let leaf = self.types.leaf(schema, path).ok_or_else(missing)?;
+                if !leaf.fits_in(target) {
+                    return Err(format!(
+                        "is {} in its response, but the page query parameter is {}",
+                        leaf.describe(),
+                        target.describe()
+                    ));
+                }
             }
         }
         Ok(())
     }
+
+    pub fn counts_past_the_end(&self) -> bool {
+        success_bodies(self.names.operation())
+            .iter()
+            .any(|body| match body {
+                Body::NoContent | Body::NoSchema => false,
+                Body::Shapes(shapes) => shapes.iter().any(|shape| match shape {
+                    Shape::Schema(schema) => !self.types.of(schema).is_list(),
+                    Shape::Unknown => false,
+                    Shape::Text | Shape::Blob => true,
+                }),
+            })
+    }
+
+    pub fn reads_no_content(&self) -> bool {
+        has_no_content(&success_bodies(self.names.operation()))
+    }
 }
 
-pub fn counts_past_the_end(operation: &OperationNode, schemas: &SchemaMap) -> bool {
-    success_bodies(operation).into_iter().flatten().any(|body| {
-        let mut schema = resolve(body, schemas);
-        while let SchemaNode::AllOf { items, .. } = schema {
-            match items.as_slice() {
-                [only] => schema = resolve(only, schemas),
-                _ => break,
-            }
-        }
-        !matches!(
-            schema,
-            SchemaNode::Array { .. } | SchemaNode::Unknown { .. }
-        )
-    })
+enum Shape {
+    Schema(Box<SchemaNode>),
+    Text,
+    Blob,
+    Unknown,
 }
 
-fn success_bodies(operation: &OperationNode) -> Vec<Option<&SchemaNode>> {
+enum Body {
+    NoContent,
+    NoSchema,
+    Shapes(Vec<Shape>),
+}
+
+fn has_no_content(bodies: &[Body]) -> bool {
+    bodies.iter().all(|body| matches!(body, Body::NoContent))
+}
+
+fn success_bodies(operation: &OperationNode) -> Vec<Body> {
     let success: Vec<&String> = operation
         .responses
         .keys()
@@ -384,14 +460,56 @@ fn success_bodies(operation: &OperationNode) -> Vec<Option<&SchemaNode>> {
     };
     codes
         .into_iter()
-        .flat_map(|code| match operation.response_content.get(code) {
-            Some(contents) if !contents.is_empty() => contents
-                .iter()
-                .map(|content| content.schema.as_ref())
-                .collect::<Vec<_>>(),
-            _ => vec![operation.responses.get(code)],
-        })
+        .map(|code| body(operation, code))
         .collect()
+}
+
+fn body(operation: &OperationNode, code: &str) -> Body {
+    let Some(contents) = operation
+        .response_content
+        .get(code)
+        .filter(|contents| !contents.is_empty())
+    else {
+        return Body::NoContent;
+    };
+    let typed: Vec<_> = contents
+        .iter()
+        .filter_map(|content| Some((content, content.schema.as_ref()?)))
+        .collect();
+    let written = |shape: BodyShape<'_>| match shape {
+        BodyShape::Schema(schema) | BodyShape::Form(schema) => {
+            Shape::Schema(Box::new(schema.without_write_only()))
+        }
+        BodyShape::Text => Shape::Text,
+        BodyShape::Blob => Shape::Blob,
+        BodyShape::Unknown => Shape::Unknown,
+    };
+    match typed.as_slice() {
+        [] => Body::NoSchema,
+        [_] => {
+            let Some(declared) = operation.responses.get(code) else {
+                return Body::NoSchema;
+            };
+            let shape = operation.status_content(code).map(|content| {
+                response_body_shape(
+                    &content.media_type(),
+                    content.schema.as_ref().unwrap_or(declared),
+                )
+            });
+            Body::Shapes(vec![match shape {
+                Some(BodyShape::Text) => Shape::Text,
+                Some(BodyShape::Blob) => Shape::Blob,
+                _ => written(BodyShape::Schema(declared)),
+            }])
+        }
+        many => Body::Shapes(
+            many.iter()
+                .map(|(content, schema)| {
+                    written(response_body_shape(&content.media_type(), schema))
+                })
+                .collect(),
+        ),
+    }
 }
 
 fn accessor(root: &str, path: &[String]) -> String {
@@ -402,172 +520,4 @@ fn accessor(root: &str, path: &[String]) -> String {
         out.push(']');
     }
     out
-}
-
-fn resolve<'s>(schema: &'s SchemaNode, schemas: &'s SchemaMap) -> &'s SchemaNode {
-    let mut current = schema;
-    for _ in 0..MAX_REF_DEPTH {
-        match current {
-            SchemaNode::Ref { name } => match schemas.get(name) {
-                Some(next) => current = next,
-                None => return current,
-            },
-            _ => return current,
-        }
-    }
-    current
-}
-
-fn walk<'s>(
-    schema: &'s SchemaNode,
-    path: &[String],
-    schemas: &'s SchemaMap,
-    depth: usize,
-) -> Option<Vec<&'s SchemaNode>> {
-    if depth > MAX_REF_DEPTH {
-        return None;
-    }
-    let schema = resolve(schema, schemas);
-    let Some((first, rest)) = path.split_first() else {
-        return Some(vec![schema]);
-    };
-    match schema {
-        SchemaNode::Unknown { .. } => Some(Vec::new()),
-        SchemaNode::Object {
-            properties,
-            additional_properties,
-            ..
-        } => {
-            let next = properties.get(first).or(additional_properties.as_deref())?;
-            walk(next, rest, schemas, depth + 1)
-        }
-        SchemaNode::AllOf { items, .. } => {
-            let found: Vec<Vec<&SchemaNode>> = items
-                .iter()
-                .filter_map(|item| walk(item, path, schemas, depth + 1))
-                .collect();
-            if found.is_empty() {
-                None
-            } else {
-                Some(found.into_iter().flatten().collect())
-            }
-        }
-        SchemaNode::OneOf { items, .. } | SchemaNode::AnyOf { items, .. } => {
-            let mut leaves = Vec::new();
-            for item in items {
-                if matches!(
-                    resolve(item, schemas),
-                    SchemaNode::Primitive {
-                        primitive: PrimitiveKind::Null,
-                        ..
-                    }
-                ) {
-                    continue;
-                }
-                leaves.extend(walk(item, path, schemas, depth + 1)?);
-            }
-            Some(leaves)
-        }
-        _ => None,
-    }
-}
-
-#[derive(PartialEq, Eq)]
-enum Kind {
-    Number,
-    String,
-    Boolean,
-}
-
-fn kind(schema: &SchemaNode) -> Option<Kind> {
-    match schema {
-        SchemaNode::Primitive { primitive, .. } => match primitive {
-            PrimitiveKind::Integer | PrimitiveKind::Number => Some(Kind::Number),
-            PrimitiveKind::String => Some(Kind::String),
-            PrimitiveKind::Boolean => Some(Kind::Boolean),
-            PrimitiveKind::Null => None,
-        },
-        SchemaNode::Enum { values, .. } => {
-            let mut kinds = values.iter().filter_map(|value| match value {
-                EnumValue::Number(_) => Some(Kind::Number),
-                EnumValue::String(_) => Some(Kind::String),
-                EnumValue::Bool(_) => Some(Kind::Boolean),
-                EnumValue::Null => None,
-            });
-            let first = kinds.next()?;
-            kinds.all(|other| other == first).then_some(first)
-        }
-        _ => None,
-    }
-}
-
-fn clashes(leaf: &SchemaNode, parameter: &SchemaNode, schemas: &SchemaMap) -> bool {
-    match (kind(resolve(leaf, schemas)), kind(parameter)) {
-        (Some(leaf), Some(parameter)) => leaf != parameter,
-        _ => false,
-    }
-}
-
-fn is_number(schema: &SchemaNode) -> bool {
-    matches!(
-        schema,
-        SchemaNode::Primitive {
-            primitive: PrimitiveKind::Integer | PrimitiveKind::Number,
-            ..
-        }
-    )
-}
-
-fn fits(value: &Value, schema: &SchemaNode, schemas: &SchemaMap) -> bool {
-    match schema {
-        SchemaNode::Unknown { .. } => true,
-        SchemaNode::Ref { .. } => match resolve(schema, schemas) {
-            SchemaNode::Ref { .. } => true,
-            resolved => fits(value, resolved, schemas),
-        },
-        SchemaNode::OneOf { items, .. } | SchemaNode::AnyOf { items, .. } => items
-            .iter()
-            .any(|item| fits(value, resolve(item, schemas), schemas)),
-        SchemaNode::AllOf { items, .. } => items
-            .iter()
-            .all(|item| fits(value, resolve(item, schemas), schemas)),
-        SchemaNode::Enum { values, .. } => {
-            value.is_null()
-                || values.iter().any(|allowed| match (allowed, value) {
-                    (EnumValue::String(allowed), Value::String(value)) => allowed == value,
-                    (EnumValue::Number(allowed), Value::Number(value)) => {
-                        value.as_f64() == Some(*allowed)
-                    }
-                    (EnumValue::Bool(allowed), Value::Bool(value)) => allowed == value,
-                    _ => false,
-                })
-        }
-        SchemaNode::Primitive { primitive, .. } => match (primitive, value) {
-            (_, Value::Null) => true,
-            (PrimitiveKind::Integer, Value::Number(number)) => number.is_i64() || number.is_u64(),
-            (PrimitiveKind::Number, Value::Number(_)) => true,
-            (PrimitiveKind::String, Value::String(_)) => true,
-            (PrimitiveKind::Boolean, Value::Bool(_)) => true,
-            _ => false,
-        },
-        SchemaNode::Array { .. } => matches!(value, Value::Array(_) | Value::Null),
-        SchemaNode::Object { .. } => matches!(value, Value::Object(_) | Value::Null),
-    }
-}
-
-fn describe(schema: &SchemaNode) -> &'static str {
-    match schema {
-        SchemaNode::Primitive { primitive, .. } => match primitive {
-            PrimitiveKind::Integer => "an integer",
-            PrimitiveKind::Number => "a number",
-            PrimitiveKind::String => "a string",
-            PrimitiveKind::Boolean => "a boolean",
-            PrimitiveKind::Null => "null",
-        },
-        SchemaNode::Enum { .. } => "an enum",
-        SchemaNode::Array { .. } => "an array",
-        SchemaNode::Object { .. } => "an object",
-        SchemaNode::OneOf { .. } | SchemaNode::AnyOf { .. } | SchemaNode::AllOf { .. } => "a union",
-        SchemaNode::Ref { .. } | SchemaNode::Unknown { .. } => "of an unknown type",
-    }
 }

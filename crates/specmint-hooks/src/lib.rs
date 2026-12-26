@@ -1,4 +1,5 @@
 mod infinite;
+mod page_type;
 
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -13,10 +14,13 @@ use specmint_plugin_client::{
     ClientOptions, ClientReturnType, cannot_be_fetched, function_slot, options_required,
     result_type_arguments, runtime_file, sends_body,
 };
-use specmint_plugin_ts::{OperationTypeNames, OperationTypes, TsOptions};
+use specmint_plugin_ts::{
+    LocalOperationTypes, OperationTypeNames, OperationTypes, TsOptions, TypeStyles,
+};
 
+use infinite::PagingInput;
 pub use infinite::{Infinite, InfiniteOptions, InfiniteSetting, Paging, ParamPath};
-use infinite::{PagingInput, counts_past_the_end};
+use page_type::Types;
 
 const DEFAULT_QUERY_METHODS: [&str; 1] = ["GET"];
 
@@ -363,6 +367,7 @@ pub struct HookOperation<'t, 'a> {
     pub paging: Option<Paging>,
     pub return_type: HookReturnType,
     pub client_return_type: ClientReturnType,
+    pub local_types: LocalOperationTypes,
 }
 
 impl HookOperation<'_, '_> {
@@ -408,10 +413,26 @@ impl HookOperation<'_, '_> {
         names
     }
 
-    pub fn ts_types(&self) -> Vec<&str> {
-        let mut names = vec![self.options_type(), self.responses_type()];
-        names.extend(self.header_types());
-        names
+    fn used_types(&self) -> Vec<(&str, Slot)> {
+        let own = [self.types.options_name(), self.types.responses_name()]
+            .map(|type_name| (type_name.name.as_str(), type_name.slot.clone()));
+        let headers = self
+            .header_types()
+            .into_iter()
+            .map(|name| (name, Slot::Reserved));
+        own.into_iter().chain(headers).collect()
+    }
+
+    pub fn value_import(&self) -> Option<&(String, Slot)> {
+        self.paging.as_ref()?.value_import.as_ref()
+    }
+
+    pub fn type_imports(&self) -> Vec<(String, Slot)> {
+        let value = self.value_import().map(|(name, _)| name);
+        self.local_types
+            .imports(self.used_types())
+            .filter(|(name, _)| value != Some(name))
+            .collect()
     }
 
     pub fn client_types(&self) -> [&'static str; 3] {
@@ -674,15 +695,20 @@ pub struct HookCore<'a> {
     naming: &'a Naming,
     operations: &'a [OperationNode],
     spec: &'a ParsedSpec,
+    ts: TsOptions,
+    styles: TypeStyles,
 }
 
 impl<'a> HookCore<'a> {
     pub fn new(ctx: &PluginContext<'a>, settings: HookSettings) -> Result<Self> {
         let client = ClientOptions::from_config(ctx.config)?;
         check_return_type(settings.plugin, settings.return_type, client.return_type)?;
+        let ts = TsOptions::from_config(ctx.config)?;
         Ok(Self {
             settings,
-            ts_file: TsOptions::from_config(ctx.config)?.output.path,
+            ts_file: ts.output.path.clone(),
+            styles: ts.styles()?,
+            ts,
             client_runtime: runtime_file("client.ts"),
             client,
             operation_types: OperationTypes::new(ctx.naming, ctx.spec),
@@ -692,19 +718,18 @@ impl<'a> HookCore<'a> {
         })
     }
 
-    fn paging(
-        &self,
-        operation: &OperationNode,
-        options_type: &str,
-    ) -> Option<std::result::Result<Paging, String>> {
-        PagingInput {
+    fn paging_input<'s>(&'s self, names: &'s OperationTypeNames<'a>) -> Option<PagingInput<'s>> {
+        Some(PagingInput {
             plugin: self.settings.plugin,
             infinite: self.settings.infinite.as_ref()?,
-            schemas: &self.spec.schemas,
-            options_type,
+            types: Types {
+                naming: self.naming,
+                styles: &self.styles,
+                schemas: &self.spec.schemas,
+            },
+            names,
             return_type: self.settings.return_type,
-        }
-        .resolve(operation)
+        })
     }
 
     pub fn operations(&self) -> Result<Vec<HookOperation<'_, 'a>>> {
@@ -717,11 +742,12 @@ impl<'a> HookCore<'a> {
             };
             let paging = match kind {
                 HookKind::Query => self
-                    .paging(operation, types.options())
+                    .paging_input(types)
+                    .and_then(|input| input.resolve())
                     .and_then(std::result::Result::ok),
                 HookKind::Mutation => None,
             };
-            out.push(HookOperation {
+            let mut operation = HookOperation {
                 index,
                 types,
                 kind,
@@ -736,7 +762,20 @@ impl<'a> HookCore<'a> {
                 paging,
                 return_type: self.settings.return_type,
                 client_return_type: self.client.return_type,
-            });
+                local_types: self.ts.local_operation_types(
+                    self.naming,
+                    self.spec,
+                    &self.operation_types,
+                    std::iter::empty(),
+                )?,
+            };
+            operation.local_types = self.ts.local_operation_types(
+                self.naming,
+                self.spec,
+                &self.operation_types,
+                operation.used_types().into_iter().map(|(name, _)| name),
+            )?;
+            out.push(operation);
         }
         Ok(out)
     }
@@ -777,14 +816,24 @@ impl<'a> HookCore<'a> {
         let Some(infinite) = &self.settings.infinite else {
             return Vec::new();
         };
-        let mut warnings = Vec::new();
+        let mut warnings: Vec<String> = infinite
+            .ignored_paths()
+            .map(|(path, function)| {
+                format!(
+                    "plugins.{plugin}.infinite.{path} is ignored, since plugins.{plugin}.infinite.{function} is set and is written instead; remove one of the two"
+                )
+            })
+            .collect();
         let mut matched = false;
         for types in self.operation_types.iter() {
             let operation = types.operation();
             let Ok((HookKind::Query, _)) = classify(&self.settings, operation) else {
                 continue;
             };
-            let Some(paging) = self.paging(operation, types.options()) else {
+            let Some(input) = self.paging_input(types) else {
+                continue;
+            };
+            let Some(paging) = input.resolve() else {
                 continue;
             };
             matched = true;
@@ -793,7 +842,15 @@ impl<'a> HookCore<'a> {
                 Err(reason) => warnings.push(format!(
                     "{plugin} writes no infinite query for {id}: {reason}"
                 )),
-                Ok(_) if infinite.counts_pages() && counts_past_the_end(operation, &self.spec.schemas) => {
+                Ok(_) if input.reads_no_content() => warnings.push(format!(
+                    "{id}: its success response has no content, so its infinite query pages over nothing{}",
+                    if infinite.counts_pages() {
+                        " and, counting pages, never runs out of them"
+                    } else {
+                        ""
+                    }
+                )),
+                Ok(_) if infinite.counts_pages() && input.counts_past_the_end() => {
                     warnings.push(format!(
                         "{id}: the default infinite page params stop at an empty array, but its response is not an array, so its infinite query never runs out of pages; set plugins.{plugin}.infinite.nextParam or plugins.{plugin}.infinite.getNextPageParam to read the next page from the response"
                     ))
@@ -865,18 +922,18 @@ impl<'a> HookCore<'a> {
                 &operation.client_function,
                 function_slot(operation.index),
             ));
-            for type_name in [
-                operation.types.options_name(),
-                operation.types.responses_name(),
-            ] {
-                declarations.push(Declaration::new(
-                    file.clone(),
-                    &type_name.name,
-                    type_name.slot.clone(),
-                ));
-            }
-            for name in operation.header_types() {
-                declarations.push(Declaration::new(file.clone(), name, Slot::Reserved));
+            let declared = operation
+                .local_types
+                .declared
+                .iter()
+                .map(|type_name| (type_name.name.clone(), type_name.slot.clone()));
+            for (name, type_slot) in operation
+                .type_imports()
+                .into_iter()
+                .chain(operation.value_import().cloned())
+                .chain(declared)
+            {
+                declarations.push(Declaration::new(file.clone(), name, type_slot));
             }
             for name in operation
                 .values(hooks)

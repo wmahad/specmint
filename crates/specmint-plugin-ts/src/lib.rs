@@ -1296,6 +1296,18 @@ impl<'a> OperationTypeNames<'a> {
             .find(|group| group.location == location)
     }
 
+    pub fn parameter_enum(
+        &self,
+        location: ParameterLocation,
+        parameter: &str,
+    ) -> Option<&TypeName> {
+        let name = self.param_group(location)?.enums.get(parameter)?;
+        self.declared
+            .iter()
+            .map(|(type_name, _)| type_name)
+            .find(|type_name| &type_name.name == name)
+    }
+
     pub fn options(&self) -> &str {
         &self.options.name
     }
@@ -2509,7 +2521,7 @@ fn write_ts_enum(
     let _ = writeln!(out, "}}");
 }
 
-fn enum_values_of(schema: &SchemaNode) -> Option<&[EnumValue]> {
+pub fn enum_values_of(schema: &SchemaNode) -> Option<&[EnumValue]> {
     match schema {
         SchemaNode::Enum { values, .. } => Some(values.as_slice()),
         SchemaNode::AllOf { items, .. } if items.len() == 1 => enum_values_of(&items[0]),
@@ -3051,7 +3063,7 @@ fn discriminated_union_parts(
         .collect()
 }
 
-fn merge_adjacent_allof_objects(items: &[SchemaNode]) -> Vec<SchemaNode> {
+pub fn merge_adjacent_allof_objects(items: &[SchemaNode]) -> Vec<SchemaNode> {
     let mut out: Vec<SchemaNode> = Vec::new();
     for item in items {
         match (out.last_mut(), item) {

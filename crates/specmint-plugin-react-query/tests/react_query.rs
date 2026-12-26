@@ -767,3 +767,239 @@ components:
         "    initialPageParam: '',\n    getNextPageParam: (lastPage) => lastPage?.['links']?.['next'],\n"
     ));
 }
+
+const LEAVES: &str = r##"
+openapi: 3.0.3
+info: { title: leaves, version: "1" }
+paths:
+  /optional:
+    get:
+      operationId: optionalString
+      parameters: [{ name: cursor, in: query, schema: { type: string } }]
+      responses:
+        "200": { description: ok, content: { application/json: { schema: { type: object, properties: { next: { type: string } } } } } }
+  /nullable:
+    get:
+      operationId: nullableString
+      parameters: [{ name: cursor, in: query, schema: { type: string } }]
+      responses:
+        "200": { description: ok, content: { application/json: { schema: { type: object, required: [next], properties: { next: { type: string, nullable: true } } } } } }
+  /object:
+    get:
+      operationId: objectLeaf
+      parameters: [{ name: cursor, in: query, schema: { type: string } }]
+      responses:
+        "200": { description: ok, content: { application/json: { schema: { type: object, properties: { next: { type: object, properties: { id: { type: string } } } } } } } }
+  /array:
+    get:
+      operationId: arrayLeaf
+      parameters: [{ name: cursor, in: query, schema: { type: string } }]
+      responses:
+        "200": { description: ok, content: { application/json: { schema: { type: object, properties: { next: { type: array, items: { type: string } } } } } } }
+  /union:
+    get:
+      operationId: unionLeaf
+      parameters: [{ name: cursor, in: query, schema: { type: string } }]
+      responses:
+        "200": { description: ok, content: { application/json: { schema: { type: object, properties: { next: { oneOf: [{ type: string }, { type: integer }] } } } } } }
+  /wide:
+    get:
+      operationId: enumParam
+      parameters: [{ name: cursor, in: query, schema: { type: string, enum: [a, b] } }]
+      responses:
+        "200": { description: ok, content: { application/json: { schema: { type: object, properties: { next: { type: string } } } } } }
+  /subset:
+    get:
+      operationId: enumSubset
+      parameters: [{ name: cursor, in: query, schema: { type: string, enum: [a, b, c] } }]
+      responses:
+        "200": { description: ok, content: { application/json: { schema: { type: object, properties: { next: { type: string, enum: [a, b] } } } } } }
+  /named:
+    get:
+      operationId: namedEnum
+      parameters: [{ name: cursor, in: query, schema: { $ref: "#/components/schemas/Status" } }]
+      responses:
+        "200": { description: ok, content: { application/json: { schema: { type: object, properties: { next: { $ref: "#/components/schemas/Status" } } } } } }
+  /indexed:
+    get:
+      operationId: indexSignature
+      parameters: [{ name: cursor, in: query, schema: { type: string } }]
+      responses:
+        "200": { description: ok, content: { application/json: { schema: { type: object, properties: { count: { type: integer } }, additionalProperties: { type: string } } } } }
+  /text:
+    get:
+      operationId: textBody
+      parameters: [{ name: cursor, in: query, schema: { type: string } }]
+      responses:
+        "200": { description: ok, content: { text/plain: { schema: { type: object, properties: { next: { type: string } } } } } }
+  /empty:
+    get:
+      operationId: noContent
+      parameters: [{ name: cursor, in: query, schema: { type: string } }]
+      responses:
+        "200": { description: ok }
+components:
+  schemas:
+    Status: { type: string, enum: [a, b] }
+"##;
+
+fn infinite_ids(files: &BTreeMap<String, String>) -> Vec<&str> {
+    files
+        .iter()
+        .filter(|(_, file)| file.contains("infiniteQueryOptions<"))
+        .filter_map(|(path, _)| path.strip_prefix("hooks/")?.strip_suffix(".ts"))
+        .collect()
+}
+
+#[test]
+fn a_page_param_path_is_written_only_where_its_type_fits_the_query_parameter() {
+    for option in ["nextParam", "previousParam"] {
+        let mut infinite = json!({ "queryParam": "cursor", "initialPageParam": null, "getNextPageParam": "() => undefined" });
+        if option == "nextParam" {
+            infinite = json!({ "queryParam": "cursor", "initialPageParam": null });
+        }
+        infinite[option] = json!("next");
+        for return_type in ["data", "full"] {
+            let settings = json!({ "infinite": infinite, "returnType": return_type });
+            let files = generate_with(LEAVES, json!({ "returnType": "full" }), settings.clone());
+            assert_eq!(
+                infinite_ids(&files),
+                [
+                    "enumSubset",
+                    "namedEnum",
+                    "nullableString",
+                    "optionalString"
+                ],
+                "{settings}"
+            );
+        }
+        let skip = |id: &str, problem: &str| {
+            format!(
+                "reactQuery writes no infinite query for {id}: plugins.reactQuery.infinite.{option} `next` {problem}"
+            )
+        };
+        let string = "in its response, but the page query parameter is a string";
+        assert_eq!(
+            warnings(LEAVES, json!({ "infinite": infinite })),
+            [
+                skip("objectLeaf", &format!("is an object {string}")),
+                skip("arrayLeaf", &format!("is an array {string}")),
+                skip("unionLeaf", &format!("is a union {string}")),
+                skip(
+                    "enumParam",
+                    "is a string in its response, but the page query parameter is an enum"
+                ),
+                skip("indexSignature", &format!("is a union {string}")),
+                skip("textBody", "is not in its response"),
+                skip(
+                    "noContent",
+                    "reads the response, but the operation's success response has no content"
+                ),
+            ]
+        );
+    }
+}
+
+#[test]
+fn a_path_that_a_page_param_function_replaces_is_reported_and_not_checked() {
+    let infinite = json!({
+        "queryParam": "cursor",
+        "initialPageParam": null,
+        "nextParam": "nowhere",
+        "previousParam": "nowhere",
+        "getNextPageParam": "() => undefined",
+        "getPreviousPageParam": "() => undefined",
+    });
+    assert_eq!(
+        warnings(PAGES, json!({ "infinite": infinite })),
+        [
+            "plugins.reactQuery.infinite.nextParam is ignored, since plugins.reactQuery.infinite.getNextPageParam is set and is written instead; remove one of the two",
+            "plugins.reactQuery.infinite.previousParam is ignored, since plugins.reactQuery.infinite.getPreviousPageParam is set and is written instead; remove one of the two",
+        ]
+    );
+    let file = &generate(PAGES, json!({ "infinite": infinite }))["hooks/listPets.ts"];
+    assert!(file.contains("getNextPageParam: () => undefined,"));
+    assert!(!file.contains("nowhere"));
+}
+
+#[test]
+fn paging_over_a_response_with_no_content_is_reported() {
+    let only_empty = |yaml: &str, infinite: serde_json::Value| {
+        warnings(yaml, json!({ "infinite": infinite }))
+            .into_iter()
+            .filter(|warning| warning.starts_with("noContent:"))
+            .collect::<Vec<_>>()
+    };
+    let counted = LEAVES.replace(
+        "operationId: noContent\n      parameters: [{ name: cursor, in: query, schema: { type: string } }]",
+        "operationId: noContent\n      parameters: [{ name: cursor, in: query, schema: { type: integer } }]",
+    );
+    assert_eq!(
+        only_empty(&counted, json!({ "queryParam": "cursor" })),
+        [
+            "noContent: its success response has no content, so its infinite query pages over nothing and, counting pages, never runs out of them"
+        ]
+    );
+    assert_eq!(
+        only_empty(
+            LEAVES,
+            json!({ "queryParam": "cursor", "initialPageParam": null, "getNextPageParam": "() => undefined" })
+        ),
+        [
+            "noContent: its success response has no content, so its infinite query pages over nothing"
+        ]
+    );
+}
+
+#[test]
+fn a_typescript_enum_page_param_starts_from_its_member() {
+    let files = files(
+        &[&ClientPlugin, &ReactQueryPlugin],
+        &spec(LEAVES),
+        &config(json!({ "plugins": {
+            "ts": { "enum": { "type": "enum" } },
+            "client": true,
+            "reactQuery": { "infinite": { "queryParam": "cursor", "initialPageParam": "a", "getNextPageParam": "() => undefined" } },
+        } })),
+    );
+    let named = &files["hooks/namedEnum.ts"];
+    assert!(
+        named.contains("import { Status } from '../types';"),
+        "{named}"
+    );
+    assert!(named.contains("initialPageParam: Status.a,"), "{named}");
+    let inline = &files["hooks/enumParam.ts"];
+    assert!(
+        inline.contains("import { EnumParamQueryCursor } from '../types';"),
+        "{inline}"
+    );
+    assert!(
+        inline.contains("initialPageParam: EnumParamQueryCursor.a,"),
+        "{inline}"
+    );
+}
+
+#[test]
+fn inline_operation_types_are_declared_in_each_hook_file() {
+    let files = files(
+        &[&ClientPlugin, &ReactQueryPlugin],
+        &spec(PAGES),
+        &config(json!({ "plugins": {
+            "ts": { "operations": "inline" },
+            "client": { "returnType": "full" },
+            "reactQuery": { "hooks": true, "suspense": true, "returnType": "full", "infinite": cursor_paging() },
+        } })),
+    );
+    let file = &files["hooks/listPets.ts"];
+    assert!(file.contains("\ntype ListPetsOptions = {"), "{file}");
+    assert!(file.contains("\ntype ListPetsResponses = {"), "{file}");
+    assert!(
+        file.contains("\ntype ListPetsStatus200Headers = {"),
+        "{file}"
+    );
+    assert!(
+        file.contains("import type { PetPage } from '../types';"),
+        "{file}"
+    );
+    assert!(!file.contains("import type { ListPets"), "{file}");
+}

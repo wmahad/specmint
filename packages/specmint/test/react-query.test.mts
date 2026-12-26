@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
@@ -305,6 +305,128 @@ test("counting pages of a response that is not an array is a warning", () => {
     /^warning: getSummary: the default infinite page params stop at an empty array, but its response is not an array/m,
   );
   assert.doesNotMatch(countedWarnings, /listTags/);
+});
+
+function leavesSpec(): string {
+  const text = { type: "string" };
+  const operation = (parameter: unknown, leaf: unknown, content = "application/json") => ({
+    get: {
+      parameters: [{ name: "cursor", in: "query", schema: parameter }],
+      responses: {
+        "200": { description: "ok", content: { [content]: { schema: { type: "object", properties: { next: leaf, total: { type: "integer" } } } } } },
+      },
+    },
+  });
+  const status = { $ref: "#/components/schemas/Status" };
+  const paths = {
+    optionalString: operation(text, text),
+    nullableString: operation(text, { type: "string", nullable: true }),
+    nullableRef: operation(text, { allOf: [{ $ref: "#/components/schemas/Cursor" }], nullable: true }),
+    optionalInteger: operation({ type: "integer" }, { type: "integer", nullable: true }),
+    unionParameter: operation({ oneOf: [text, { type: "integer" }] }, text),
+    subsetOfEnum: operation({ type: "string", enum: ["a", "b", "c"] }, { type: "string", enum: ["a", "b"] }),
+    namedEnum: operation(status, status),
+    literalIntoNamedEnum: operation(status, { type: "string", enum: ["a"] }),
+    numericEnum: operation({ type: "integer", enum: [1, 2] }, { type: "integer" }),
+    arrayOfStrings: operation({ type: "array", items: text }, { type: "array", items: text }),
+    nullableItems: operation({ type: "array", items: text }, { type: "array", items: { type: "string", nullable: true } }),
+    objectParameter: operation({ type: "object", properties: { a: text } }, { type: "object", properties: { a: text } }),
+    missingField: operation({ type: "object", required: ["a"], properties: { a: text } }, { type: "object", properties: { a: text } }),
+    objectLeaf: operation(text, { type: "object", properties: { id: text } }),
+    arrayLeaf: operation(text, { type: "array", items: text }),
+    unionLeaf: operation(text, { oneOf: [text, { type: "integer" }] }),
+    enumParameter: operation({ type: "string", enum: ["a"] }, text),
+    textBody: operation(text, text, "text/plain"),
+  };
+  return JSON.stringify({
+    openapi: "3.0.3",
+    info: { title: "leaves", version: "1" },
+    paths: Object.fromEntries(Object.entries(paths).map(([id, path]) => [`/${id}`, { get: { operationId: id, ...path.get } }])),
+    components: { schemas: { Status: { type: "string", enum: ["a", "b"] }, Cursor: text } },
+  });
+}
+
+test("infinite queries type-check wherever one is written, whatever the page param's type", () => {
+  writeFileSync(path.join(dir, "leaves.json"), leavesSpec());
+  writeFileSync(path.join(dir, "empty.mts"), "export {};\n");
+  const styles = [{}, { enum: { type: "enum" } }, { enum: { type: "constEnum" } }, { operations: "inline" }, { operations: "inline", enum: { type: "enum" } }];
+  const pagings = [
+    { initialPageParam: null, nextParam: "next", previousParam: "next" },
+    { initialPageParam: "a", nextParam: "next" },
+    { initialPageParam: null, previousParam: "next", getNextPageParam: "() => undefined" },
+    { initialPageParam: 1 },
+  ];
+  const roots: string[] = [];
+  for (const [styleIndex, ts] of styles.entries()) {
+    for (const [pagingIndex, paging] of pagings.entries()) {
+      const root = `leaves-${styleIndex}-${pagingIndex}`;
+      generateWith(root, "leaves.json", {
+        ts,
+        client: { returnType: "full" },
+        reactQuery: { hooks: true, suspense: true, returnType: pagingIndex % 2 ? "full" : "data", infinite: { queryParam: "cursor", ...paging } },
+      });
+      roots.push(root);
+    }
+  }
+  typeCheck("empty.mts", ...roots);
+  const written = readdirSync(path.join(dir, "leaves-0-0", "hooks"))
+    .filter((file) => readFileSync(path.join(dir, "leaves-0-0", "hooks", file), "utf8").includes("infiniteQueryOptions<"))
+    .map((file) => file.replace(/\.ts$/, ""))
+    .sort();
+  assert.deepEqual(written, [
+    "arrayOfStrings",
+    "literalIntoNamedEnum",
+    "namedEnum",
+    "nullableRef",
+    "nullableString",
+    "objectParameter",
+    "optionalInteger",
+    "optionalString",
+    "subsetOfEnum",
+    "unionParameter",
+  ]);
+  assert.match(readFileSync(path.join(dir, "leaves-1-1", "hooks", "namedEnum.ts"), "utf8"), /initialPageParam: Status\.a,/);
+});
+
+test("every hook variant type-checks with operation types declared in its file", () => {
+  writeFileSync(path.join(dir, "empty.mts"), "export {};\n");
+  const roots = ["data", "full"].map((returnType) => {
+    const root = `inline-${returnType}`;
+    generateWith(root, "petstore.yaml", {
+      ts: { operations: "inline" },
+      client: { returnType: "full" },
+      reactQuery: {
+        hooks: true,
+        suspense: true,
+        returnType,
+        infinite: { queryParam: "status", initialPageParam: "available", getNextPageParam: "() => undefined" },
+      },
+    });
+    return root;
+  });
+  const variants = readFileSync(path.join(dir, "inline-full", "hooks", "findPetsByStatus.ts"), "utf8");
+  assert.match(variants, /useFindPetsByStatusSuspenseInfinite/);
+  assert.match(variants, /^type FindPetsByStatusOptions = /m);
+  typeCheck("empty.mts", ...roots);
+});
+
+test("the example config generates hooks without a reactQuery warning, and they type-check", () => {
+  const example = readFileSync(path.join(packageDir, "..", "..", "specmint.config.example.mts"), "utf8");
+  const local = example
+    .replace('"specmint/config"', JSON.stringify(pathToFileURL(path.join(packageDir, "dist", "config.mjs")).href))
+    .replace('"https://petstore3.swagger.io/api/v3/openapi.json"', '"../petstore.yaml"')
+    .replace(/postGenerate: \[.*\],/, "")
+    .replace('format: "auto",', "");
+  assert.doesNotMatch(local, /petstore3\.swagger\.io\/api\/v3\/openapi|postGenerate/);
+  const project = path.join(dir, "example");
+  mkdirSync(project);
+  writeFileSync(path.join(project, "specmint.config.mts"), local);
+  const generated = spawnSync(process.execPath, [cli, "--force"], { cwd: project, encoding: "utf8" });
+  assert.equal(generated.status, 0, generated.stderr);
+  assert.doesNotMatch(generated.stderr, /reactQuery|infinite|queryParam/);
+  assert.match(readFileSync(path.join(project, "src", "gen", "hooks", "findPetsByTags.ts"), "utf8"), /useFindPetsByTagsSuspenseInfinite/);
+  writeFileSync(path.join(dir, "empty.mts"), "export {};\n");
+  typeCheck("empty.mts", "example/src/gen/hooks");
 });
 
 test("without hooks only the key helpers and factories are written", () => {
