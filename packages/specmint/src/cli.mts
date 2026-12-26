@@ -6,6 +6,7 @@ import { parseArgs } from "node:util";
 
 import { loadBinding as tryLoadBinding, packageJson, type Binding } from "./binding.mts";
 import type { CLIOptions } from "./config.mts";
+import { allIndices, generateEntries } from "./generate.mts";
 import { loadConfigFile, namePrefix } from "./load.mts";
 
 const CONFIG_NAMES = [
@@ -95,7 +96,7 @@ async function configJsonOrFail(configPath: string, cli: CLIOptions): Promise<st
   }
 }
 
-function entriesOrFail(binding: typeof Binding, options: Binding.WatchTargetsOptionsJs): Binding.ConfigEntryJs[] {
+function entriesOrFail(binding: typeof Binding, options: Binding.ConfigOptionsJs): Binding.ConfigEntryJs[] {
   try {
     return binding.configEntries(options);
   } catch (err) {
@@ -109,7 +110,7 @@ function printReport(report: Binding.GenerateReportJs, silent: boolean, timings:
   if (!silent && !report.skipped) for (const file of report.written) console.log(file);
 }
 
-function generateEntries(
+function generateAndPrint(
   binding: typeof Binding,
   options: Binding.GenerateOptionsJs,
   entries: Binding.ConfigEntryJs[],
@@ -119,22 +120,17 @@ function generateEntries(
 ): boolean {
   const silent = options.logLevel === "silent";
   let ok = true;
-  for (const index of only) {
-    const entry = entries[index];
-    const prefix = namePrefix(entries, entry);
-    if (prefix && !silent) console.error(`specmint: generating ${entry.name}`);
-    try {
-      printReport(binding.generate({ ...options, configJson: entry.configJson ?? options.configJson }), silent, timings);
-    } catch (err) {
-      onError(`${prefix}${(err as Error).message}`);
+  generateEntries(binding, options, entries, only, {
+    started: (entry) => {
+      if (entry.name && !silent) console.error(`specmint: generating ${entry.name}`);
+    },
+    generated: (_entry, report) => printReport(report, silent, timings),
+    failed: (_entry, message) => {
+      onError(message);
       ok = false;
-    }
-  }
+    },
+  });
   return ok;
-}
-
-function every(entries: unknown[]): number[] {
-  return entries.map((_, index) => index);
 }
 
 async function watchAndGenerate(
@@ -171,13 +167,14 @@ async function watchAndGenerate(
   let json: string | undefined;
   let entries: Binding.ConfigEntryJs[] = [];
   let affected: number[] | undefined;
+  const source = () => ({ configPath: options.configPath, configJson: json, input: options.input });
   for (let reload = 0; ; reload++) {
     let ok: boolean;
+    let targets: Binding.WatchTargetsJs;
     if (affected) {
-      const targets = binding.watchTargets({ configPath: options.configPath, configJson: json, input: options.input });
+      targets = binding.watchTargets(source());
       register(targets.files);
-      ok = generateEntries(binding, { ...options, configJson: json, force }, entries, affected, timings, printError);
-      announce(targets.announcement);
+      ok = generateAndPrint(binding, { ...options, configJson: json, force }, entries, affected, timings, printError);
     } else {
       let loadError: Error | undefined;
       try {
@@ -186,19 +183,20 @@ async function watchAndGenerate(
         json = undefined;
         loadError = err as Error;
       }
-      const targets = binding.watchTargets({ configPath: options.configPath, configJson: json, input: options.input });
+      targets = binding.watchTargets(source());
       register(targets.files);
       try {
         if (loadError) throw loadError;
-        entries = binding.configEntries({ configPath: options.configPath, configJson: json, input: options.input });
-        ok = generateEntries(binding, { ...options, configJson: json, force }, entries, every(entries), timings, printError);
+        entries = binding.configEntries(source());
+        const all = allIndices(entries);
+        ok = generateAndPrint(binding, { ...options, configJson: json, force }, entries, all, timings, printError);
       } catch (err) {
         entries = [];
         printError((err as Error).message);
         ok = false;
       }
-      announce(targets.announcement);
     }
+    announce(targets.announcement);
     if (!ok) watcher.runFailed();
     force = undefined;
 
@@ -207,9 +205,8 @@ async function watchAndGenerate(
     const changed = [...new Set(changes.splice(0).flat())].sort();
     if (!silent) console.error(binding.watchChanged(changed));
     affected =
-      entries.length > 0
-        ? (binding.watchAffected({ configPath: options.configPath, configJson: json, input: options.input }, changed) ??
-          undefined)
+      entries.length > 0 && targets.specsByConfig.length === entries.length
+        ? (binding.watchAffected(targets, changed) ?? undefined)
         : undefined;
   }
 
@@ -283,7 +280,7 @@ async function main(): Promise<void> {
         cacheDirWithoutConfig: path.join(tmpdir(), "specmint-validate"),
         logLevel,
       };
-      if (!validate(binding, options, namePrefix(entries, entry))) valid = false;
+      if (!validate(binding, options, namePrefix(entry))) valid = false;
     }
     if (!valid) process.exitCode = 1;
     return;
@@ -302,7 +299,7 @@ async function main(): Promise<void> {
 
   const binding = loadBinding();
   const entries = entriesOrFail(binding, { configPath, configJson: options.configJson, input: inputs[0] });
-  const ok = generateEntries(binding, options, entries, every(entries), values.timings, (text) =>
+  const ok = generateAndPrint(binding, options, entries, allIndices(entries), values.timings, (text) =>
     console.error(`specmint: ${text}`),
   );
   if (!ok) process.exitCode = 1;

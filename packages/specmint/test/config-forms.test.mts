@@ -92,6 +92,14 @@ test("a promise config is awaited, and so is an async function returning an arra
   assert.ok(existsSync(path.join(asyncArray, "gen", "store", "types.ts")));
 });
 
+test("a one-element array is still logged by its name", () => {
+  const dir = project('export default [{ name: "pets", input: "pets.yaml", output: { path: "gen" }, plugins: { ts: true } }];\n');
+  const { code, stderr } = run(dir);
+  assert.equal(code, 0, stderr);
+  assert.equal(stderr, "specmint: generating pets\n");
+  assert.match(run(dir, "validate").stdout, /^specmint: pets: /);
+});
+
 test("a config in an array without a name is a config error", () => {
   const dir = project(
     'export default [{ name: "pets", input: "pets.yaml", output: { path: "a" } }, { input: "store.yaml", output: { path: "b" } }];\n',
@@ -159,7 +167,35 @@ test("defineConfig types every config form", () => {
       'defineConfig(() => ({ input: "a.yaml", output: { path: "a" }, typo: 1 }));',
       "// @ts-expect-error",
       'defineConfig([{ name: "a", input: "a.yaml", output: { path: "a" }, plugins: { faker: true } }]);',
-      "export { single, names, fromCli, arrayFromCli, promised, asyncArray };",
+      "const full = defineConfig([",
+      '  { name: "a", input: "a.yaml", output: { path: "a" }, plugins: { ts: true } },',
+      '  { name: "b", input: "b.yaml", output: { path: "b" }, plugins: { ts: true, faker: true, msw: { parser: "faker" } } },',
+      '  { name: "c", input: "c.yaml", output: { path: "c" }, plugins: { ts: true, client: { validator: false } } },',
+      "]);",
+      'const one = defineConfig([{ name: "x", input: "a", output: { path: "o" }, plugins: { ts: true } }]);',
+      'const promisedFull = defineConfig(Promise.resolve({ input: "a.yaml", output: { path: "gen" }, plugins: { ts: true, faker: true, msw: { parser: "faker" } }, include: [{ type: "tag", pattern: /a/ }] }));',
+      'const promisedArray = defineConfig(Promise.resolve([{ name: "a", input: "a.yaml", output: { path: "a" }, plugins: { ts: true, msw: true } }, { name: "b", input: "b.yaml", output: { path: "b" }, plugins: { ts: true } }]));',
+      'const fromCliFull = defineConfig(() => [{ name: "a", input: "a.yaml", output: { path: "a" }, plugins: { ts: true, faker: true, msw: { parser: "faker" } } }, { name: "b", input: "b.yaml", output: { path: "b" }, plugins: { ts: true } }]);',
+      'const asyncFull = defineConfig(async () => ({ input: "a.yaml", output: { path: "a" }, plugins: { ts: true, faker: true, msw: { parser: "faker" } } }));',
+      "declare const typedArray: NamedConfig[];",
+      "const fromVariable = defineConfig(typedArray);",
+      "// @ts-expect-error",
+      'defineConfig([{ name: "a", input: "a.yaml", output: { path: "a" }, plugins: { ts: true } }, { name: "b", input: "b.yaml", output: { path: "b" }, plugins: { ts: true, nope: true } }]);',
+      "// @ts-expect-error",
+      'defineConfig([{ name: "a", input: "a.yaml", output: { path: "a" }, plugins: { ts: true } }, { name: "b", input: "b.yaml", output: { path: "b" }, plugins: { msw: true } }]);',
+      "// @ts-expect-error",
+      'defineConfig([{ name: "a", input: "a.yaml", output: { path: "a" }, plugins: { ts: true } }, { name: "b", input: "b.yaml", output: { path: "b" }, plugins: { ts: true }, bogus: 1 }]);',
+      "// @ts-expect-error",
+      'defineConfig(Promise.resolve({ input: "a.yaml", output: { path: "a" }, bogus: 1 }));',
+      "// @ts-expect-error",
+      'defineConfig(Promise.resolve({ input: "a.yaml", output: { path: "a" }, plugins: { msw: true } }));',
+      "// @ts-expect-error",
+      'defineConfig(Promise.resolve([{ name: "a", input: "a.yaml", output: { path: "a" }, plugins: { faker: true } }]));',
+      "// @ts-expect-error",
+      'defineConfig(async () => ({ input: "a.yaml", output: { path: "a" }, plugins: { msw: true } }));',
+      "// @ts-expect-error",
+      'defineConfig(async () => [{ name: "a", input: "a.yaml", output: { path: "a" }, bogus: 1 }]);',
+      "export { single, names, fromCli, arrayFromCli, promised, asyncArray, full, one, promisedFull, promisedArray, fromCliFull, asyncFull, fromVariable };",
     ].join("\n"),
   );
   const result = spawnSync(

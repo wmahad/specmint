@@ -28,7 +28,12 @@ export async function resolveConfig(value: unknown, cli: CLIOptions, what: strin
       `${what} must be a config object or an array of named configs, or a function or promise that returns one.`,
     );
   }
-  return JSON.stringify(config, (_key, item: unknown) => (item instanceof RegExp ? regexPattern(item) : item));
+  return JSON.stringify(config, (key, item: unknown) => {
+    if (typeof item === "function" || typeof item === "symbol") {
+      throw new Error(`${what} has a ${typeof item} at \`${key}\`, which can't be passed to the generator.`);
+    }
+    return item instanceof RegExp ? regexPattern(item) : item;
+  });
 }
 
 function regexPattern(regex: RegExp): string {
@@ -49,6 +54,6 @@ export async function loadConfigFile(configPath: string, cli: CLIOptions, reload
   return resolveConfig(mod.default, cli, `the default export of ${configPath}`);
 }
 
-export function namePrefix(entries: { name?: string | null }[], entry: { name?: string | null }): string {
-  return entries.length > 1 && entry.name ? `${entry.name}: ` : "";
+export function namePrefix(entry: { name?: string | null }): string {
+  return entry.name ? `${entry.name}: ` : "";
 }

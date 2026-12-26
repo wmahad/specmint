@@ -61,7 +61,7 @@ fn a_local_spec_and_the_config_are_watched() {
             files: vec![config, dir.join("spec.yaml")],
             unwatched: Vec::new(),
             config_imports_unwatched: false,
-            configs: vec![vec![dir.join("spec.yaml")]],
+            specs_by_config: vec![vec![dir.join("spec.yaml")]],
         }
     );
 }
@@ -92,7 +92,7 @@ fn a_remote_input_leaves_only_the_config_watched_and_says_so() {
     assert_eq!(
         targets.unwatched,
         vec![Unwatched {
-            config: None,
+            name: None,
             reason: UnwatchedInput::NotLocal("https://example.com/openapi.yaml".to_owned()),
         }]
     );
@@ -116,7 +116,7 @@ fn an_inline_spec_lives_in_the_config_so_watching_the_config_covers_it() {
             files: vec![config],
             unwatched: Vec::new(),
             config_imports_unwatched: false,
-            configs: vec![Vec::new()],
+            specs_by_config: vec![Vec::new()],
         }
     );
 }
@@ -133,7 +133,7 @@ fn a_broken_config_is_still_watched() {
     assert_eq!(
         targets.unwatched,
         vec![Unwatched {
-            config: None,
+            name: None,
             reason: UnwatchedInput::ConfigNotLoaded,
         }]
     );
@@ -179,7 +179,7 @@ fn an_array_config_watches_every_configs_spec_and_names_the_unwatched_ones() {
         vec![config, dir.join("pets.yaml"), dir.join("store.yaml")]
     );
     assert_eq!(
-        targets.configs,
+        targets.specs_by_config,
         vec![
             vec![dir.join("pets.yaml")],
             Vec::new(),

@@ -77,7 +77,7 @@ Something in a spec worth knowing that isn't wrong, such as a `$ref` inside exam
 _Avoid_: info, hint, lint
 
 **Watched file**:
-A file whose save makes `--watch` generate again: the config file, and the spec when it is a local file.
+A file whose save makes `--watch` generate again: the config file, and every config's spec when it is a local file.
 _Avoid_: watch target, dependency
 
 **Platform package**:

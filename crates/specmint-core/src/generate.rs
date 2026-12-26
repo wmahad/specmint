@@ -11,6 +11,7 @@ use crate::adapter::{
 use crate::config::{Config, DiscriminatorMode, GenerateMode, Validation};
 use crate::error::{Error, Result};
 use crate::input::Input;
+use crate::location::folders_overlap;
 use crate::plugin::{Plugin, PluginContext, PluginRegistry, Selection};
 use crate::source::{GenerateFingerprint, SourceLoader, hex_encode};
 use crate::write::{outputs_exist, write_outputs};
@@ -47,6 +48,10 @@ pub struct ConfigEntry {
     pub source: ConfigSource,
 }
 
+pub fn name_prefix(name: Option<&str>) -> String {
+    name.map(|name| format!("{name}: ")).unwrap_or_default()
+}
+
 impl ConfigSource {
     fn raw(&self) -> Result<String> {
         match self {
@@ -63,6 +68,7 @@ impl ConfigSource {
                 let name = object
                     .get("name")
                     .and_then(serde_json::Value::as_str)
+                    .filter(|name| !name.trim().is_empty())
                     .map(str::to_owned);
                 return Ok(vec![ConfigEntry {
                     name,
@@ -126,7 +132,7 @@ fn check_overlapping_outputs(entries: &[ConfigEntry], input: Option<&str>) -> Re
         .collect();
     for (index, (name, path)) in outputs.iter().enumerate() {
         for (other, other_path) in &outputs[..index] {
-            if path.starts_with(other_path) || other_path.starts_with(path) {
+            if folders_overlap(path, other_path) {
                 return Err(Error::config(format!(
                     "the configs `{other}` and `{name}` write to overlapping output folders ({} and {}); give each config its own output.path",
                     other_path.display(),

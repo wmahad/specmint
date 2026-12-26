@@ -9,7 +9,7 @@ use notify_debouncer_full::{DebounceEventResult, Debouncer, RecommendedCache, ne
 use sha2::{Digest, Sha256};
 
 use crate::error::{Error, Result};
-use crate::generate::ConfigSource;
+use crate::generate::{ConfigSource, name_prefix};
 use crate::input::Input;
 
 pub const DEBOUNCE: Duration = Duration::from_millis(200);
@@ -22,7 +22,7 @@ pub enum UnwatchedInput {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unwatched {
-    pub config: Option<String>,
+    pub name: Option<String>,
     pub reason: UnwatchedInput,
 }
 
@@ -31,26 +31,27 @@ pub struct WatchTargets {
     pub files: Vec<PathBuf>,
     pub unwatched: Vec<Unwatched>,
     pub config_imports_unwatched: bool,
-    pub configs: Vec<Vec<PathBuf>>,
+    pub specs_by_config: Vec<Vec<PathBuf>>,
 }
 
 impl WatchTargets {
     pub fn announcement(&self) -> String {
         let mut lines = Vec::new();
+        let several = self.specs_by_config.len() > 1;
         for unwatched in &self.unwatched {
-            lines.push(match (&unwatched.config, &unwatched.reason) {
-                (None, UnwatchedInput::NotLocal(input)) => format!(
-                    "specmint: {input} is not a local file, so only the config is watched"
+            let prefix = name_prefix(unwatched.name.as_deref());
+            lines.push(match &unwatched.reason {
+                UnwatchedInput::NotLocal(input) => format!(
+                    "specmint: {prefix}{input} is not a local file, so {}",
+                    if several {
+                        "its spec is not watched"
+                    } else {
+                        "only the config is watched"
+                    }
                 ),
-                (Some(name), UnwatchedInput::NotLocal(input)) => format!(
-                    "specmint: {name}: {input} is not a local file, so its spec is not watched"
-                ),
-                (None, UnwatchedInput::ConfigNotLoaded) => {
-                    "specmint: the config can't be loaded, so the spec is not watched until it loads"
-                        .to_owned()
-                }
-                (Some(name), UnwatchedInput::ConfigNotLoaded) => format!(
-                    "specmint: {name}: the config can't be loaded, so its spec is not watched until it loads"
+                UnwatchedInput::ConfigNotLoaded => format!(
+                    "specmint: {prefix}the config can't be loaded, so {} spec is not watched until it loads",
+                    if several { "its" } else { "the" }
                 ),
             });
         }
@@ -69,26 +70,32 @@ impl WatchTargets {
     }
 
     pub fn affected(&self, changed: &[PathBuf]) -> Option<Vec<usize>> {
-        let changed: BTreeSet<PathBuf> =
-            changed.iter().filter_map(|path| watch_key(path)).collect();
-        let config = self.files.first().and_then(|config| watch_key(config));
-        if config.is_none_or(|config| changed.contains(&config)) {
-            return None;
-        }
-        Some(
-            self.configs
-                .iter()
-                .enumerate()
-                .filter(|(_, files)| {
-                    files
-                        .iter()
-                        .filter_map(|file| watch_key(file))
-                        .any(|file| changed.contains(&file))
-                })
-                .map(|(index, _)| index)
-                .collect(),
-        )
+        affected_configs(self.files.first()?, &self.specs_by_config, changed)
     }
+}
+
+pub fn affected_configs(
+    config: &Path,
+    specs_by_config: &[Vec<PathBuf>],
+    changed: &[PathBuf],
+) -> Option<Vec<usize>> {
+    let changed: BTreeSet<PathBuf> = changed.iter().filter_map(|path| watch_key(path)).collect();
+    if watch_key(config).is_none_or(|config| changed.contains(&config)) {
+        return None;
+    }
+    Some(
+        specs_by_config
+            .iter()
+            .enumerate()
+            .filter(|(_, specs)| {
+                specs
+                    .iter()
+                    .filter_map(|spec| watch_key(spec))
+                    .any(|spec| changed.contains(&spec))
+            })
+            .map(|(index, _)| index)
+            .collect(),
+    )
 }
 
 pub fn changed_line(paths: &[PathBuf]) -> String {
@@ -124,33 +131,32 @@ pub fn watch_targets(config: &ConfigSource, input: Option<String>) -> WatchTarge
         files: vec![absolute(config.path())],
         unwatched: Vec::new(),
         config_imports_unwatched: config.path().extension().is_none_or(|ext| ext != "json"),
-        configs: Vec::new(),
+        specs_by_config: Vec::new(),
     };
     let entries = match config.entries(input.as_deref()) {
         Ok(entries) => entries,
         Err(_) => {
             targets.unwatched.push(Unwatched {
-                config: None,
+                name: None,
                 reason: UnwatchedInput::ConfigNotLoaded,
             });
             return targets;
         }
     };
-    let many = entries.len() > 1;
     for entry in entries {
-        let name = if many { entry.name.clone() } else { None };
+        let name = entry.name.clone();
         let mut files = Vec::new();
         match entry.source.load(input.clone()) {
             Ok(config) => match &config.input {
                 Input::Path(path) => files.push(absolute(path)),
                 Input::Url(_) | Input::Git(_) => targets.unwatched.push(Unwatched {
-                    config: name,
+                    name,
                     reason: UnwatchedInput::NotLocal(config.input.to_string()),
                 }),
                 Input::Inline(_) | Input::Object(_) => {}
             },
             Err(_) => targets.unwatched.push(Unwatched {
-                config: name,
+                name,
                 reason: UnwatchedInput::ConfigNotLoaded,
             }),
         }
@@ -159,7 +165,7 @@ pub fn watch_targets(config: &ConfigSource, input: Option<String>) -> WatchTarge
                 targets.files.push(file.clone());
             }
         }
-        targets.configs.push(files);
+        targets.specs_by_config.push(files);
     }
     targets
 }

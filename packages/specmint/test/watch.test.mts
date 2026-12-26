@@ -9,6 +9,8 @@ import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
+import { loadBinding } from "../src/binding.mts";
+
 const packageDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const cli = path.join(packageDir, "dist", "cli.mjs");
 const tinySpec = path.join(packageDir, "..", "..", "crates", "specmint-core", "tests", "fixtures", "tiny.openapi.yaml");
@@ -305,4 +307,17 @@ test("with an array config, editing one spec regenerates only that config", asyn
     { out: path.join(dir, "gen", "other", "types.ts") },
   ]);
   await watch.quiet();
+});
+
+test("the affected configs come from the targets as they were before the run, as in the Rust CLI", () => {
+  const dir = project([{ name: "pets", ...CONFIG }]);
+  copyFileSync(tinySpec, path.join(dir, "other.yaml"));
+  const binding = loadBinding();
+  const source = { configPath: path.join(dir, "specmint.config.json") };
+  const targets = binding.watchTargets(source);
+  writeFileSync(source.configPath, JSON.stringify([{ name: "pets", ...CONFIG, input: "other.yaml" }]));
+
+  assert.deepEqual(binding.watchAffected(targets, [path.join(dir, "spec.yaml")]), [0]);
+  assert.deepEqual(binding.watchAffected(targets, [path.join(dir, "other.yaml")]), []);
+  assert.equal(binding.watchAffected(targets, [source.configPath]), null);
 });

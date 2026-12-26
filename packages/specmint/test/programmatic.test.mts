@@ -6,7 +6,7 @@ import path from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { createSpecmint, type CLIOptions } from "specmint";
+import { BuildError, createSpecmint, type CLIOptions } from "specmint";
 
 const packageDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const cli = path.join(packageDir, "dist", "cli.mjs");
@@ -117,4 +117,54 @@ test("the package's main entry is the programmatic API", () => {
     exports: Record<string, { types: string; default: string }>;
   };
   assert.deepEqual(manifest.exports["."], { types: "./dist/index.d.mts", default: "./dist/index.mjs" });
+});
+
+const PARTIAL = [
+  { name: "pets", input: "spec.yaml", output: { path: "gen/pets" }, plugins: { ts: true } },
+  { name: "bad", input: "missing.yaml", output: { path: "gen/bad" }, plugins: { ts: true } },
+];
+
+test("a build with a failing config rejects with everything the others produced", async () => {
+  const root = folder("findings.openapi.yaml");
+  const error = await createSpecmint(PARTIAL, { root })
+    .build()
+    .then(
+      () => assert.fail("the build resolved"),
+      (err: unknown) => err,
+    );
+
+  assert.ok(error instanceof BuildError);
+  assert.match(error.message, /^bad: /);
+  assert.deepEqual(error.result.files, [path.join(root, "gen", "pets", "types.ts")]);
+  assert.equal(error.result.problems.length, 1);
+  assert.equal(error.result.notes.length, 1);
+  assert.deepEqual(
+    error.result.configs.map(({ name, files, error }) => ({ name, files: files.length, error })),
+    [
+      { name: "pets", files: 1, error: undefined },
+      { name: "bad", files: 0, error: error.message },
+    ],
+  );
+});
+
+test("safeBuild resolves with the same result and the errors", async () => {
+  const root = folder();
+  const result = await createSpecmint(PARTIAL, { root }).safeBuild();
+
+  assert.deepEqual(result.files, [path.join(root, "gen", "pets", "types.ts")]);
+  assert.equal(result.errors.length, 1);
+  assert.equal(result.configs[1].error, result.errors[0]);
+});
+
+test("a config value that can't reach the generator is an error, not dropped", async () => {
+  const root = folder();
+  const config = { input: "spec.yaml", output: { path: "gen", banner: () => "x" }, plugins: { ts: true } };
+
+  await assert.rejects(createSpecmint(config as never, { root }).build(), /has a function at `banner`/);
+  assert.ok(!existsSync(path.join(root, "gen")));
+});
+
+test("a one-element array names its config in the rejection", async () => {
+  const root = folder();
+  await assert.rejects(createSpecmint([PARTIAL[1]], { root }).build(), /^BuildError: bad: /);
 });

@@ -89,14 +89,13 @@ type WithDependencyError<C> = [PluginDependencyError<C>] extends [never]
   : { plugins: { specmintError: PluginDependencyError<C> } };
 
 type Checked<C> = C extends readonly unknown[]
-  ? { [K in keyof C]: NoUnknownKeys<C[K]> & WithDependencyError<C[K]> }
+  ? { [K in keyof C]: C[K] & NoUnknownKeys<C[K]> & WithDependencyError<C[K]> }
   : NoUnknownKeys<C> & WithDependencyError<C>;
 
-export function defineConfig<const R extends Configs>(
-  config: (cli: CLIOptions) => MaybePromise<R & Checked<R>>,
-): (cli: CLIOptions) => MaybePromise<R>;
-export function defineConfig(config: Promise<Configs>): Promise<Configs>;
-export function defineConfig<const C extends Configs>(config: C & Checked<C>): C;
-export function defineConfig(config: UserConfig): UserConfig {
+type CheckedResolved<R> = R extends Promise<infer Awaited> ? Promise<Awaited & Checked<Awaited>> : R & Checked<R>;
+
+type CheckedForm<U> = U extends (cli: CLIOptions) => infer R ? (cli: CLIOptions) => CheckedResolved<R> : CheckedResolved<U>;
+
+export function defineConfig<const U extends UserConfig>(config: U & CheckedForm<U>): U {
   return config;
 }

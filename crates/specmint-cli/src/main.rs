@@ -1,5 +1,5 @@
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::mpsc::channel;
 
@@ -7,7 +7,9 @@ use clap::{Parser, Subcommand};
 use tracing_subscriber::EnvFilter;
 
 use specmint::config::GenerateMode;
-use specmint::generate::{ConfigEntry, ConfigSource, GenerateOptions, LogLevel, generate};
+use specmint::generate::{
+    ConfigEntry, ConfigSource, GenerateOptions, LogLevel, generate, name_prefix,
+};
 use specmint::validate::{ValidateOptions, validate};
 use specmint::watch::{DEBOUNCE, WatchEvent, WatchTargets, Watcher, changed_line, watch_targets};
 
@@ -75,7 +77,7 @@ enum Commands {
 
         #[arg(
             long,
-            help = "Also write the resolved schema bytes to this path (debug)"
+            help = "Also write the resolved schema bytes to this path (debug); an array config writes one file per name, such as schema.<name>.json"
         )]
         write_schema: Option<std::path::PathBuf>,
     },
@@ -173,13 +175,9 @@ fn run() -> anyhow::Result<ExitCode> {
                     .collect(),
                 None => vec![None],
             };
-            let named = entries.len() > 1;
             let mut valid = true;
             for entry in entries {
-                let prefix = match entry.as_ref().and_then(|entry| entry.name.as_deref()) {
-                    Some(name) if named => format!("{name}: "),
-                    _ => String::new(),
-                };
+                let prefix = name_prefix(entry.as_ref().and_then(|entry| entry.name.as_deref()));
                 let report = validate(ValidateOptions {
                     config: entry.map(|entry| entry.source),
                     input: input.clone(),
@@ -238,41 +236,98 @@ fn generate_entries(
     force: bool,
 ) -> bool {
     let loud = args.log_level.prints_more_than_errors();
-    let named = entries.len() > 1;
+    let schema_paths = match schema_paths(args.write_schema.as_deref(), entries) {
+        Ok(paths) => paths,
+        Err(err) => {
+            print_error(&err);
+            return false;
+        }
+    };
     let mut ok = true;
     for &index in only {
         let entry = &entries[index];
-        let name = entry.name.as_deref().filter(|_| named);
-        if let (true, Some(name)) = (loud, name) {
+        if let (true, Some(name)) = (loud, &entry.name) {
             eprintln!("specmint: generating {name}");
         }
-        if let Err(err) = generate_once(args, entry.source.clone(), force) {
-            match name {
-                Some(name) => print_error(&Named(name, err)),
-                None => print_error(&err),
-            }
+        if let Err(err) = generate_once(
+            args,
+            entry.source.clone(),
+            force,
+            schema_paths[index].clone(),
+        ) {
+            print_error(&Named(name_prefix(entry.name.as_deref()), err));
             ok = false;
         }
     }
     ok
 }
 
-#[derive(Debug)]
-struct Named<'a>(&'a str, specmint::Error);
+fn schema_paths(
+    path: Option<&Path>,
+    entries: &[ConfigEntry],
+) -> specmint::Result<Vec<Option<PathBuf>>> {
+    let Some(path) = path else {
+        return Ok(vec![None; entries.len()]);
+    };
+    if entries.len() == 1 {
+        return Ok(vec![Some(path.to_path_buf())]);
+    }
+    let names: Vec<&str> = entries
+        .iter()
+        .map(|entry| entry.name.as_deref().unwrap_or_default())
+        .collect();
+    for (index, name) in names.iter().enumerate() {
+        if let Some(other) = names[..index]
+            .iter()
+            .find(|other| other.to_lowercase() == name.to_lowercase())
+        {
+            return Err(specmint::Error::config(format!(
+                "--write-schema writes one file per config name, and `{other}` and `{name}` differ only by case"
+            )));
+        }
+    }
+    Ok(names
+        .into_iter()
+        .map(|name| Some(path_for_name(path, name)))
+        .collect())
+}
 
-impl std::fmt::Display for Named<'_> {
+fn path_for_name(path: &Path, name: &str) -> PathBuf {
+    let name = name
+        .replace('%', "%25")
+        .replace('/', "%2F")
+        .replace('\\', "%5C");
+    let mut file = path.file_stem().unwrap_or_default().to_os_string();
+    file.push(".");
+    file.push(name);
+    if let Some(extension) = path.extension() {
+        file.push(".");
+        file.push(extension);
+    }
+    path.with_file_name(file)
+}
+
+#[derive(Debug)]
+struct Named(String, specmint::Error);
+
+impl std::fmt::Display for Named {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}: {}", self.0, self.1)
+        write!(f, "{}{}", self.0, self.1)
     }
 }
 
-impl std::error::Error for Named<'_> {
+impl std::error::Error for Named {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         std::error::Error::source(&self.1)
     }
 }
 
-fn generate_once(args: &GenerateArgs, config: ConfigSource, force: bool) -> specmint::Result<()> {
+fn generate_once(
+    args: &GenerateArgs,
+    config: ConfigSource,
+    force: bool,
+    write_schema: Option<PathBuf>,
+) -> specmint::Result<()> {
     let loud = args.log_level.prints_more_than_errors();
     let report = generate(GenerateOptions {
         config,
@@ -281,7 +336,7 @@ fn generate_once(args: &GenerateArgs, config: ConfigSource, force: bool) -> spec
         plugins: specmint_plugins::builtin(),
         plugin_filter: args.plugins.clone(),
         force,
-        write_schema: args.write_schema.clone(),
+        write_schema,
     })?;
 
     if loud {
@@ -371,7 +426,9 @@ fn watch_and_generate(args: &GenerateArgs, force: bool) -> anyhow::Result<ExitCo
         if loud {
             eprintln!("{}", changed_line(&changed));
         }
-        affected = targets.affected(&changed).filter(|_| !entries.is_empty());
+        affected = targets
+            .affected(&changed)
+            .filter(|_| !entries.is_empty() && targets.specs_by_config.len() == entries.len());
         announced = Some(targets);
     }
 }

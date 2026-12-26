@@ -161,7 +161,7 @@ still there (`--force` overrides).
 
 ### Several configs, function configs and the API
 
-`defineConfig` also takes an array of configs, each with a unique `name`, generated in one run (also in `specmint.config.json`); their output folders must not overlap. A function receives the CLI options (`{ watch, logLevel, mode, plugins, force, input, config }`) and returns a config or an array, and a promise of either is awaited; these two only work in a JS or TS config.
+`defineConfig` also takes an array of configs, each with a unique `name`, generated in one run (also in `specmint.config.json`); their output folders must not overlap, also through `..`, a symlink or, where the filesystem ignores case, a difference in case. A config with a `name` is logged by it. A function receives the CLI options (`{ watch, logLevel, mode, plugins, force, input, config }`) and returns a config or an array, and a promise of either is awaited; these two only work in a JS or TS config.
 
 ```ts
 import { createSpecmint } from "specmint";
@@ -169,7 +169,7 @@ import { createSpecmint } from "specmint";
 const { files, problems, warnings, notes, configs } = await createSpecmint(config, { root: process.cwd() }).build();
 ```
 
-`build()` takes the same config forms (a function gets `watch: false`), resolves relative paths against `root`, and rejects with the message the CLI prints after `specmint: `.
+`build()` takes the same config forms (a function gets `watch: false`), resolves relative paths against `root`, and rejects with the message the CLI prints after `specmint: `. When a config fails, the others still run and the rejection is a `BuildError` whose `result` holds every config's entry, the failed ones with their `error`. `safeBuild()` resolves with that same result instead, its `errors` empty when everything worked, like kubb's `safeBuild`. An error that stops the whole run, such as two configs with one name, rejects both.
 
 ## CLI
 
@@ -190,7 +190,7 @@ pnpm specmint ./openapi.yaml --force   # read this spec instead of the config's 
 | `--timings` | Print how long each stage took |
 | `-w, --watch` | Generate again whenever the config or a local spec file changes |
 
-`--watch` generates once, then again about 200 ms after the config file or a local spec file is saved. After a successful run, a save that leaves a file's bytes as they were is ignored, and one that changes nothing in the parsed spec or config writes no files. A failed run prints its error and keeps watching, and any save of a watched file then retries, even with the same bytes. To check a URL or git spec again after a successful run, change the config's bytes or restart. A URL or git spec is not watched (the config still is), and neither are files a TS or JS config imports. `--force` applies to the first run only. Ctrl+C stops it.
+`--watch` generates once, then again about 200 ms after the config file or a local spec file is saved. After a successful run, a save that leaves a file's bytes as they were is ignored, and one that changes nothing in the parsed spec or config writes no files. A failed run prints its error and keeps watching, and any save of a watched file then retries, even with the same bytes. To check a URL or git spec again after a successful run, change the config's bytes or restart; saving another config's spec does not check it. A URL or git spec is not watched (the config still is), and neither are files a TS or JS config imports. In an array config, saving a spec regenerates only the configs that read it, and saving the config file regenerates all of them. `--force` applies to the first run only. Ctrl+C stops it.
 
 `specmint validate [input]` checks a spec without generating anything, like `kubb validate`. It reads the input argument (a file, URL or git input), or else the config's `input` (`-c` picks the config). It prints each spec problem to stderr as an error and exits 1 when there is any, or prints `specmint: <input> is valid` and exits 0; plugin warnings from the config's plugins (such as the ts plugin writing a boolean enum as an `as const` object) and notes are printed too, in the order generate prints them, and never change the exit code. Without a config there are no plugin warnings. It takes `-c` and `-l` (`silent` prints only the spec problems), and the Rust CLI takes the same flags:
 
@@ -202,7 +202,7 @@ pnpm specmint validate https://petstore3.swagger.io/api/v3/openapi.json
 Or add a script in the consuming app (`"generate-api": "specmint"`) and run
 `pnpm generate-api` / `yarn generate-api`.
 
-The Rust CLI, for development and benchmarks, takes the same flags after `generate`, except `-v` (it has `--version` at the top level) and with an extra `--write-schema <path>` that saves the fetched spec. It reads only `specmint.config.json`, which has the same shape as a TS config's default export:
+The Rust CLI, for development and benchmarks, takes the same flags after `generate`, except `-v` (it has `--version` at the top level) and with an extra `--write-schema <path>` that saves the fetched spec (an array config writes one file per name, such as `schema.pets.json` for `schema.json`). It reads only `specmint.config.json`, which has the same shape as a TS config's default export:
 
 ```bash
 cargo run -p specmint-cli -- generate --force --timings
