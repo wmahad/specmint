@@ -21,24 +21,38 @@ pub enum UnwatchedInput {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unwatched {
+    pub config: Option<String>,
+    pub reason: UnwatchedInput,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WatchTargets {
     pub files: Vec<PathBuf>,
-    pub unwatched_input: Option<UnwatchedInput>,
+    pub unwatched: Vec<Unwatched>,
     pub config_imports_unwatched: bool,
+    pub configs: Vec<Vec<PathBuf>>,
 }
 
 impl WatchTargets {
     pub fn announcement(&self) -> String {
         let mut lines = Vec::new();
-        match &self.unwatched_input {
-            Some(UnwatchedInput::NotLocal(input)) => lines.push(format!(
-                "specmint: {input} is not a local file, so only the config is watched"
-            )),
-            Some(UnwatchedInput::ConfigNotLoaded) => lines.push(
-                "specmint: the config can't be loaded, so the spec is not watched until it loads"
-                    .to_owned(),
-            ),
-            None => {}
+        for unwatched in &self.unwatched {
+            lines.push(match (&unwatched.config, &unwatched.reason) {
+                (None, UnwatchedInput::NotLocal(input)) => format!(
+                    "specmint: {input} is not a local file, so only the config is watched"
+                ),
+                (Some(name), UnwatchedInput::NotLocal(input)) => format!(
+                    "specmint: {name}: {input} is not a local file, so its spec is not watched"
+                ),
+                (None, UnwatchedInput::ConfigNotLoaded) => {
+                    "specmint: the config can't be loaded, so the spec is not watched until it loads"
+                        .to_owned()
+                }
+                (Some(name), UnwatchedInput::ConfigNotLoaded) => format!(
+                    "specmint: {name}: the config can't be loaded, so its spec is not watched until it loads"
+                ),
+            });
         }
         if self.config_imports_unwatched {
             let config = self
@@ -52,6 +66,28 @@ impl WatchTargets {
         }
         lines.push(format!("specmint: watching {}", shown(&self.files)));
         lines.join("\n")
+    }
+
+    pub fn affected(&self, changed: &[PathBuf]) -> Option<Vec<usize>> {
+        let changed: BTreeSet<PathBuf> =
+            changed.iter().filter_map(|path| watch_key(path)).collect();
+        let config = self.files.first().and_then(|config| watch_key(config));
+        if config.is_none_or(|config| changed.contains(&config)) {
+            return None;
+        }
+        Some(
+            self.configs
+                .iter()
+                .enumerate()
+                .filter(|(_, files)| {
+                    files
+                        .iter()
+                        .filter_map(|file| watch_key(file))
+                        .any(|file| changed.contains(&file))
+                })
+                .map(|(index, _)| index)
+                .collect(),
+        )
     }
 }
 
@@ -86,18 +122,44 @@ pub enum WatchEvent {
 pub fn watch_targets(config: &ConfigSource, input: Option<String>) -> WatchTargets {
     let mut targets = WatchTargets {
         files: vec![absolute(config.path())],
-        unwatched_input: None,
+        unwatched: Vec::new(),
         config_imports_unwatched: config.path().extension().is_none_or(|ext| ext != "json"),
+        configs: Vec::new(),
     };
-    match config.load(input) {
-        Ok(config) => match &config.input {
-            Input::Path(path) => targets.files.push(absolute(path)),
-            Input::Url(_) | Input::Git(_) => {
-                targets.unwatched_input = Some(UnwatchedInput::NotLocal(config.input.to_string()));
+    let entries = match config.entries(input.as_deref()) {
+        Ok(entries) => entries,
+        Err(_) => {
+            targets.unwatched.push(Unwatched {
+                config: None,
+                reason: UnwatchedInput::ConfigNotLoaded,
+            });
+            return targets;
+        }
+    };
+    let many = entries.len() > 1;
+    for entry in entries {
+        let name = if many { entry.name.clone() } else { None };
+        let mut files = Vec::new();
+        match entry.source.load(input.clone()) {
+            Ok(config) => match &config.input {
+                Input::Path(path) => files.push(absolute(path)),
+                Input::Url(_) | Input::Git(_) => targets.unwatched.push(Unwatched {
+                    config: name,
+                    reason: UnwatchedInput::NotLocal(config.input.to_string()),
+                }),
+                Input::Inline(_) | Input::Object(_) => {}
+            },
+            Err(_) => targets.unwatched.push(Unwatched {
+                config: name,
+                reason: UnwatchedInput::ConfigNotLoaded,
+            }),
+        }
+        for file in &files {
+            if !targets.files.contains(file) {
+                targets.files.push(file.clone());
             }
-            Input::Inline(_) | Input::Object(_) => {}
-        },
-        Err(_) => targets.unwatched_input = Some(UnwatchedInput::ConfigNotLoaded),
+        }
+        targets.configs.push(files);
     }
     targets
 }

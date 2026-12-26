@@ -156,6 +156,18 @@ URL inputs use ETag caching under `.cache/openapi/`. Auth via
 the config and the specmint version are unchanged and every plugin's files are
 still there (`--force` overrides).
 
+### Several configs, function configs and the API
+
+`defineConfig` also takes an array of configs, each with a unique `name`, generated in one run (also in `specmint.config.json`); their output folders must not overlap. A function receives the CLI options (`{ watch, logLevel, mode, plugins, force, input, config }`) and returns a config or an array, and a promise of either is awaited; these two only work in a JS or TS config.
+
+```ts
+import { createSpecmint } from "specmint";
+
+const { files, problems, warnings, notes, configs } = await createSpecmint(config, { root: process.cwd() }).build();
+```
+
+`build()` takes the same config forms (a function gets `watch: false`), resolves relative paths against `root`, and rejects with the message the CLI prints after `specmint: `.
+
 ## CLI
 
 ```bash

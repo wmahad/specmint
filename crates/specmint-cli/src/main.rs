@@ -7,7 +7,7 @@ use clap::{Parser, Subcommand};
 use tracing_subscriber::EnvFilter;
 
 use specmint::config::GenerateMode;
-use specmint::generate::{ConfigSource, GenerateOptions, LogLevel, generate};
+use specmint::generate::{ConfigEntry, ConfigSource, GenerateOptions, LogLevel, generate};
 use specmint::validate::{ValidateOptions, validate};
 use specmint::watch::{DEBOUNCE, WatchEvent, WatchTargets, Watcher, changed_line, watch_targets};
 
@@ -148,8 +148,13 @@ fn run() -> anyhow::Result<ExitCode> {
             if watch {
                 watch_and_generate(&args, force)
             } else {
-                generate_once(&args, force)?;
-                Ok(ExitCode::SUCCESS)
+                let entries = config_entries(&args)?;
+                let only: Vec<usize> = (0..entries.len()).collect();
+                Ok(if generate_entries(&args, &entries, &only, force) {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::FAILURE
+                })
             }
         }
         Commands::Validate {
@@ -160,34 +165,54 @@ fn run() -> anyhow::Result<ExitCode> {
             init_logging(log_level);
             let default_config = std::path::PathBuf::from("specmint.config.json");
             let config = config.or_else(|| default_config.exists().then_some(default_config));
-            let report = validate(ValidateOptions {
-                config: config.map(ConfigSource::Path),
-                input,
-                cache_dir_without_config: std::env::temp_dir().join("specmint-validate"),
-                plugins: specmint_plugins::builtin(),
-            })?;
-            if log_level.prints_more_than_errors() {
-                for finding in report.findings() {
-                    eprintln!("{finding}");
-                }
-            } else {
-                for problem in &report.problems {
-                    eprintln!("error: {problem}");
-                }
-            }
-            if report.is_valid() {
+            let entries = match config {
+                Some(config) => ConfigSource::Path(config)
+                    .entries(input.as_deref())?
+                    .into_iter()
+                    .map(Some)
+                    .collect(),
+                None => vec![None],
+            };
+            let named = entries.len() > 1;
+            let mut valid = true;
+            for entry in entries {
+                let prefix = match entry.as_ref().and_then(|entry| entry.name.as_deref()) {
+                    Some(name) if named => format!("{name}: "),
+                    _ => String::new(),
+                };
+                let report = validate(ValidateOptions {
+                    config: entry.map(|entry| entry.source),
+                    input: input.clone(),
+                    cache_dir_without_config: std::env::temp_dir().join("specmint-validate"),
+                    plugins: specmint_plugins::builtin(),
+                })?;
                 if log_level.prints_more_than_errors() {
-                    println!("specmint: {} is valid", report.input);
+                    for finding in report.findings() {
+                        eprintln!("{finding}");
+                    }
+                } else {
+                    for problem in &report.problems {
+                        eprintln!("error: {problem}");
+                    }
                 }
-                Ok(ExitCode::SUCCESS)
-            } else {
-                eprintln!(
-                    "specmint: {} has {} problem(s)",
-                    report.input,
-                    report.problems.len()
-                );
-                Ok(ExitCode::FAILURE)
+                if report.is_valid() {
+                    if log_level.prints_more_than_errors() {
+                        println!("specmint: {prefix}{} is valid", report.input);
+                    }
+                } else {
+                    valid = false;
+                    eprintln!(
+                        "specmint: {prefix}{} has {} problem(s)",
+                        report.input,
+                        report.problems.len()
+                    );
+                }
             }
+            Ok(if valid {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            })
         }
     }
 }
@@ -202,10 +227,55 @@ struct GenerateArgs {
     write_schema: Option<PathBuf>,
 }
 
-fn generate_once(args: &GenerateArgs, force: bool) -> anyhow::Result<()> {
+fn config_entries(args: &GenerateArgs) -> anyhow::Result<Vec<ConfigEntry>> {
+    Ok(ConfigSource::Path(args.config.clone()).entries(args.input.as_deref())?)
+}
+
+fn generate_entries(
+    args: &GenerateArgs,
+    entries: &[ConfigEntry],
+    only: &[usize],
+    force: bool,
+) -> bool {
+    let loud = args.log_level.prints_more_than_errors();
+    let named = entries.len() > 1;
+    let mut ok = true;
+    for &index in only {
+        let entry = &entries[index];
+        let name = entry.name.as_deref().filter(|_| named);
+        if let (true, Some(name)) = (loud, name) {
+            eprintln!("specmint: generating {name}");
+        }
+        if let Err(err) = generate_once(args, entry.source.clone(), force) {
+            match name {
+                Some(name) => print_error(&Named(name, err)),
+                None => print_error(&err),
+            }
+            ok = false;
+        }
+    }
+    ok
+}
+
+#[derive(Debug)]
+struct Named<'a>(&'a str, specmint::Error);
+
+impl std::fmt::Display for Named<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.0, self.1)
+    }
+}
+
+impl std::error::Error for Named<'_> {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        std::error::Error::source(&self.1)
+    }
+}
+
+fn generate_once(args: &GenerateArgs, config: ConfigSource, force: bool) -> specmint::Result<()> {
     let loud = args.log_level.prints_more_than_errors();
     let report = generate(GenerateOptions {
-        config: ConfigSource::Path(args.config.clone()),
+        config,
         input: args.input.clone(),
         mode: args.mode,
         plugins: specmint_plugins::builtin(),
@@ -252,20 +322,35 @@ fn watch_and_generate(args: &GenerateArgs, force: bool) -> anyhow::Result<ExitCo
     if let Err(err) = watcher.watch(std::slice::from_ref(&args.config)) {
         print_error(&err);
     }
+    let mut affected: Option<Vec<usize>> = None;
+    let mut entries: Vec<ConfigEntry> = Vec::new();
     loop {
         let targets = watch_targets(&ConfigSource::Path(args.config.clone()), args.input.clone());
         if let Err(err) = watcher.watch(&targets.files) {
             print_error(&err);
         }
-        if let Err(err) = generate_once(args, force) {
-            print_error(err.as_ref());
+        let ok = match affected.take() {
+            Some(only) => generate_entries(args, &entries, &only, force),
+            None => match config_entries(args) {
+                Ok(loaded) => {
+                    entries = loaded;
+                    let only: Vec<usize> = (0..entries.len()).collect();
+                    generate_entries(args, &entries, &only, force)
+                }
+                Err(err) => {
+                    entries.clear();
+                    print_error(err.as_ref());
+                    false
+                }
+            },
+        };
+        if !ok {
             watcher.run_failed();
         }
         force = false;
         if loud && announced.as_ref() != Some(&targets) {
             eprintln!("{}", targets.announcement());
         }
-        announced = Some(targets);
 
         let mut changed: BTreeSet<PathBuf> = BTreeSet::new();
         while changed.is_empty() {
@@ -282,10 +367,12 @@ fn watch_and_generate(args: &GenerateArgs, force: bool) -> anyhow::Result<ExitCo
                 Message::Watch(WatchEvent::Changed(files)) => changed.extend(files),
             }
         }
+        let changed: Vec<PathBuf> = changed.into_iter().collect();
         if loud {
-            let changed: Vec<PathBuf> = changed.into_iter().collect();
             eprintln!("{}", changed_line(&changed));
         }
+        affected = targets.affected(&changed).filter(|_| !entries.is_empty());
+        announced = Some(targets);
     }
 }
 

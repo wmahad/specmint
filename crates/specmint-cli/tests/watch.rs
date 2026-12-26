@@ -332,3 +332,43 @@ fn a_rerun_prints_problems_then_plugin_warnings_then_notes() {
         ]
     );
 }
+
+#[test]
+fn with_an_array_config_editing_one_spec_regenerates_only_that_config() {
+    let (dir, spec) = project();
+    std::fs::copy(&spec, dir.path().join("other.yaml")).unwrap();
+    std::fs::write(
+        dir.path().join("specmint.config.json"),
+        r#"[{"name":"pets","input":"spec.yaml","cache":{"dir":".cache"},"output":{"path":"gen/pets"},"plugins":{"ts":true}},{"name":"other","input":"other.yaml","cache":{"dir":".cache"},"output":{"path":"gen/other"},"plugins":{"ts":true}}]"#,
+    )
+    .unwrap();
+    let watch = Watch::start(dir.path(), &[]);
+
+    assert_eq!(
+        watch.until_watching(),
+        vec![
+            err("specmint: generating pets"),
+            out("gen/pets/types.ts"),
+            err("specmint: generating other"),
+            out("gen/other/types.ts"),
+            err("specmint: watching specmint.config.json, spec.yaml, other.yaml"),
+        ]
+    );
+    watch.quiet();
+
+    let original = std::fs::read_to_string(&spec).unwrap();
+    std::fs::write(
+        dir.path().join("other.yaml"),
+        original.replace("Pet", "Animal"),
+    )
+    .unwrap();
+    assert_eq!(
+        watch.until(|line| line == &out("gen/other/types.ts")),
+        vec![
+            err("specmint: other.yaml changed"),
+            err("specmint: generating other"),
+            out("gen/other/types.ts"),
+        ]
+    );
+    watch.quiet();
+}

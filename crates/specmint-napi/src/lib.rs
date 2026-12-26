@@ -214,6 +214,44 @@ pub fn watch_targets_js(options: WatchTargetsOptionsJs) -> WatchTargetsJs {
     }
 }
 
+#[napi(js_name = "watchAffected")]
+pub fn watch_affected(options: WatchTargetsOptionsJs, changed: Vec<String>) -> Option<Vec<u32>> {
+    let targets = watch_targets(
+        &config_source(options.config_path, options.config_json),
+        options.input,
+    );
+    let changed: Vec<std::path::PathBuf> = changed.into_iter().map(Into::into).collect();
+    targets.affected(&changed).map(|indices| {
+        indices
+            .into_iter()
+            .filter_map(|index| u32::try_from(index).ok())
+            .collect()
+    })
+}
+
+#[napi(object)]
+pub struct ConfigEntryJs {
+    pub name: Option<String>,
+    pub config_json: Option<String>,
+}
+
+#[napi(js_name = "configEntries")]
+pub fn config_entries(options: WatchTargetsOptionsJs) -> napi::Result<Vec<ConfigEntryJs>> {
+    let entries = config_source(options.config_path, options.config_json)
+        .entries(options.input.as_deref())
+        .map_err(to_napi_err)?;
+    Ok(entries
+        .into_iter()
+        .map(|entry| ConfigEntryJs {
+            name: entry.name,
+            config_json: match entry.source {
+                ConfigSource::Json { json, .. } => Some(json),
+                ConfigSource::Path(_) => None,
+            },
+        })
+        .collect())
+}
+
 #[napi(js_name = "watchChanged")]
 pub fn watch_changed(files: Vec<String>) -> String {
     let files: Vec<std::path::PathBuf> = files.into_iter().map(Into::into).collect();

@@ -258,3 +258,51 @@ test("a rerun prints spec problems, then plugin warnings, then notes", async (t)
     { out: path.join(dir, "gen", "zod.ts") },
   ]);
 });
+
+test("a function config receives watch: true", async (t) => {
+  const dir = project(
+    [
+      'import { writeFileSync } from "node:fs";',
+      "export default (cli) => {",
+      '  writeFileSync(new URL("./cli.json", import.meta.url), JSON.stringify(cli));',
+      '  return { input: "spec.yaml", cache: { dir: ".cache" }, output: { path: "gen" }, plugins: { ts: true } };',
+      "};",
+    ].join("\n"),
+    "specmint.config.mjs",
+  );
+  const watch = new Watch(dir);
+  t.after(() => watch.stop());
+  await watch.untilWatching();
+  assert.deepEqual(JSON.parse(readFileSync(path.join(dir, "cli.json"), "utf8")), {
+    watch: true,
+    logLevel: "info",
+    force: false,
+  });
+});
+
+test("with an array config, editing one spec regenerates only that config", async (t) => {
+  const dir = project([
+    { name: "pets", input: "spec.yaml", cache: { dir: ".cache" }, output: { path: "gen/pets" }, plugins: { ts: true } },
+    { name: "other", input: "other.yaml", cache: { dir: ".cache" }, output: { path: "gen/other" }, plugins: { ts: true } },
+  ]);
+  copyFileSync(tinySpec, path.join(dir, "other.yaml"));
+  const watch = new Watch(dir);
+  t.after(() => watch.stop());
+
+  assert.deepEqual(await watch.untilWatching(), [
+    { err: "specmint: generating pets" },
+    { out: path.join(dir, "gen", "pets", "types.ts") },
+    { err: "specmint: generating other" },
+    { out: path.join(dir, "gen", "other", "types.ts") },
+    { err: "specmint: watching specmint.config.json, spec.yaml, other.yaml" },
+  ]);
+  await watch.quiet();
+
+  writeFileSync(path.join(dir, "other.yaml"), readFileSync(tinySpec, "utf8").replaceAll("Pet", "Animal"));
+  assert.deepEqual(await watch.until((line) => "out" in line), [
+    { err: "specmint: other.yaml changed" },
+    { err: "specmint: generating other" },
+    { out: path.join(dir, "gen", "other", "types.ts") },
+  ]);
+  await watch.quiet();
+});

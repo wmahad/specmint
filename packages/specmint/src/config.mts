@@ -12,6 +12,20 @@ export type { ClientOptions, FakerOptions, MswOptions, TsOptions, ZodOptions };
 export type Filter = Omit<GeneratedFilter, "pattern"> & { pattern: string | RegExp };
 export type Config = Omit<GeneratedConfig, "include" | "exclude"> & { include?: Filter[]; exclude?: Filter[] };
 export type SpecmintConfig = Config;
+export type NamedConfig = Config & { name: string };
+export type Configs = Config | readonly NamedConfig[];
+export type MaybePromise<T> = T | Promise<T>;
+export type CLIOptions = {
+  config?: string;
+  input?: string;
+  watch: boolean;
+  logLevel: "silent" | "info" | "debug";
+  mode?: "full" | "types";
+  plugins?: string[];
+  force: boolean;
+};
+export type ConfigFunction = (cli: CLIOptions) => MaybePromise<Configs>;
+export type UserConfig = MaybePromise<Configs> | ConfigFunction;
 
 type PluginsOf<C> = C extends { plugins?: infer P } ? NonNullable<P> : {};
 
@@ -55,6 +69,15 @@ type WithDependencyError<C> = [PluginDependencyError<C>] extends [never]
   ? unknown
   : { plugins: { specmintError: PluginDependencyError<C> } };
 
-export function defineConfig<const C extends Config>(config: C & NoUnknownKeys<C> & WithDependencyError<C>): C {
+type Checked<C> = C extends readonly unknown[]
+  ? { [K in keyof C]: NoUnknownKeys<C[K]> & WithDependencyError<C[K]> }
+  : NoUnknownKeys<C> & WithDependencyError<C>;
+
+export function defineConfig<const R extends Configs>(
+  config: (cli: CLIOptions) => MaybePromise<R & Checked<R>>,
+): (cli: CLIOptions) => MaybePromise<R>;
+export function defineConfig(config: Promise<Configs>): Promise<Configs>;
+export function defineConfig<const C extends Configs>(config: C & Checked<C>): C;
+export function defineConfig(config: UserConfig): UserConfig {
   return config;
 }

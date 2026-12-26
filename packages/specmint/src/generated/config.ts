@@ -103,6 +103,7 @@ export type OneOfType = "union" | "xor";
 export type ClientReturnType = "full" | "data" | "plain";
 
 export interface Config {
+  name?: string;
   root?: string;
   input: Input;
   cache?: CacheConfig;
