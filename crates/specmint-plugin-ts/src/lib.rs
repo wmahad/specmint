@@ -15,7 +15,9 @@ use specmint::config::{
     CaseStyle, Config, OutputConfig, OverrideKind, OverrideMatch, PluginOutput,
 };
 use specmint::error::Result;
-use specmint::naming::{Naming, Override, OverrideSet, property_key, quote, to_case};
+use specmint::naming::{
+    Declaration, Naming, Override, OverrideSet, Scope, Slot, property_key, quote, to_case,
+};
 use specmint::plugin::{OutputFile, Plugin, PluginContext};
 
 pub struct TsPlugin;
@@ -249,6 +251,8 @@ pub enum EnumShape {
 
 const AS_CONST_TYPE_SUFFIX: &str = "Key";
 
+const GLOBALS_IN_TYPES: [&str; 2] = ["Blob", "Record"];
+
 pub struct SchemaTypeNames<'a> {
     pub naming: &'a Naming,
     styles: &'a TypeStyles,
@@ -424,14 +428,13 @@ pub struct OperationTypes<'a> {
 
 impl<'a> OperationTypes<'a> {
     pub fn new(naming: &Naming, spec: &'a ParsedSpec) -> Self {
-        let mut taken = TakenNames::default();
-        for schema_name in spec.schemas.keys() {
-            taken.reserve(naming.schema_type_name(schema_name));
-        }
         let operations = spec
             .operations
             .iter()
-            .map(|operation| OperationTypeNames::allocate(naming, operation, &mut taken))
+            .enumerate()
+            .map(|(index, operation)| {
+                OperationTypeNames::allocate(naming, index, operation, &spec.schemas)
+            })
             .collect();
         Self { operations }
     }
@@ -441,42 +444,46 @@ impl<'a> OperationTypes<'a> {
     }
 }
 
-#[derive(Default)]
-struct TakenNames {
-    names: indexmap::IndexSet<String>,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeName {
+    pub name: String,
+    pub base: String,
+    pub dedupe: String,
+    pub slot: Slot,
 }
 
-impl TakenNames {
-    fn reserve(&mut self, name: String) {
-        self.names.insert(name);
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Declares {
+    Type,
+    InlineEnum,
+}
+
+struct Allocator<'n> {
+    naming: &'n Naming,
+    index: usize,
+    declared: Vec<(TypeName, Declares)>,
+}
+
+impl Allocator<'_> {
+    fn declare(&mut self, part: String, base: String, declares: Declares) -> TypeName {
+        let slot = Slot::operation(self.index, part);
+        let dedupe = self.naming.dedupe(&slot);
+        let type_name = TypeName {
+            name: format!("{base}{dedupe}"),
+            base,
+            dedupe,
+            slot,
+        };
+        self.declared.push((type_name.clone(), declares));
+        type_name
     }
 
-    fn contains(&self, name: &str) -> bool {
-        self.names.contains(name)
+    fn assign(&mut self, part: impl Into<String>, base: String) -> String {
+        self.declare(part.into(), base, Declares::Type).name
     }
 
-    fn assign(&mut self, name: String) -> String {
-        self.assign_claiming(name, |candidate| vec![candidate.to_string()])
-    }
-
-    fn assign_enum(&mut self, name: String) -> String {
-        self.assign_claiming(name, |candidate| {
-            vec![candidate.to_string(), as_const_key_type_name(candidate)]
-        })
-    }
-
-    fn assign_claiming(&mut self, name: String, claims: impl Fn(&str) -> Vec<String>) -> String {
-        let mut candidate = name.clone();
-        let mut counter = 2;
-        while claims(&candidate)
-            .iter()
-            .any(|claimed| self.names.contains(claimed))
-        {
-            candidate = format!("{name}{counter}");
-            counter += 1;
-        }
-        self.names.extend(claims(&candidate));
-        candidate
+    fn assign_enum(&mut self, part: String, base: String) -> String {
+        self.declare(part, base, Declares::InlineEnum).name
     }
 }
 
@@ -515,6 +522,7 @@ struct ParamGroup {
 struct StatusType<'a> {
     code: &'a str,
     name: String,
+    type_name: TypeName,
     error_code: Option<String>,
     schema: &'a SchemaNode,
     variants: Vec<ContentVariant<'a>>,
@@ -545,14 +553,53 @@ pub struct OperationTypeNames<'a> {
     operation: &'a OperationNode,
     param_groups: Vec<ParamGroup>,
     statuses: Vec<StatusType<'a>>,
-    body: Option<String>,
+    body: Option<TypeName>,
     body_variants: Vec<ContentVariant<'a>>,
-    success_alias: Option<String>,
-    options: String,
-    responses: String,
+    success_alias: Option<TypeName>,
+    declared: Vec<(TypeName, Declares)>,
+    options: TypeName,
+    responses: TypeName,
 }
 
 impl<'a> OperationTypeNames<'a> {
+    fn inline_enum_values(&self) -> IndexMap<&str, Vec<EnumValue>> {
+        let mut values = IndexMap::new();
+        let headers = self
+            .statuses
+            .iter()
+            .filter_map(|status| status.headers.as_ref())
+            .flat_map(|headers| {
+                headers
+                    .headers
+                    .iter()
+                    .map(move |parameter| (&headers.group, parameter))
+            });
+        let params = self.param_groups.iter().flat_map(|group| {
+            self.operation
+                .parameters
+                .iter()
+                .filter(move |p| p.location == group.location)
+                .map(move |parameter| (group, parameter))
+        });
+        for (group, parameter) in params.chain(headers) {
+            if let (Some(name), Some(found)) = (
+                group.enums.get(&parameter.name),
+                enum_values_of(&parameter.schema),
+            ) {
+                values.insert(name.as_str(), found.to_vec());
+            }
+        }
+        for status in &self.statuses {
+            if let (Some(name), Some(found)) = (
+                status.error_code.as_deref(),
+                collect_error_code_values(status.schema),
+            ) {
+                values.insert(name, found);
+            }
+        }
+        values
+    }
+
     fn inline_enums(&self) -> Vec<(EnumSubject, Vec<EnumValue>)> {
         let operation = &self.operation.operation_id;
         let params = self.param_groups.iter().flat_map(|group| {
@@ -585,7 +632,17 @@ impl<'a> OperationTypeNames<'a> {
         params.chain(error_codes).collect()
     }
 
-    fn allocate(naming: &Naming, operation: &'a OperationNode, taken: &mut TakenNames) -> Self {
+    fn allocate(
+        naming: &Naming,
+        index: usize,
+        operation: &'a OperationNode,
+        schemas: &IndexMap<String, SchemaNode>,
+    ) -> Self {
+        let mut taken = Allocator {
+            naming,
+            index,
+            declared: Vec::new(),
+        };
         let base = naming.operation_type_base(&operation.operation_id);
         let mut param_groups = Vec::new();
         for location in PARAM_GROUPS {
@@ -597,8 +654,10 @@ impl<'a> OperationTypeNames<'a> {
             if params.is_empty() {
                 continue;
             }
-            let name = taken.assign(format!("{base}{}", param_group_suffix(location)));
-            let enums = param_enum_names(&name, params.iter().copied(), taken);
+            let suffix = param_group_suffix(location);
+            let kind = format!("{} parameter", options_key(location));
+            let name = taken.assign(format!("{kind} type"), format!("{base}{suffix}"));
+            let enums = param_enum_names(&name, &kind, params.iter().copied(), &mut taken);
             param_groups.push(ParamGroup {
                 location,
                 required: params_required(location, params.iter().copied()),
@@ -610,36 +669,63 @@ impl<'a> OperationTypeNames<'a> {
             .responses
             .iter()
             .map(|(code, schema)| {
-                let name = taken.assign(format!("{base}Status{}", naming.status_code_name(code)));
-                let error_code = collect_error_code_values(schema)
-                    .map(|_| taken.assign_enum(format!("{name}ErrorCode")));
-                (code.as_str(), schema, name, error_code)
+                let type_name = taken.declare(
+                    format!("status {code} response type"),
+                    format!("{base}Status{}", naming.status_code_name(code)),
+                    Declares::Type,
+                );
+                let error_code = collect_error_code_values(schema).map(|_| {
+                    taken.assign_enum(
+                        format!("status {code} error code enum"),
+                        format!("{}ErrorCode", type_name.name),
+                    )
+                });
+                (code.as_str(), schema, type_name, error_code)
             })
             .collect::<Vec<_>>();
-        let body = operation
-            .request_body
-            .as_ref()
-            .map(|_| taken.assign(format!("{base}Body")));
-        let has_success = operation.responses.keys().any(|code| code.starts_with('2'));
-        let alias = format!("{base}Response");
-        let success_alias = if !has_success
-            || (taken.contains(&alias) && responses_reference(naming, operation, &alias))
-        {
-            None
-        } else {
-            Some(taken.assign(alias))
-        };
+        let body = operation.request_body.as_ref().map(|_| {
+            taken.declare(
+                "request body type".to_string(),
+                format!("{base}Body"),
+                Declares::Type,
+            )
+        });
+        let success_alias = operation
+            .responses
+            .iter()
+            .find(|(code, _)| code.starts_with('2'))
+            .filter(|(_, schema)| {
+                !matches!(
+                    schema,
+                    SchemaNode::Ref { name }
+                        if schemas.contains_key(name)
+                            && naming.schema_type_name(name) == format!("{base}Response")
+                )
+            })
+            .map(|_| {
+                taken.declare(
+                    "success response type".to_string(),
+                    format!("{base}Response"),
+                    Declares::Type,
+                )
+            });
         let status_variants = named_statuses
             .iter()
-            .map(|(code, _, name, _)| {
+            .map(|(code, _, type_name, _)| {
+                let part_of = format!("status {code} response");
                 let content = operation
                     .response_content
                     .get(*code)
                     .map(Vec::as_slice)
                     .unwrap_or_default();
-                content_variants(content.iter(), name, naming, taken, |content, schema| {
-                    response_body_shape(&content.media_type(), schema)
-                })
+                let name = &type_name.name;
+                content_variants(
+                    content.iter(),
+                    (name, &part_of),
+                    naming,
+                    &mut taken,
+                    |content, schema| response_body_shape(&content.media_type(), schema),
+                )
             })
             .collect::<Vec<_>>();
         let mut header_sets: Vec<(&'a [ParameterNode], String)> = Vec::new();
@@ -650,10 +736,10 @@ impl<'a> OperationTypeNames<'a> {
                     .response_headers
                     .get(*code)
                     .filter(|headers| !headers.is_empty())?;
-                let name = taken.assign(format!(
-                    "{base}Status{}Headers",
-                    naming.status_code_name(code)
-                ));
+                let name = taken.assign(
+                    format!("status {code} headers type"),
+                    format!("{base}Status{}Headers", naming.status_code_name(code)),
+                );
                 let alias_of = header_sets
                     .iter()
                     .find(|(seen, _)| *seen == headers.as_slice())
@@ -662,7 +748,12 @@ impl<'a> OperationTypeNames<'a> {
                     IndexMap::new()
                 } else {
                     header_sets.push((headers, name.clone()));
-                    param_enum_names(&name, headers.iter(), taken)
+                    param_enum_names(
+                        &name,
+                        &format!("status {code} header"),
+                        headers.iter(),
+                        &mut taken,
+                    )
                 };
                 Some(ResponseHeaders {
                     headers,
@@ -681,9 +772,10 @@ impl<'a> OperationTypeNames<'a> {
             .zip(status_variants)
             .zip(status_headers)
             .map(
-                |(((code, schema, name, error_code), variants), headers)| StatusType {
+                |(((code, schema, type_name, error_code), variants), headers)| StatusType {
                     code,
-                    name,
+                    name: type_name.name.clone(),
+                    type_name,
                     error_code,
                     schema,
                     variants,
@@ -694,15 +786,23 @@ impl<'a> OperationTypeNames<'a> {
         let body_variants = match &body {
             Some(body_name) => content_variants(
                 operation.request_content.iter(),
-                body_name,
+                (&body_name.name, "request body"),
                 naming,
-                taken,
+                &mut taken,
                 |_, schema| BodyShape::Schema(schema),
             ),
             None => Vec::new(),
         };
-        let options = taken.assign(format!("{base}Options"));
-        let responses = taken.assign(format!("{base}Responses"));
+        let options = taken.declare(
+            "options type".to_string(),
+            format!("{base}Options"),
+            Declares::Type,
+        );
+        let responses = taken.declare(
+            "responses type".to_string(),
+            format!("{base}Responses"),
+            Declares::Type,
+        );
         Self {
             operation,
             param_groups,
@@ -710,6 +810,7 @@ impl<'a> OperationTypeNames<'a> {
             body,
             body_variants,
             success_alias,
+            declared: taken.declared,
             options,
             responses,
         }
@@ -741,7 +842,17 @@ impl<'a> OperationTypeNames<'a> {
     }
 
     pub fn success_alias(&self) -> Option<&str> {
-        self.success_alias.as_deref()
+        self.success_alias_name().map(|alias| alias.name.as_str())
+    }
+
+    pub fn success_alias_name(&self) -> Option<&TypeName> {
+        self.success_alias.as_ref()
+    }
+
+    pub fn status_names(&self) -> impl Iterator<Item = (&'a str, &TypeName, &'a SchemaNode)> + '_ {
+        self.statuses
+            .iter()
+            .map(|status| (status.code, &status.type_name, status.schema))
     }
 
     pub fn success_data_type(&self) -> Option<&str> {
@@ -750,7 +861,11 @@ impl<'a> OperationTypeNames<'a> {
     }
 
     pub fn body(&self) -> Option<&str> {
-        self.body.as_deref()
+        self.body_name().map(|body| body.name.as_str())
+    }
+
+    pub fn body_name(&self) -> Option<&TypeName> {
+        self.body.as_ref()
     }
 
     pub fn params(&self, location: ParameterLocation) -> Option<&str> {
@@ -767,10 +882,18 @@ impl<'a> OperationTypeNames<'a> {
     }
 
     pub fn options(&self) -> &str {
-        &self.options
+        &self.options.name
     }
 
     pub fn responses(&self) -> &str {
+        &self.responses.name
+    }
+
+    pub fn options_name(&self) -> &TypeName {
+        &self.options
+    }
+
+    pub fn responses_name(&self) -> &TypeName {
         &self.responses
     }
 
@@ -785,14 +908,16 @@ impl<'a> OperationTypeNames<'a> {
 
 fn param_enum_names<'p>(
     group_name: &str,
+    group_part: &str,
     params: impl Iterator<Item = &'p ParameterNode>,
-    taken: &mut TakenNames,
+    taken: &mut Allocator<'_>,
 ) -> IndexMap<String, String> {
     params
         .filter(|p| enum_values_of(&p.schema).is_some())
         .map(|p| {
             let enum_name = format!("{group_name}{}", to_case(&p.name, CaseStyle::PascalCase));
-            (p.name.clone(), taken.assign_enum(enum_name))
+            let part = format!("`{}` {group_part} enum", p.name);
+            (p.name.clone(), taken.assign_enum(part, enum_name))
         })
         .collect()
 }
@@ -806,9 +931,9 @@ fn params_required<'p>(
 
 fn content_variants<'a>(
     content: impl IntoIterator<Item = &'a MediaContent>,
-    base_name: &str,
+    (base_name, part_of): (&str, &str),
     naming: &Naming,
-    taken: &mut TakenNames,
+    taken: &mut Allocator<'_>,
     shape: impl Fn(&'a MediaContent, &'a SchemaNode) -> BodyShape<'a>,
 ) -> Vec<ContentVariant<'a>> {
     let with_schema: Vec<_> = content
@@ -818,23 +943,16 @@ fn content_variants<'a>(
     if with_schema.len() < 2 {
         return Vec::new();
     }
-    let mut used: Vec<String> = Vec::new();
     with_schema
         .into_iter()
         .map(|(content, schema)| {
             let media_type = content.media_type();
             let suffix = naming.content_type_name(&media_type);
-            let mut candidate = format!("{base_name}{suffix}");
-            let mut counter = 2;
-            while used.contains(&candidate) {
-                candidate = format!("{base_name}{suffix}{counter}");
-                counter += 1;
-            }
-            used.push(candidate.clone());
+            let part = format!("`{}` {part_of} type", content.content_type);
             ContentVariant {
                 media_type,
                 content_type: &content.content_type,
-                name: taken.assign(candidate),
+                name: taken.assign(part, format!("{base_name}{suffix}")),
                 shape: shape(content, schema),
             }
         })
@@ -894,14 +1012,6 @@ fn response_body_shape<'a>(media_type: &MediaType, schema: &'a SchemaNode) -> Bo
     }
 }
 
-fn responses_reference(naming: &Naming, operation: &OperationNode, type_name: &str) -> bool {
-    operation.responses.values().any(|schema| {
-        specmint::cycles::collect_refs(schema)
-            .iter()
-            .any(|name| naming.schema_type_name(name) == type_name)
-    })
-}
-
 impl Plugin for TsPlugin {
     fn name(&self) -> &'static str {
         "ts"
@@ -919,6 +1029,49 @@ impl Plugin for TsPlugin {
         Ok(vec![PathBuf::from(
             TsOptions::from_config(config)?.output.path,
         )])
+    }
+
+    fn declared_names(&self, ctx: &PluginContext<'_>) -> Result<Vec<Declaration>> {
+        let options = TsOptions::from_config(ctx.config)?;
+        let styles = options.styles()?;
+        let schema_types = SchemaTypeNames::new(ctx.naming, &styles, &ctx.spec.schemas);
+        let scope = Scope::File(options.output.path.clone());
+        let mut declarations = Vec::new();
+        let mut declare = |name: String, slot: &Slot| {
+            declarations.push(Declaration::new(scope.clone(), name, slot.clone()));
+        };
+        for global in GLOBALS_IN_TYPES {
+            declare(global.to_string(), &Slot::Reserved);
+        }
+        for (name, schema) in &ctx.spec.schemas {
+            let slot = Slot::Schema(name.clone());
+            let type_name = ctx.naming.schema_type_name(name);
+            if styles.enum_shape(name, schema) == Some(EnumShape::AsConstObject) {
+                declare(ctx.naming.enum_object_name(&type_name), &slot);
+                declare(schema_types.reference_type_name(name), &slot);
+            } else {
+                declare(type_name, &slot);
+            }
+        }
+        for operation in OperationTypes::new(ctx.naming, ctx.spec).iter() {
+            let values: IndexMap<&str, Vec<EnumValue>> = operation.inline_enum_values();
+            for (type_name, declares) in &operation.declared {
+                let shape = values
+                    .get(type_name.name.as_str())
+                    .filter(|_| *declares == Declares::InlineEnum)
+                    .map(|values| styles.inline_enum_shape(values));
+                if shape == Some(EnumShape::AsConstObject) {
+                    declare(
+                        ctx.naming.enum_object_name(&type_name.name),
+                        &type_name.slot,
+                    );
+                    declare(as_const_key_type_name(&type_name.name), &type_name.slot);
+                } else {
+                    declare(type_name.name.clone(), &type_name.slot);
+                }
+            }
+        }
+        Ok(declarations)
     }
 
     fn warnings(&self, ctx: &PluginContext<'_>, _selected: &[&str]) -> Result<Vec<String>> {

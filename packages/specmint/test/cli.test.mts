@@ -306,3 +306,24 @@ test("validate without a config has no plugin warnings", () => {
   const { code, stderr } = run(dir, "validate", path.join(fixtures, "flags.openapi.yaml"));
   assert.deepEqual([code, stderr.trim()], [0, flagNote]);
 });
+
+test("validate reports schema names that collide as spec problems, as generate warns about them", () => {
+  const dir = project();
+  copyFileSync(path.join(fixtures, "colliding-names.openapi.yaml"), path.join(dir, "settings", "spec.yaml"));
+  const collision = 'schemas `Date` and `_Date` both name the identifier `_Date`; `_Date` is emitted as `_Date_2` (at components.schemas["_Date"])';
+
+  const checked = run(dir, "validate", "-c", "settings/specmint.config.json");
+  assert.equal(checked.code, 1);
+  assert.deepEqual(checked.stderr.trim().split("\n"), [
+    `error: ${collision}`,
+    `specmint: ${path.join(dir, "settings", "spec.yaml")} has 1 problem(s)`,
+  ]);
+
+  const alone = run(dir, "validate", path.join(dir, "settings", "spec.yaml"));
+  assert.equal(alone.code, 1);
+  assert.equal(alone.stderr.trim().split("\n")[0], `error: ${collision}`);
+
+  const generated = run(dir, "-c", "settings/specmint.config.json", "--force");
+  assert.equal(generated.code, 0, generated.stderr);
+  assert.equal(generated.stderr.trim(), `warning: ${collision}`);
+});

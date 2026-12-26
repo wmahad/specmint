@@ -12,6 +12,6 @@ The client plugin writes a small fetch runtime into `.specmint/` at the root of 
 - A success is any `2xx` response. When the spec declares none, `default` types `data`, and without a `default` it is `unknown`.
 - A `baseURL` containing `${…}` is written as a template literal, as kubb does.
 - A GET request has no body with `fetch`, so a run warns about a GET operation that declares one.
-- The barrel re-exports the runtime, so `client`, `createClient` and `isResponseError` import from the same place as the functions. A function whose name equals a runtime import imports that runtime value under a `specmint` prefix. A function name that is `index`, which the barrel file takes, or already used gets a number and a warning.
+- The barrel re-exports the runtime, so `client`, `createClient` and `isResponseError` import from the same place as the functions. A function name that is `index`, which the barrel file takes, that the runtime already exports from the barrel, or that is already used gets a `_2` suffix and a spec problem (ADR 0003).
 - Runtime files carry the import extension like every other generated file, so the output runs in Node with type stripping when `output.extension` is `.ts`.
 - A run reports each operation the client skips as its own warning.

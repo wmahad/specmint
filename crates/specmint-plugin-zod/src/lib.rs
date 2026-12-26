@@ -16,7 +16,8 @@ use specmint::config::{
 use specmint::cycles::{CycleKind, Cycles, collect_refs};
 use specmint::error::Result;
 use specmint::naming::{
-    Naming, apply_affix_rule, apply_affix_rule_with_suffix, property_key, quote, regex_literal,
+    Declaration, Naming, Scope, Slot, apply_affix_rule, apply_affix_rule_with_suffix, property_key,
+    quote, regex_literal,
 };
 use specmint::plugin::{OutputFile, Plugin, PluginContext};
 use specmint_plugin_ts::{EnumShape, SchemaTypeNames, TsOptions, TsPlugin};
@@ -117,6 +118,8 @@ fn default_output() -> PluginOutput {
     PluginOutput::new("zod.ts")
 }
 
+const RESERVED_NAMES: [&str; 4] = ["z", "Blob", "Record", "RegExp"];
+
 const ZOD_PACKAGE_PATHS: [&str; 2] = ["zod", "zod/mini"];
 
 fn default_import_path() -> String {
@@ -192,6 +195,31 @@ impl Plugin for ZodPlugin {
 
     fn check_options(&self, config: &Config) -> Result<()> {
         ZodOptions::from_config(config).map(|_| ())
+    }
+
+    fn declared_names(&self, ctx: &PluginContext<'_>) -> Result<Vec<Declaration>> {
+        let options = ZodOptions::from_config(ctx.config)?;
+        let scope = Scope::File(options.output.path.clone());
+        let mut declarations: Vec<Declaration> = RESERVED_NAMES
+            .iter()
+            .map(|name| Declaration::new(scope.clone(), *name, Slot::Reserved))
+            .collect();
+        for name in ctx.spec.schemas.keys() {
+            let slot = Slot::Schema(name.clone());
+            declarations.push(Declaration::new(
+                scope.clone(),
+                options.schema_name_for(ctx.naming, name),
+                slot.clone(),
+            ));
+            if options.inferred {
+                declarations.push(Declaration::new(
+                    scope.clone(),
+                    inferred_type_name(&ctx.naming.schema_value_name(name)),
+                    slot,
+                ));
+            }
+        }
+        Ok(declarations)
     }
 
     fn output_files(&self, config: &Config) -> Result<Vec<PathBuf>> {

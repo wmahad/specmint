@@ -1,8 +1,9 @@
 use specmint::adapter::{ParameterLocation, ParsedSpec, parse_openapi};
 use specmint::config::NamingConfig;
 use specmint::naming::Naming;
+use specmint::plugin::{Plugin, naming_for};
 use specmint_plugin_faker::FakerOptions;
-use specmint_plugin_ts::{OperationTypeNames, OperationTypes, TsOptions};
+use specmint_plugin_ts::{OperationTypeNames, OperationTypes, TsOptions, TsPlugin};
 
 fn names_of<'t, 'a>(
     types: &'t OperationTypes<'a>,
@@ -74,6 +75,11 @@ fn spec() -> ParsedSpec {
 
 fn default_naming() -> Naming {
     Naming::new(NamingConfig::default()).unwrap()
+}
+
+fn resolved_naming(spec: &ParsedSpec) -> Naming {
+    let config = specmint::testing::config(serde_json::json!({ "plugins": { "ts": true } }));
+    naming_for([&TsPlugin as &dyn Plugin], &config, spec).unwrap()
 }
 
 #[test]
@@ -150,7 +156,7 @@ fn an_operation_rename_changes_every_name() {
 #[test]
 fn a_success_alias_named_like_the_schema_its_response_references_is_left_out() {
     let spec = parse_openapi(COLLIDING_SPEC.as_bytes()).unwrap();
-    let naming = default_naming();
+    let naming = resolved_naming(&spec);
     let types = OperationTypes::new(&naming, &spec);
     let names = names_of(&types, "getThing");
 
@@ -161,13 +167,13 @@ fn a_success_alias_named_like_the_schema_its_response_references_is_left_out() {
 #[test]
 fn an_operation_type_named_like_an_unrelated_schema_gets_a_number_as_kubb_renames_it() {
     let spec = parse_openapi(COLLIDING_SPEC.as_bytes()).unwrap();
-    let naming = default_naming();
+    let naming = resolved_naming(&spec);
     let types = OperationTypes::new(&naming, &spec);
     let names = names_of(&types, "addThing");
 
-    assert_eq!(names.body(), Some("AddThingBody2"));
-    assert_eq!(names.success_alias(), Some("AddThingResponse2"));
-    assert_eq!(names.success_data_type(), Some("AddThingResponse2"));
+    assert_eq!(names.body(), Some("AddThingBody_2"));
+    assert_eq!(names.success_alias(), Some("AddThingResponse_2"));
+    assert_eq!(names.success_data_type(), Some("AddThingResponse_2"));
 }
 
 #[test]
