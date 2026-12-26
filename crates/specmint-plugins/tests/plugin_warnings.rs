@@ -49,6 +49,7 @@ fn run(spec: &str, plugins: serde_json::Value, filter: Option<&[&str]>) -> Gener
         plugin_filter: filter.map(|names| names.iter().map(|name| name.to_string()).collect()),
         force: true,
         write_schema: None,
+        dry_run: false,
     })
     .unwrap()
 }
@@ -169,6 +170,7 @@ fn validate_shows_the_plugin_warnings_generate_shows_and_still_passes() {
         plugin_filter: None,
         force: true,
         write_schema: None,
+        dry_run: false,
     })
     .unwrap();
 

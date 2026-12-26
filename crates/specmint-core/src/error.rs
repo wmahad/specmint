@@ -3,6 +3,8 @@ use std::path::PathBuf;
 use serde::Deserialize;
 use thiserror::Error;
 
+use crate::generate::GenerateReport;
+
 #[derive(Debug, Error)]
 pub enum Error {
     #[error(transparent)]
@@ -19,6 +21,12 @@ pub enum Error {
 
     #[error("watch: {0}")]
     Watch(String),
+
+    #[error("{message}")]
+    Pass {
+        message: String,
+        report: Box<GenerateReport>,
+    },
 
     #[error("plugin[{plugin}]: {message}")]
     Plugin {

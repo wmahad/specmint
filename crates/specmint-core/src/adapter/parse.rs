@@ -260,6 +260,36 @@ impl<'a> ComponentLookup<'a> {
         resolve_ref_or(entry, |r| self.security_scheme(r))
     }
 
+    fn example(&self, reference: &str) -> Option<&openapiv3::Example> {
+        let name = component_ref_name(reference, "examples")?;
+        let entry = self.components?.examples.get(name)?;
+        resolve_ref_or(entry, |r| self.example(r))
+    }
+
+    fn schema(&self, reference: &str) -> Option<&Schema> {
+        let name = component_ref_name(reference, "schemas")?;
+        let entry = self.components?.schemas.get(name)?;
+        resolve_ref_or(entry, |r| self.schema(r))
+    }
+
+    fn schema_example(&self, schema: &ReferenceOr<Schema>) -> Option<Value> {
+        let schema = match schema {
+            ReferenceOr::Item(schema) => Some(schema),
+            ReferenceOr::Reference { reference } => self.schema(reference),
+        };
+        schema?.schema_data.example.clone()
+    }
+
+    fn resolve_example<'e>(
+        &'e self,
+        example: &'e ReferenceOr<openapiv3::Example>,
+    ) -> Option<&'e openapiv3::Example> {
+        match example {
+            ReferenceOr::Item(example) => Some(example),
+            ReferenceOr::Reference { reference } => self.example(reference),
+        }
+    }
+
     fn response(&self, reference: &str) -> Option<&openapiv3::Response> {
         let name = component_ref_name(reference, "responses")?;
         let entry = self.components?.responses.get(name)?;
@@ -559,7 +589,7 @@ fn convert_operation(
     };
     let request_body_required = body.is_some_and(|body| body.required);
     let request_content = match body {
-        Some(body) => media_contents(&body.content, &format!("{operation_id}Request"))?,
+        Some(body) => media_contents(&body.content, &format!("{operation_id}Request"), components)?,
         None => Vec::new(),
     };
     let request_body = default_content(&request_content).and_then(|content| content.schema.clone());
@@ -590,7 +620,7 @@ fn convert_operation(
         };
         responses.insert(code_key.clone(), response_schema(resolved, &hint_name)?);
         if let Some(resp) = resolved {
-            let content = media_contents(&resp.content, &hint_name)?;
+            let content = media_contents(&resp.content, &hint_name, components)?;
             if !content.is_empty() {
                 response_content.insert(code_key.clone(), content);
             }
@@ -737,9 +767,88 @@ fn response_schema(resolved: Option<&openapiv3::Response>, hint_name: &str) -> R
     }
 }
 
+fn example_values(
+    inline: Option<&Value>,
+    examples: &IndexMap<String, ReferenceOr<openapiv3::Example>>,
+    format: &ParameterSchemaOrContent,
+    components: &ComponentLookup<'_>,
+) -> Vec<Value> {
+    let named = |examples: &IndexMap<String, ReferenceOr<openapiv3::Example>>| {
+        examples
+            .values()
+            .filter_map(|example| components.resolve_example(example))
+            .filter_map(|example| example.value.clone())
+            .collect::<Vec<_>>()
+    };
+    let mut values: Vec<Value> = inline.cloned().into_iter().collect();
+    values.extend(named(examples));
+    match format {
+        ParameterSchemaOrContent::Schema(schema) => {
+            values.extend(components.schema_example(schema));
+        }
+        ParameterSchemaOrContent::Content(content) => {
+            for media in content.values() {
+                values.extend(media.example.clone());
+                values.extend(named(&media.examples));
+                values.extend(
+                    media
+                        .schema
+                        .as_ref()
+                        .and_then(|schema| components.schema_example(schema)),
+                );
+            }
+        }
+    }
+    values
+}
+
+fn external_example_urls(
+    examples: &IndexMap<String, ReferenceOr<openapiv3::Example>>,
+    format: &ParameterSchemaOrContent,
+    components: &ComponentLookup<'_>,
+) -> Vec<String> {
+    let content = match format {
+        ParameterSchemaOrContent::Content(content) => Some(content),
+        ParameterSchemaOrContent::Schema(_) => None,
+    };
+    std::iter::once(examples)
+        .chain(
+            content
+                .into_iter()
+                .flatten()
+                .map(|(_, media)| &media.examples),
+        )
+        .flat_map(IndexMap::values)
+        .filter_map(|example| components.resolve_example(example))
+        .filter(|example| example.value.is_none())
+        .filter_map(|example| example.external_value.clone())
+        .collect()
+}
+
+fn media_examples(
+    media: &openapiv3::MediaType,
+    components: &ComponentLookup<'_>,
+) -> Vec<MediaExample> {
+    let inline = media.example.clone().map(|value| MediaExample {
+        name: None,
+        value: Some(value),
+        external_value: None,
+    });
+    let named = media.examples.iter().filter_map(|(name, example)| {
+        let example = components.resolve_example(example)?;
+        Some(MediaExample {
+            name: Some(name.clone()),
+            value: example.value.clone(),
+            external_value: example.external_value.clone(),
+        })
+    });
+    inline.into_iter().chain(named).collect()
+}
+
 fn media_contents(
     content: &IndexMap<String, openapiv3::MediaType>,
     hint_name: &str,
+    components: &ComponentLookup<'_>,
 ) -> Result<Vec<MediaContent>> {
     content
         .iter()
@@ -756,6 +865,11 @@ fn media_contents(
                     .iter()
                     .map(|(property, encoding)| (property.clone(), body_encoding(encoding)))
                     .collect(),
+                examples: media_examples(media, components),
+                schema_example: media
+                    .schema
+                    .as_ref()
+                    .and_then(|schema| components.schema_example(schema)),
             })
         })
         .collect()
@@ -787,6 +901,13 @@ fn convert_response_headers(
             explode: None,
             allow_reserved: false,
             content_type: parameter_content_type(&header.format),
+            examples: example_values(
+                header.example.as_ref(),
+                &header.examples,
+                &header.format,
+                components,
+            ),
+            external_examples: external_example_urls(&header.examples, &header.format, components),
         });
     }
     Ok(out)
@@ -861,6 +982,13 @@ fn convert_parameter(
         explode: data.explode,
         allow_reserved,
         content_type: parameter_content_type(&data.format),
+        examples: example_values(
+            data.example.as_ref(),
+            &data.examples,
+            &data.format,
+            components,
+        ),
+        external_examples: external_example_urls(&data.examples, &data.format, components),
     }))
 }
 

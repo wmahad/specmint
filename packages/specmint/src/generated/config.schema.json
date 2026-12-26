@@ -2,6 +2,10 @@
   "type": "object",
   "additionalProperties": false,
   "properties": {
+    "name": {
+      "type": "string",
+      "default": null
+    },
     "root": {
       "type": "string",
       "default": null
@@ -160,6 +164,21 @@
         },
         "extension": {
           "$ref": "#/$defs/ExtensionMap"
+        },
+        "format": {
+          "$ref": "#/$defs/FormatSetting"
+        },
+        "lint": {
+          "$ref": "#/$defs/LintSetting"
+        },
+        "postGenerate": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PostGenerateCommand"
+          }
+        },
+        "barrel": {
+          "$ref": "#/$defs/RootBarrel"
         }
       },
       "required": [
@@ -190,6 +209,84 @@
         ".ts"
       ],
       "default": ""
+    },
+    "FormatSetting": {
+      "enum": [
+        "auto",
+        "prettier",
+        "biome",
+        "oxfmt",
+        "bun",
+        false
+      ],
+      "default": false
+    },
+    "LintSetting": {
+      "enum": [
+        "auto",
+        "eslint",
+        "biome",
+        "oxlint",
+        "bun",
+        false
+      ],
+      "default": false
+    },
+    "PostGenerateCommand": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/NamedCommand"
+        }
+      ]
+    },
+    "NamedCommand": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "default": null
+        },
+        "command": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "command"
+      ]
+    },
+    "RootBarrel": {
+      "anyOf": [
+        {
+          "const": false
+        },
+        {
+          "$ref": "#/$defs/RootBarrelOptions"
+        }
+      ],
+      "default": false
+    },
+    "RootBarrelOptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/BarrelType"
+        }
+      },
+      "required": [
+        "type"
+      ]
+    },
+    "BarrelType": {
+      "type": "string",
+      "enum": [
+        "named",
+        "all"
+      ]
     },
     "AdapterConfig": {
       "type": "object",
@@ -469,10 +566,43 @@
         "footer": {
           "type": "string",
           "default": null
+        },
+        "barrel": {
+          "$ref": "#/$defs/PluginBarrel"
         }
       },
       "required": [
         "path"
+      ]
+    },
+    "PluginBarrel": {
+      "anyOf": [
+        {
+          "const": false
+        },
+        {
+          "$ref": "#/$defs/PluginBarrelOptions"
+        }
+      ]
+    },
+    "PluginBarrelOptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/BarrelType"
+        },
+        "nested": {
+          "type": "boolean",
+          "default": false
+        },
+        "namespace": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "type"
       ]
     },
     "EnumOptions": {
@@ -585,13 +715,23 @@
           "$ref": "#/$defs/PluginOutput"
         },
         "seed": {
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0,
+          "$ref": "#/$defs/FakerSeed",
           "default": 2
         },
         "locale": {
           "$ref": "#/$defs/FakerLocale"
+        },
+        "typeMode": {
+          "$ref": "#/$defs/TypeMode",
+          "default": "inferred"
+        },
+        "dateParser": {
+          "$ref": "#/$defs/DateParser",
+          "default": "faker"
+        },
+        "regexGenerator": {
+          "$ref": "#/$defs/RegexGenerator",
+          "default": "faker"
         },
         "naming": {
           "$ref": "#/$defs/AffixNamingPatch"
@@ -603,6 +743,23 @@
           }
         }
       }
+    },
+    "FakerSeed": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          }
+        }
+      ]
     },
     "FakerLocale": {
       "type": "string",
@@ -683,6 +840,28 @@
         "zh_CN",
         "zh_TW",
         "zu_ZA"
+      ]
+    },
+    "TypeMode": {
+      "type": "string",
+      "enum": [
+        "inferred",
+        "schema"
+      ]
+    },
+    "DateParser": {
+      "type": "string",
+      "enum": [
+        "faker",
+        "dayjs",
+        "moment"
+      ]
+    },
+    "RegexGenerator": {
+      "type": "string",
+      "enum": [
+        "faker",
+        "randexp"
       ]
     },
     "AffixNamingPatch": {

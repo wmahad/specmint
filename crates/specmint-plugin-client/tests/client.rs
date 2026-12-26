@@ -139,14 +139,15 @@ fn the_barrel_exports_every_function_and_the_runtime() {
     assert_eq!(
         files["clients/index.ts"],
         "export { addPet } from './addPet';
+export { deletePet } from './deletePet';
 export { findPetsByStatus } from './findPetsByStatus';
 export { findPetsByTags } from './findPetsByTags';
-export { getPetById } from './getPetById';
-export { deletePet } from './deletePet';
 export { getInventory } from './getInventory';
-export { loginUser } from './loginUser';
+export { getPetById } from './getPetById';
 export { getUserByName } from './getUserByName';
-export * from '../.specmint/client';
+export { loginUser } from './loginUser';
+export { defaultTransport, createClient, client, withUnwrap, unwrapResult, resolveThrowOnError, ResponseError, isResponseError, ValidationError, isValidationError } from '../.specmint/client';
+export type { MediaType, MediaTypeContext, MediaTypes, RequestBody, BodyEncoding, CookieParamStyle, HeaderParamStyle, PathParamStyle, PathStyle, QueryParamStyle, QueryStyle, Styles, HttpMethod, SuccessStatusCode, SuccessOf, ErrorOf, ToStatusNumber, EmptyErrorBody, DataOf, TypedHeaders, RequestResult, Unwrappable, Unwrapped, UnwrappedResult, DataShape, ContentType, OAuthFlowUrls, Auth, SecurityRequirement, AuthToken, AuthResolver, ResolvedRequest, Transport, ValidationIssue, StandardSchema, Validators, ValidationPart, RequestConfig, Options, ClientConfig, UrlConfig, ClientInstance, ResponseErrorOf } from '../.specmint/client';
 "
     );
 }
@@ -187,7 +188,10 @@ fn every_relative_import_carries_the_import_extension_and_resolves_from_a_nested
     assert!(
         files["api/clients/index.ts"].contains("export { getPetById } from './getPetById.ts';")
     );
-    assert!(files["api/clients/index.ts"].contains("export * from '../../.specmint/client.ts';"));
+    assert!(
+        files["api/clients/index.ts"]
+            .contains("export { defaultTransport, createClient, client, withUnwrap, unwrapResult, resolveThrowOnError, ResponseError, isResponseError, ValidationError, isValidationError } from '../../.specmint/client.ts';")
+    );
     let import = regex::Regex::new(r#"from '(\.[^']*)'"#).unwrap();
     for (name, contents) in files
         .iter()

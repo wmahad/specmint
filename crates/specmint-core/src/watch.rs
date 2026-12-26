@@ -9,7 +9,7 @@ use notify_debouncer_full::{DebounceEventResult, Debouncer, RecommendedCache, ne
 use sha2::{Digest, Sha256};
 
 use crate::error::{Error, Result};
-use crate::generate::ConfigSource;
+use crate::generate::{ConfigSource, name_prefix};
 use crate::input::Input;
 
 pub const DEBOUNCE: Duration = Duration::from_millis(200);
@@ -21,24 +21,39 @@ pub enum UnwatchedInput {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unwatched {
+    pub name: Option<String>,
+    pub reason: UnwatchedInput,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WatchTargets {
     pub files: Vec<PathBuf>,
-    pub unwatched_input: Option<UnwatchedInput>,
+    pub unwatched: Vec<Unwatched>,
     pub config_imports_unwatched: bool,
+    pub specs_by_config: Vec<Vec<PathBuf>>,
 }
 
 impl WatchTargets {
     pub fn announcement(&self) -> String {
         let mut lines = Vec::new();
-        match &self.unwatched_input {
-            Some(UnwatchedInput::NotLocal(input)) => lines.push(format!(
-                "specmint: {input} is not a local file, so only the config is watched"
-            )),
-            Some(UnwatchedInput::ConfigNotLoaded) => lines.push(
-                "specmint: the config can't be loaded, so the spec is not watched until it loads"
-                    .to_owned(),
-            ),
-            None => {}
+        let several = self.specs_by_config.len() > 1;
+        for unwatched in &self.unwatched {
+            let prefix = name_prefix(unwatched.name.as_deref());
+            lines.push(match &unwatched.reason {
+                UnwatchedInput::NotLocal(input) => format!(
+                    "specmint: {prefix}{input} is not a local file, so {}",
+                    if several {
+                        "its spec is not watched"
+                    } else {
+                        "only the config is watched"
+                    }
+                ),
+                UnwatchedInput::ConfigNotLoaded => format!(
+                    "specmint: {prefix}the config can't be loaded, so {} spec is not watched until it loads",
+                    if several { "its" } else { "the" }
+                ),
+            });
         }
         if self.config_imports_unwatched {
             let config = self
@@ -53,6 +68,34 @@ impl WatchTargets {
         lines.push(format!("specmint: watching {}", shown(&self.files)));
         lines.join("\n")
     }
+
+    pub fn affected(&self, changed: &[PathBuf]) -> Option<Vec<usize>> {
+        affected_configs(self.files.first()?, &self.specs_by_config, changed)
+    }
+}
+
+pub fn affected_configs(
+    config: &Path,
+    specs_by_config: &[Vec<PathBuf>],
+    changed: &[PathBuf],
+) -> Option<Vec<usize>> {
+    let changed: BTreeSet<PathBuf> = changed.iter().filter_map(|path| watch_key(path)).collect();
+    if watch_key(config).is_none_or(|config| changed.contains(&config)) {
+        return None;
+    }
+    Some(
+        specs_by_config
+            .iter()
+            .enumerate()
+            .filter(|(_, specs)| {
+                specs
+                    .iter()
+                    .filter_map(|spec| watch_key(spec))
+                    .any(|spec| changed.contains(&spec))
+            })
+            .map(|(index, _)| index)
+            .collect(),
+    )
 }
 
 pub fn changed_line(paths: &[PathBuf]) -> String {
@@ -86,18 +129,43 @@ pub enum WatchEvent {
 pub fn watch_targets(config: &ConfigSource, input: Option<String>) -> WatchTargets {
     let mut targets = WatchTargets {
         files: vec![absolute(config.path())],
-        unwatched_input: None,
+        unwatched: Vec::new(),
         config_imports_unwatched: config.path().extension().is_none_or(|ext| ext != "json"),
+        specs_by_config: Vec::new(),
     };
-    match config.load(input) {
-        Ok(config) => match &config.input {
-            Input::Path(path) => targets.files.push(absolute(path)),
-            Input::Url(_) | Input::Git(_) => {
-                targets.unwatched_input = Some(UnwatchedInput::NotLocal(config.input.to_string()));
+    let entries = match config.entries(input.as_deref()) {
+        Ok(entries) => entries,
+        Err(_) => {
+            targets.unwatched.push(Unwatched {
+                name: None,
+                reason: UnwatchedInput::ConfigNotLoaded,
+            });
+            return targets;
+        }
+    };
+    for entry in entries {
+        let name = entry.name.clone();
+        let mut files = Vec::new();
+        match entry.source.load(input.clone()) {
+            Ok(config) => match &config.input {
+                Input::Path(path) => files.push(absolute(path)),
+                Input::Url(_) | Input::Git(_) => targets.unwatched.push(Unwatched {
+                    name,
+                    reason: UnwatchedInput::NotLocal(config.input.to_string()),
+                }),
+                Input::Inline(_) | Input::Object(_) => {}
+            },
+            Err(_) => targets.unwatched.push(Unwatched {
+                name,
+                reason: UnwatchedInput::ConfigNotLoaded,
+            }),
+        }
+        for file in &files {
+            if !targets.files.contains(file) {
+                targets.files.push(file.clone());
             }
-            Input::Inline(_) | Input::Object(_) => {}
-        },
-        Err(_) => targets.unwatched_input = Some(UnwatchedInput::ConfigNotLoaded),
+        }
+        targets.specs_by_config.push(files);
     }
     targets
 }
