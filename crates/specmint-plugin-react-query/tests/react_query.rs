@@ -175,7 +175,7 @@ fn hooks_wrap_the_factories_only_when_switched_on() {
   } = {},
 ): UseQueryResult<TData, ResponseErrorOf<GetPetByIdResponses> | Error> & { queryKey: TQueryKey } {
   const { query: { client: queryClient, ...queryConfig } = {}, client: config } = hookOptions;
-  const factory = getPetByIdQueryOptions<TData>({ ...config, ...options });
+  const factory = getPetByIdQueryOptions<TData, TQueryKey>({ ...config, ...options });
   const queryKey = (queryConfig.queryKey ?? factory.queryKey) as TQueryKey;
   return Object.assign(useQuery({ ...factory, ...queryConfig, queryKey } as UseQueryOptions<UnwrappedResult<GetPetByIdResponses>, ResponseErrorOf<GetPetByIdResponses> | Error, TData, TQueryKey>, queryClient), { queryKey });
 }
@@ -454,7 +454,7 @@ export type ListPetsInfiniteQueryKey = ReturnType<typeof listPetsInfiniteQueryKe
 export function listPetsInfiniteQueryOptions<TData = InfiniteData<UnwrappedResult<ListPetsResponses>, NonNullable<NonNullable<ListPetsOptions['query']>['cursor']> | null>>(options: Options<ListPetsOptions> = {}) {
   return infiniteQueryOptions<UnwrappedResult<ListPetsResponses>, ResponseErrorOf<ListPetsResponses> | Error, TData, ListPetsInfiniteQueryKey, NonNullable<NonNullable<ListPetsOptions['query']>['cursor']> | null>({
     queryKey: listPetsInfiniteQueryKey(options),
-    queryFn: async ({ signal, pageParam }) => (await listPets({ ...options, query: { ...options.query, cursor: pageParam ?? undefined }, signal, throwOnError: true })).data,
+    queryFn: async ({ signal, pageParam }) => (await listPets({ ...options, query: { ...options.query, cursor: pageParam ?? undefined } as NonNullable<ListPetsOptions['query']>, signal, throwOnError: true })).data,
     initialPageParam: null,
     getNextPageParam: (lastPage) => lastPage?.['meta']?.['next'],
     getPreviousPageParam: (firstPage) => firstPage?.['meta']?.['previous'],
@@ -470,7 +470,7 @@ fn infinite_queries_default_to_counting_pages_until_an_empty_one() {
     let file =
         &generate(PAGES, json!({ "infinite": { "queryParam": "page" } }))["hooks/listTags.ts"];
     assert!(file.contains(
-        "    queryFn: async ({ signal, pageParam }) => (await listTags({ ...options, query: { ...options.query, page: pageParam }, signal, throwOnError: true })).data,
+        "    queryFn: async ({ signal, pageParam }) => (await listTags({ ...options, query: { ...options.query, page: pageParam } as NonNullable<ListTagsOptions['query']>, signal, throwOnError: true })).data,
     initialPageParam: 0,
     getNextPageParam: (lastPage, _allPages, lastPageParam) => Array.isArray(lastPage) && lastPage.length === 0 ? undefined : lastPageParam + 1,
     getPreviousPageParam: (_firstPage, _allPages, firstPageParam) => firstPageParam <= 0 ? undefined : firstPageParam - 1,
@@ -612,7 +612,7 @@ import { queryOptions, infiniteQueryOptions, useQuery, useSuspenseQuery, useInfi
   } = {},
 ): UseSuspenseQueryResult<TData, ResponseErrorOf<ListPetsResponses> | Error> & { queryKey: TQueryKey } {
   const { query: { client: queryClient, ...queryConfig } = {}, client: config } = hookOptions;
-  const factory = listPetsSuspenseQueryOptions<TData>({ ...config, ...options });
+  const factory = listPetsSuspenseQueryOptions<TData, TQueryKey>({ ...config, ...options });
   const queryKey = (queryConfig.queryKey ?? factory.queryKey) as TQueryKey;
   return Object.assign(useSuspenseQuery({ ...factory, ...queryConfig, queryKey } as UseSuspenseQueryOptions<UnwrappedResult<ListPetsResponses>, ResponseErrorOf<ListPetsResponses> | Error, TData, TQueryKey>, queryClient), { queryKey });
 }
@@ -628,7 +628,7 @@ import { queryOptions, infiniteQueryOptions, useQuery, useSuspenseQuery, useInfi
   }} = {{}},
 ): UseSuspenseInfiniteQueryResult<TData, ResponseErrorOf<ListPetsResponses> | Error> & {{ queryKey: TQueryKey }} {{
   const {{ query: {{ client: queryClient, ...queryConfig }} = {{}}, client: config }} = hookOptions;
-  const factory = listPetsSuspenseInfiniteQueryOptions<TData>({{ ...config, ...options }});
+  const factory = listPetsSuspenseInfiniteQueryOptions<TData, TQueryKey>({{ ...config, ...options }});
   const queryKey = (queryConfig.queryKey ?? factory.queryKey) as TQueryKey;
   return Object.assign(useSuspenseInfiniteQuery({{ ...factory, ...queryConfig, queryKey }} as UseSuspenseInfiniteQueryOptions<UnwrappedResult<ListPetsResponses>, ResponseErrorOf<ListPetsResponses> | Error, TData, TQueryKey, {page}>, queryClient), {{ queryKey }});
 }}
@@ -668,8 +668,8 @@ import type { LoginUserOptions, LoginUserResponses, LoginUserStatus200Headers } 
 "
     ));
     assert!(login.contains(
-        "  return queryOptions<RequestResult<LoginUserResponses, true, { '200': LoginUserStatus200Headers }>, ResponseErrorOf<LoginUserResponses> | Error, TData, LoginUserQueryKey>({
-    queryKey: loginUserQueryKey(options),
+        "  return queryOptions<RequestResult<LoginUserResponses, true, { '200': LoginUserStatus200Headers }>, ResponseErrorOf<LoginUserResponses> | Error, TData, TQueryKey>({
+    queryKey: loginUserQueryKey(options) as QueryKey as TQueryKey,
     queryFn: ({ signal }) => loginUser({ ...options, signal, throwOnError: true }),
 "
     ));
@@ -1070,7 +1070,7 @@ fn a_required_page_param_is_never_sent_as_undefined() {
             ]
         );
         assert!(
-            files["hooks/loose.ts"].contains("cursor: pageParam },"),
+            files["hooks/loose.ts"].contains("cursor: pageParam } as NonNullable<"),
             "{}",
             files["hooks/loose.ts"]
         );
@@ -1078,7 +1078,7 @@ fn a_required_page_param_is_never_sent_as_undefined() {
         let (files, warnings) = paged(&yaml, &json!(true), &json!({}), &infinite);
         assert_eq!(infinite_ids(&files), ["loose", "strict"]);
         assert!(warnings.is_empty(), "{warnings:?}");
-        assert!(files["hooks/strict.ts"].contains("cursor: pageParam },"));
+        assert!(files["hooks/strict.ts"].contains("cursor: pageParam } as NonNullable<"));
     }
 }
 
@@ -1127,14 +1127,16 @@ fn a_number_fits_a_numeric_typescript_enum_and_the_other_way_round() {
     ]);
     let infinite = json!({ "queryParam": "cursor", "initialPageParam": null, "nextParam": "next" });
     for style in ["enum", "constEnum", "asConst", "literal"] {
-        for operations in ["types", "inline"] {
+        for operations in ["export", "inline"] {
             let ts = json!({ "enum": { "type": style }, "operations": operations });
             let (files, warnings) = paged(&yaml, &ts, &json!({}), &infinite);
-            assert_eq!(
-                infinite_ids(&files),
-                ["enumIntoLiterals", "literalsIntoEnum"],
-                "{ts}: {warnings:?}"
-            );
+            let two_enums = operations == "export" && matches!(style, "enum" | "constEnum");
+            let written: &[&str] = if two_enums {
+                &["literalsIntoEnum"]
+            } else {
+                &["enumIntoLiterals", "literalsIntoEnum"]
+            };
+            assert_eq!(infinite_ids(&files), written, "{ts}: {warnings:?}");
         }
     }
 }

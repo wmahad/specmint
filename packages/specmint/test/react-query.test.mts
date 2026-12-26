@@ -59,13 +59,14 @@ components:
             next: { type: string, nullable: true }
 `;
 
-function generateWith(output: string, input: string, plugins: Record<string, unknown>): string {
+function generateWith(output: string, input: string, plugins: Record<string, unknown>, adapter: Record<string, unknown> = {}): string {
   const config = `${output}.config.json`;
   writeFileSync(
     path.join(dir, config),
     JSON.stringify({
       input,
       output: { path: output, extension: { ".ts": ".ts" }, defaultBanner: false },
+      adapter,
       plugins: { ts: true, client: { baseURL: "https://petstore.test/api" }, ...plugins },
     }),
   );
@@ -354,7 +355,14 @@ function leavesSpec(): string {
 test("infinite queries type-check wherever one is written, whatever the page param's type", () => {
   writeFileSync(path.join(dir, "leaves.json"), leavesSpec());
   writeFileSync(path.join(dir, "empty.mts"), "export {};\n");
-  const styles = [{}, { enum: { type: "enum" } }, { enum: { type: "constEnum" } }, { operations: "inline" }, { operations: "inline", enum: { type: "enum" } }];
+  const styles = [
+    {},
+    { enum: { type: "enum" } },
+    { enum: { type: "constEnum" } },
+    { operations: "inline" },
+    { operations: "inline", enum: { type: "enum" } },
+    { optionalType: "undefined" },
+  ];
   const pagings = [
     { initialPageParam: null, nextParam: "next", previousParam: "next" },
     { initialPageParam: "a", nextParam: "next" },
@@ -391,6 +399,142 @@ test("infinite queries type-check wherever one is written, whatever the page par
     "unionParameter",
   ]);
   assert.match(readFileSync(path.join(dir, "leaves-1-1", "hooks", "namedEnum.ts"), "utf8"), /initialPageParam: Status\.a,/);
+});
+
+const mappedOperations: Record<string, { parameter: object; required?: boolean; body: object }> = (() => {
+  const object = (next: object) => ({ type: "object", properties: { next } });
+  const strings = { type: "array", items: { type: "string" } };
+  const text = { type: "string" };
+  const int = { $ref: "#/components/schemas/Int" };
+  const level = { $ref: "#/components/schemas/Level" };
+  const literals = { type: "integer", enum: [1, 2] };
+  const date = { type: "string", format: "date-time" };
+  const item = { type: "object", properties: { id: text } };
+  return {
+    requiredText: { parameter: text, required: true, body: object(text) },
+    requiredNullable: { parameter: { type: "string", nullable: true }, required: true, body: object({ type: "string", nullable: true }) },
+    described: { parameter: { allOf: [int, { description: "page" }] }, body: strings },
+    bounded: { parameter: { allOf: [int, { minimum: 0 }] }, body: object(int) },
+    literalsIntoEnum: { parameter: level, body: object(literals) },
+    enumIntoLiterals: { parameter: literals, body: object(level) },
+    unlisted: { parameter: literals, body: object({ type: "integer", enum: [1, 3] }) },
+    nested: { parameter: text, body: { type: "object", properties: { data: { type: "array", items: item } } } },
+    root: { parameter: text, body: strings },
+    wide: { parameter: { type: "integer", format: "int64" }, body: object({ type: "integer", format: "int64" }) },
+    narrow: { parameter: { type: "integer", format: "int64" }, body: object({ type: "integer", format: "int32" }) },
+    dated: { parameter: date, body: object(date) },
+    labelled: { parameter: date, body: object(text) },
+  };
+})();
+
+function mappedSpec(): string {
+  return JSON.stringify({
+    openapi: "3.0.3",
+    info: { title: "mapped", version: "1" },
+    paths: Object.fromEntries(
+      Object.entries(mappedOperations).map(([id, { parameter, required = false, body }]) => [
+        `/${id}`,
+        {
+          get: {
+            operationId: id,
+            parameters: [{ name: "cursor", in: "query", required, schema: parameter }],
+            responses: { "200": { description: "ok", content: { "application/json": { schema: body } } } },
+          },
+        },
+      ]),
+    ),
+    components: { schemas: { Int: { type: "integer" }, Level: { type: "integer", enum: [1, 2] } } },
+  });
+}
+
+type MappedPaging = { initialPageParam?: string | null; nextParam?: string };
+
+function skippedProbe(root: string, id: string, paging: MappedPaging, bigint: boolean): string {
+  const name = id[0].toUpperCase() + id.slice(1);
+  const { initialPageParam: initial = 0, nextParam } = paging;
+  const literal = bigint && typeof initial === "number" ? `BigInt(${initial})` : JSON.stringify(initial);
+  const lines = [
+    `import type { ${name}Options, ${name}Status200 } from "./${root}/types.ts";`,
+    `type Query = NonNullable<${name}Options["query"]>;`,
+    `type Page = NonNullable<Query["cursor"]>${initial === null ? " | null" : ""};`,
+    `declare const lastPage: ${name}Status200 | undefined;`,
+    "declare const pageParam: Page;",
+    `export const initial: Page = ${literal};`,
+  ];
+  if (nextParam) {
+    const access = nextParam.split(".").map((part) => `?.[${JSON.stringify(part)}]`).join("");
+    lines.push(`export const next: Page | null | undefined = lastPage${access};`);
+  } else {
+    lines.push(`export const next: Page = pageParam + ${bigint ? "BigInt(1)" : "1"};`, "void lastPage;");
+  }
+  if (initial === null) lines.push('export const first: Query["cursor"] = pageParam;');
+  else lines.push("export const sent: Query = { cursor: pageParam };");
+  return `${lines.join("\n")}\n`;
+}
+
+test("page params of every mapped type are written where they compile and skipped where they would not", () => {
+  writeFileSync(path.join(dir, "mapped.json"), mappedSpec());
+  writeFileSync(path.join(dir, "empty.mts"), "export {};\n");
+  const styles = [{}, { enum: { type: "enum" } }, { enum: { type: "constEnum" } }, { operations: "inline" }, { operations: "inline", enum: { type: "enum" } }];
+  const adapters = [
+    {},
+    { integerType: "bigint", dateType: "date" },
+    { unknownType: "any", emptySchemaType: "any", enums: "root" },
+  ];
+  const pagings: MappedPaging[] = [
+    { initialPageParam: null, nextParam: "next" },
+    { initialPageParam: "", nextParam: "next" },
+    {},
+    { nextParam: "next" },
+    { initialPageParam: null, nextParam: "data.0.id" },
+    { initialPageParam: null, nextParam: "0" },
+  ];
+  const roots: string[] = [];
+  const probes: string[] = [];
+  const written = new Map<string, string[]>();
+  for (const [styleIndex, ts] of styles.entries()) {
+    for (const [adapterIndex, adapter] of adapters.entries()) {
+      for (const [pagingIndex, paging] of pagings.entries()) {
+        const root = `mapped-${styleIndex}-${adapterIndex}-${pagingIndex}`;
+        const stderr = generateWith(root, "mapped.json", { ts, reactQuery: { infinite: { queryParam: "cursor", ...paging } } }, adapter);
+        roots.push(root);
+        const skipped = [...stderr.matchAll(/writes no infinite query for (\w+):/g)].map((match) => match[1]);
+        written.set(root, Object.keys(mappedOperations).filter((id) => !skipped.includes(id)));
+        if ("operations" in ts) continue;
+        for (const id of skipped) {
+          const probe = `probe-${root}-${id}.mts`;
+          const bigint = "integerType" in adapter && ["wide", "narrow", "described", "bounded"].includes(id);
+          writeFileSync(path.join(dir, probe), skippedProbe(root, id, paging, bigint));
+          probes.push(probe);
+        }
+      }
+    }
+  }
+  typeCheck("empty.mts", ...roots);
+
+  const checked = spawnSync(
+    tsc,
+    ["--noEmit", "--strict", "--module", "nodenext", "--moduleResolution", "nodenext", "--target", "es2023", "--lib", "es2023,dom", "--allowImportingTsExtensions", "--skipLibCheck", "--types", "", "--pretty", "false", ...probes],
+    { cwd: dir, encoding: "utf8" },
+  );
+  const failing = new Set([...checked.stdout.matchAll(/^(probe-[^(]+)\(/gm)].map((match) => match[1]));
+  assert.ok(probes.length > 0);
+  assert.deepEqual(probes.filter((probe) => !failing.has(probe)), []);
+
+  const has = (root: string, ...ids: string[]) => {
+    for (const id of ids) assert.ok(written.get(root)?.includes(id), `${root} writes no ${id}`);
+  };
+  has("mapped-0-0-0", "requiredNullable", "literalsIntoEnum", "enumIntoLiterals");
+  has("mapped-3-0-0", "literalsIntoEnum", "enumIntoLiterals");
+  has("mapped-4-0-0", "enumIntoLiterals");
+  has("mapped-0-0-1", "requiredText", "requiredNullable");
+  has("mapped-0-0-2", "described", "bounded");
+  has("mapped-0-2-2", "described", "bounded");
+  has("mapped-0-1-2", "described", "bounded", "wide", "narrow");
+  has("mapped-0-1-3", "wide");
+  has("mapped-0-1-0", "wide", "dated");
+  has("mapped-0-0-4", "nested");
+  has("mapped-0-0-5", "root");
 });
 
 test("every hook variant type-checks with operation types declared in its file", () => {
@@ -673,6 +817,80 @@ test("an infinite hook counts pages until an empty one by default", async () => 
     ["https://petstore.test/api/tags?page=0", "https://petstore.test/api/tags?page=1", "https://petstore.test/api/tags?page=2"],
   );
   client.clear();
+});
+
+test("an infinite hook pages with bigint and Date page params", async () => {
+  writeFileSync(
+    path.join(dir, "clocks.json"),
+    JSON.stringify({
+      openapi: "3.0.3",
+      info: { title: "clocks", version: "1" },
+      paths: {
+        "/counted": {
+          get: {
+            operationId: "counted",
+            parameters: [
+              { name: "cursor", in: "query", schema: { type: "integer", format: "int64" } },
+              { name: "limit", in: "query", schema: { type: "integer", format: "int64" } },
+            ],
+            responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "array", items: { type: "string" } } } } } },
+          },
+        },
+        "/dated": {
+          get: {
+            operationId: "dated",
+            parameters: [{ name: "since", in: "query", schema: { type: "string", format: "date-time" } }],
+            responses: {
+              "200": {
+                description: "ok",
+                content: { "application/json": { schema: { type: "object", properties: { until: { type: "string", format: "date-time" } } } } },
+              },
+            },
+          },
+        },
+      },
+    }),
+  );
+  const mapping = { integerType: "bigint", dateType: "date" };
+  generateWith("counting", "clocks.json", { reactQuery: { hooks: true, infinite: { queryParam: "cursor" } } }, mapping);
+  generateWith("dating", "clocks.json", { reactQuery: { hooks: true, infinite: { queryParam: "since", initialPageParam: null, nextParam: "until" } } }, mapping);
+
+  const batches = [["a"], ["b"], []];
+  const counting = await api("counting", (request) => respond(batches[Number(new URL(request.url).searchParams.get("cursor"))] ?? []));
+  const client = new counting.query.QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const counted = counting.testing.renderHook(() => counting.hooks.useCountedInfinite({ query: { limit: BigInt(1) } }), {
+    wrapper: wrapperFor(counting, client),
+  });
+  await counting.testing.waitFor(() => assert.equal(counted.result.current.isSuccess, true));
+  assert.deepEqual(counted.result.current.data.pages, [["a"]]);
+  assert.equal(counted.result.current.hasNextPage, true);
+  await counting.testing.act(() => counted.result.current.fetchNextPage());
+  await counting.testing.act(() => counted.result.current.fetchNextPage());
+  await counting.testing.waitFor(() => assert.equal(counted.result.current.data.pages.length, 3));
+  assert.equal(counted.result.current.hasNextPage, false);
+  assert.deepEqual(counted.result.current.data.pageParams, [BigInt(0), BigInt(1), BigInt(2)]);
+  assert.deepEqual(
+    counting.seen.map(({ url }) => new URL(url).search),
+    ["?limit=1&cursor=0", "?limit=1&cursor=1", "?limit=1&cursor=2"],
+  );
+  client.clear();
+
+  const until = "2026-01-02T03:04:05.000Z";
+  const dating = await api("dating", (request) => respond(new URL(request.url).searchParams.has("since") ? {} : { until }));
+  const other = new dating.query.QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const dated = dating.testing.renderHook(() => dating.hooks.useDatedInfinite(), { wrapper: wrapperFor(dating, other) });
+  await dating.testing.waitFor(() => assert.equal(dated.result.current.isSuccess, true));
+  assert.deepEqual(dated.result.current.data.pages, [{ until: new Date(until) }]);
+  assert.equal(dated.result.current.hasNextPage, true);
+  await dating.testing.act(() => dated.result.current.fetchNextPage());
+  await dating.testing.waitFor(() => assert.equal(dated.result.current.data.pages.length, 2));
+  assert.equal(dated.result.current.hasNextPage, false);
+  assert.deepEqual(dated.result.current.data.pageParams, [null, new Date(until)]);
+  assert.deepEqual(
+    dating.seen.map(({ url }) => new URL(url).searchParams.get("since")),
+    [null, until],
+  );
+  other.clear();
 });
 
 test("full-result hooks resolve to the status, headers and body", async () => {

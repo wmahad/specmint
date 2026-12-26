@@ -440,11 +440,15 @@ impl PagingInput<'_> {
                 });
             };
             if !self.types.fits(&leaf, target) {
-                return Err(format!(
-                    "is {} in its response, but the page query parameter is {}",
-                    self.types.describe(&leaf),
-                    self.types.describe(target)
-                ));
+                let found = self.types.describe(&leaf);
+                let wanted = self.types.describe(target);
+                return Err(if found == wanted {
+                    format!(
+                        "is {found} in its response that the page query parameter does not accept"
+                    )
+                } else {
+                    format!("is {found} in its response, but the page query parameter is {wanted}")
+                });
             }
         }
         Ok(())

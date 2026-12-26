@@ -436,7 +436,7 @@ impl Types<'_> {
     }
 
     pub fn accepts(&self, value: &Value, target: &TsType) -> bool {
-        self.accepts_at(value, target, 0)
+        self.is_any(target) || self.accepts_at(value, target, 0)
     }
 
     fn accepts_at(&self, value: &Value, target: &TsType, depth: usize) -> bool {
