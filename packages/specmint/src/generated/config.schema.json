@@ -85,6 +85,16 @@
               "$ref": "#/$defs/ClientOptions"
             }
           ]
+        },
+        "reactQuery": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/ReactQueryOptions"
+            }
+          ]
         }
       },
       "additionalProperties": false
@@ -859,6 +869,52 @@
         "data",
         "plain"
       ]
+    },
+    "ReactQueryOptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "output": {
+          "$ref": "#/$defs/PluginOutput"
+        },
+        "hooks": {
+          "type": "boolean",
+          "default": false
+        },
+        "query": {
+          "$ref": "#/$defs/MethodGroupSetting"
+        },
+        "mutation": {
+          "$ref": "#/$defs/MethodGroupSetting"
+        }
+      }
+    },
+    "MethodGroupSetting": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "$ref": "#/$defs/MethodGroupOptions"
+        }
+      ]
+    },
+    "MethodGroupOptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "methods": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": null
+        },
+        "importPath": {
+          "type": "string",
+          "default": null
+        }
+      }
     }
   }
 }

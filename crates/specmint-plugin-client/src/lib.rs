@@ -19,7 +19,7 @@ use specmint::naming::{
     object_key, property_key, quote,
 };
 use specmint::plugin::{OutputFile, Plugin, PluginContext};
-use specmint::write::{import_between, import_specifier};
+use specmint::write::{file_in, import_between, import_specifier};
 use specmint_plugin_ts::{
     LocalOperationTypes, OperationTypeNames, OperationTypes, TsOptions, blob_schema_names,
     shared_binary_types,
@@ -143,6 +143,12 @@ pub enum ClientReturnType {
     Plain,
 }
 
+impl ClientReturnType {
+    pub fn client_call_is_async(self) -> bool {
+        !matches!(self, Self::Data)
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ClientOptions {
@@ -197,7 +203,7 @@ impl FunctionNames {
         self.suffixed(operation_id, "")
     }
 
-    fn declared(&self, naming: &Naming, index: usize, operation_id: &str) -> String {
+    pub fn declared(&self, naming: &Naming, index: usize, operation_id: &str) -> String {
         self.suffixed(operation_id, &naming.dedupe(&function_slot(index)))
     }
 
@@ -206,7 +212,7 @@ impl FunctionNames {
     }
 }
 
-fn function_slot(index: usize) -> Slot {
+pub fn function_slot(index: usize) -> Slot {
     Slot::operation(index, "client function")
 }
 
@@ -252,13 +258,8 @@ impl ClientOptions {
         )?))
     }
 
-    fn file(&self, name: &str) -> String {
-        let dir = self.output.path.trim_end_matches('/');
-        if dir.is_empty() || dir == "." {
-            name.to_string()
-        } else {
-            format!("{dir}/{name}")
-        }
+    pub fn file(&self, name: &str) -> String {
+        file_in(&self.output.path, name)
     }
 }
 
@@ -266,11 +267,11 @@ fn runtime_file(name: &str) -> String {
     format!("{RUNTIME_DIR}/{name}")
 }
 
-fn cannot_be_fetched(operation: &OperationNode) -> bool {
+pub fn cannot_be_fetched(operation: &OperationNode) -> bool {
     operation.method.eq_ignore_ascii_case("trace")
 }
 
-fn sends_body(operation: &OperationNode) -> bool {
+pub fn sends_body(operation: &OperationNode) -> bool {
     !operation.request_content.is_empty()
         && !["get", "head"]
             .iter()
@@ -567,6 +568,14 @@ impl Plugin for ClientPlugin {
         });
         Ok(files)
     }
+}
+
+pub fn options_required(operation: &OperationNode) -> bool {
+    operation.request_body_required && operation.request_body.is_some()
+        || operation
+            .parameters
+            .iter()
+            .any(|p| p.required && p.location != ParameterLocation::Cookie)
 }
 
 fn location_name(location: ParameterLocation) -> &'static str {
@@ -921,12 +930,11 @@ fn render_operation(types: &OperationTypeNames<'_>, render: &OperationRender<'_>
     let responses = types.responses();
     let name = render.name;
     let fallback = render.throw_on_error_default;
-    let options_required = operation.request_body_required && operation.request_body.is_some()
-        || operation
-            .parameters
-            .iter()
-            .any(|p| p.required && p.location != ParameterLocation::Cookie);
-    let default = if options_required { "" } else { " = {}" };
+    let default = if options_required(operation) {
+        ""
+    } else {
+        " = {}"
+    };
     let headers: Vec<(&str, &str)> = operation
         .responses
         .keys()

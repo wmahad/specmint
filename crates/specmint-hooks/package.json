@@ -1,0 +1,15 @@
+{
+  "name": "crate-specmint-hooks",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Turborepo wrapper for the Rust crate in this folder (Cargo package `specmint-hooks`). Not published.",
+  "scripts": {
+    "test": "cargo test -p specmint-hooks",
+    "lint": "cargo clippy -p specmint-hooks --all-targets -- -D warnings"
+  },
+  "dependencies": {
+    "crate-specmint-core": "workspace:*",
+    "crate-specmint-plugin-ts": "workspace:*",
+    "crate-specmint-plugin-client": "workspace:*"
+  }
+}
