@@ -83,8 +83,9 @@ fn success_type<'t>(names: &'t OperationTypeNames<'_>) -> Option<&'t TypeName> {
         .or_else(|| success_status_type(names))
 }
 
-const PRELUDE_NAMES: [&str; 17] = [
+const PRELUDE_NAMES: [&str; 18] = [
     "Array",
+    "bigintJson",
     "Number",
     "Object",
     "Parameters",
@@ -281,6 +282,11 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
         return Ok(String::new());
     }
 
+    let base_url = match (msw_cfg.base_url.as_str(), &spec.base_url) {
+        ("*", Some(server)) => server.as_str(),
+        (configured, _) => configured,
+    };
+    let bigint = ctx.config.adapter.type_mapping().uses_bigint(spec);
     let mut out = String::new();
     for (index, names) in operation_types.iter().enumerate() {
         let op = names.operation();
@@ -288,7 +294,7 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
         handler_names.push(handler.clone());
         let method = op.method.to_ascii_lowercase();
         let http_method = msw_http_method(&method);
-        let url = HandlerUrl::new(&msw_cfg.base_url, &op.path);
+        let url = HandlerUrl::new(base_url, &op.code_path());
         let runtime_url = url.runtime_template();
         let configured_url = url.configured_literal();
         let primary = names
@@ -508,9 +514,25 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
     header.push('\n');
     header.push_str(PRELUDE);
     header.push('\n');
+    if bigint {
+        header.push_str(BIGINT_JSON);
+        header.push('\n');
+        out = out.replace("HttpResponse.json(", "bigintJson(");
+    }
     header.push_str(&out);
     Ok(header)
 }
+
+const BIGINT_JSON: &str = r#"function bigintJson(body: unknown, init: ResponseInit): Response {
+  const rawJSON = (JSON as { rawJSON?: (text: string) => unknown }).rawJSON;
+  const text = JSON.stringify(body, (_key, value: unknown) =>
+    typeof value === 'bigint' ? (rawJSON ? rawJSON(value.toString()) : Number(value)) : value,
+  );
+  const headers = new Headers(init.headers);
+  if (!headers.has('content-type')) headers.set('content-type', 'application/json');
+  return new HttpResponse(text, { ...init, headers });
+}
+"#;
 
 const PRELUDE: &str = r#"type Resolver = (
   info: Parameters<Parameters<typeof http.get>[1]>[0],

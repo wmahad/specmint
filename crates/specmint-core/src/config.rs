@@ -6,7 +6,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-use crate::adapter::SpecFilter;
+use crate::adapter::{PrimitiveKind, SpecFilter};
 use crate::error::{Error, Result};
 use crate::input::Input;
 
@@ -228,6 +228,123 @@ pub struct AdapterConfig {
     pub validate: Validation,
     #[serde(default)]
     pub discriminator: DiscriminatorMode,
+    #[serde(default)]
+    pub date_type: DateType,
+    #[serde(default)]
+    pub integer_type: IntegerType,
+    #[serde(default)]
+    pub unknown_type: UnknownType,
+    #[serde(default)]
+    pub empty_schema_type: Option<UnknownType>,
+    #[serde(default)]
+    pub content_type: Option<String>,
+    #[serde(default)]
+    pub server: Option<ServerSelection>,
+    #[serde(default)]
+    pub enums: EnumPlacement,
+    #[serde(default)]
+    pub path_params_casing: Option<PathParamsCasing>,
+}
+
+impl AdapterConfig {
+    pub fn type_mapping(&self) -> TypeMapping {
+        TypeMapping {
+            date: self.date_type,
+            integer: self.integer_type,
+            unknown: self.unknown_type,
+            empty_schema: self.empty_schema_type.unwrap_or(self.unknown_type),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum DateType {
+    #[default]
+    String,
+    Date,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum IntegerType {
+    #[default]
+    Number,
+    Bigint,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum UnknownType {
+    #[default]
+    Unknown,
+    Any,
+}
+
+impl UnknownType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unknown => "unknown",
+            Self::Any => "any",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum EnumPlacement {
+    #[default]
+    Inline,
+    Root,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum PathParamsCasing {
+    Camelcase,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ServerSelection {
+    #[serde(default)]
+    pub index: usize,
+    #[serde(default)]
+    pub variables: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TypeMapping {
+    pub date: DateType,
+    pub integer: IntegerType,
+    pub unknown: UnknownType,
+    pub empty_schema: UnknownType,
+}
+
+impl TypeMapping {
+    pub fn is_date(&self, primitive: PrimitiveKind, format: Option<&str>) -> bool {
+        self.date == DateType::Date
+            && primitive == PrimitiveKind::String
+            && format == Some("date-time")
+    }
+
+    pub fn is_bigint(&self, primitive: PrimitiveKind, format: Option<&str>) -> bool {
+        self.integer == IntegerType::Bigint
+            && primitive == PrimitiveKind::Integer
+            && matches!(format, Some("int64" | "uint64"))
+    }
+
+    pub fn revives(&self) -> bool {
+        self.date == DateType::Date || self.integer == IntegerType::Bigint
+    }
+
+    pub fn uses_bigint(&self, spec: &crate::adapter::ParsedSpec) -> bool {
+        self.integer == IntegerType::Bigint
+            && spec.any_schema(&|schema| {
+                matches!(schema, crate::adapter::SchemaNode::Primitive { primitive, format, .. }
+                    if self.is_bigint(*primitive, format.as_deref()))
+            })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, JsonSchema)]
@@ -626,6 +743,8 @@ impl Config {
         #[serde(deny_unknown_fields)]
         struct PluginsOnly {
             #[serde(default)]
+            adapter: AdapterConfig,
+            #[serde(default)]
             naming: NamingConfig,
             #[serde(default)]
             plugins: PluginsConfig,
@@ -636,7 +755,7 @@ impl Config {
             input: Input::Object(serde_json::Map::new()),
             cache: CacheConfig::default(),
             output: OutputConfig::new(PathBuf::new()),
-            adapter: AdapterConfig::default(),
+            adapter: raw.adapter,
             naming: raw.naming,
             include: Vec::new(),
             exclude: Vec::new(),

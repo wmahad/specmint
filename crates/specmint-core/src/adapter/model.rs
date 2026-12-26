@@ -10,6 +10,68 @@ pub struct ParsedSpec {
     pub operations: Vec<OperationNode>,
     #[serde(default)]
     pub security_schemes: SecuritySchemes,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub servers: Vec<ServerNode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+}
+
+impl ParsedSpec {
+    pub fn any_schema(&self, test: &dyn Fn(&SchemaNode) -> bool) -> bool {
+        let operation_schemas = self.operations.iter().flat_map(|op| {
+            op.parameters
+                .iter()
+                .map(|param| &param.schema)
+                .chain(op.request_body.iter())
+                .chain(op.responses.values())
+                .chain(
+                    op.request_content
+                        .iter()
+                        .chain(op.response_content.values().flatten())
+                        .filter_map(|content| content.schema.as_ref()),
+                )
+                .chain(op.response_headers.values().flatten().map(|h| &h.schema))
+        });
+        self.schemas
+            .values()
+            .chain(operation_schemas)
+            .any(|schema| schema.any_node(test))
+    }
+}
+
+impl SchemaNode {
+    pub fn any_node(&self, test: &dyn Fn(&SchemaNode) -> bool) -> bool {
+        test(self)
+            || match self {
+                SchemaNode::Object {
+                    properties,
+                    additional_properties,
+                    ..
+                } => {
+                    properties.values().any(|p| p.any_node(test))
+                        || additional_properties.as_ref().is_some_and(|a| a.any_node(test))
+                }
+                SchemaNode::Array { items, .. } => items.any_node(test),
+                SchemaNode::AllOf { items, .. }
+                | SchemaNode::OneOf { items, .. }
+                | SchemaNode::AnyOf { items, .. } => items.iter().any(|i| i.any_node(test)),
+                _ => false,
+            }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerNode {
+    pub url: String,
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub variables: IndexMap<String, ServerVariable>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerVariable {
+    pub default: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed: Vec<String>,
 }
 
 pub type SecurityRequirement = IndexMap<String, Vec<String>>;
@@ -85,6 +147,16 @@ pub struct OperationNode {
 impl OperationNode {
     pub fn default_request_content(&self) -> Option<&MediaContent> {
         default_content(&self.request_content)
+    }
+
+    pub fn code_path(&self) -> String {
+        self.parameters
+            .iter()
+            .filter(|param| param.location == ParameterLocation::Path)
+            .filter_map(|param| Some((param.spec_name.as_deref()?, param.name.as_str())))
+            .fold(self.path.clone(), |path, (spec_name, name)| {
+                path.replace(&format!("{{{spec_name}}}"), &format!("{{{name}}}"))
+            })
     }
 }
 
@@ -188,6 +260,8 @@ pub struct ParameterNode {
     pub allow_reserved: bool,
     #[serde(default)]
     pub content_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

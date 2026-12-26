@@ -5,6 +5,7 @@ use sha2::{Digest, Sha256};
 use tracing::info;
 
 use crate::adapter::{
+    apply_adapter_options,
     SpecNote, SpecProblem, naming_problems, parse_and_validate, problems_message,
     propagate_discriminators,
 };
@@ -120,6 +121,14 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
         DiscriminatorMode::Propagate => propagate_discriminators(spec),
     };
     let spec = spec_filter.apply(spec);
+    let (spec, adapted) = apply_adapter_options(spec, &config.adapter)?;
+    if config.adapter.validate != Validation::Off {
+        if config.adapter.validate == Validation::Strict && !adapted.problems.is_empty() {
+            return Err(Error::adapter(problems_message(&adapted.problems)));
+        }
+        findings.problems.extend(adapted.problems);
+        findings.notes.extend(adapted.notes);
+    }
     let naming = registry.naming(&config, &spec, &selection)?;
     if config.adapter.validate != Validation::Off {
         let mut collisions = naming_problems(&naming);

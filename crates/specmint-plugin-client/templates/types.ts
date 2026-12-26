@@ -190,11 +190,12 @@ export type RequestConfig = {
   mediaTypes?: MediaTypes;
   security?: SecurityRequirement[] | undefined;
   auth?: AuthResolver | undefined;
+  revive?: ((status: number, data: unknown) => unknown) | undefined;
 };
 
 export type Options<TData extends DataShape, ThrowOnError extends boolean = true> = Omit<
   RequestConfig,
-  keyof DataShape | 'url' | 'method' | 'serverURL'
+  keyof DataShape | 'url' | 'method' | 'serverURL' | 'revive'
 > &
   TData & {
     client?: ClientInstance;

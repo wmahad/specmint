@@ -1,3 +1,5 @@
+mod revive;
+
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
@@ -20,6 +22,8 @@ use specmint::naming::{
 };
 use specmint::plugin::{OutputFile, Plugin, PluginContext};
 use specmint::write::{import_between, import_specifier};
+
+use revive::{REVIVERS_FILE, REVIVERS_IMPORT, Revivers};
 use specmint_plugin_ts::{
     LocalOperationTypes, OperationTypeNames, OperationTypes, TsOptions, blob_schema_names,
     shared_binary_types,
@@ -390,6 +394,9 @@ impl Plugin for ClientPlugin {
             .map(|(name, _)| PathBuf::from(runtime_file(name)))
             .collect();
         files.push(PathBuf::from(runtime_file("config.ts")));
+        if config.adapter.type_mapping().revives() {
+            files.push(PathBuf::from(runtime_file(REVIVERS_FILE)));
+        }
         files.push(PathBuf::from(options.file("index.ts")));
         Ok(files)
     }
@@ -516,8 +523,12 @@ impl Plugin for ClientPlugin {
         }));
         files.push(OutputFile {
             relative_path: PathBuf::from(runtime_file("config.ts")),
-            contents: render_config(output, &options, &forms),
+            contents: render_config(output, &options, ctx.spec.base_url.as_deref(), &forms),
         });
+        let mapping = ctx.config.adapter.type_mapping();
+        let revivers = mapping
+            .revives()
+            .then(|| Revivers::new(&ctx.spec.schemas, ctx.naming, mapping));
 
         let ts = TsOptions::from_config(ctx.config)?;
         let ts_file = ts.output.path.clone();
@@ -549,11 +560,27 @@ impl Plugin for ClientPlugin {
                     throw_on_error_default: options.throw_on_error_default,
                     schemes: &ctx.spec.security_schemes,
                     local: &local,
+                    revive: revivers.as_ref().and_then(|revivers| {
+                        let reviver = revivers.operation_reviver(
+                            types.operation(),
+                            &format!("{REVIVERS_IMPORT}."),
+                        )?;
+                        Some((
+                            import_between(output, &file, &runtime_file(REVIVERS_FILE)),
+                            reviver,
+                        ))
+                    }),
                 },
             );
             files.push(OutputFile {
                 relative_path: PathBuf::from(file),
                 contents,
+            });
+        }
+        if let Some(revivers) = &revivers {
+            files.push(OutputFile {
+                relative_path: PathBuf::from(runtime_file(REVIVERS_FILE)),
+                contents: revivers.render(),
             });
         }
         let _ = writeln!(
@@ -618,6 +645,7 @@ fn base_url_literal(base_url: &str) -> String {
 fn render_config(
     output: &OutputConfig,
     options: &ClientOptions,
+    server: Option<&str>,
     forms: &[&FormMediaType],
 ) -> String {
     let mut imports = format!(
@@ -650,9 +678,10 @@ fn render_config(
         .chain(forms.iter().map(|form| (form.content_type, form.value)))
         .map(|(pattern, value)| format!("  {}: {value},\n", quote(pattern)))
         .collect();
-    let body = match &options.base_url {
-        Some(base_url) => format!("{{\n  baseURL: {},\n}}", base_url_literal(base_url)),
-        None => "{}".to_string(),
+    let body = match (&options.base_url, server) {
+        (Some(base_url), _) => format!("{{\n  baseURL: {},\n}}", base_url_literal(base_url)),
+        (None, Some(server)) => format!("{{\n  baseURL: {},\n}}", quote(server)),
+        (None, None) => "{}".to_string(),
     };
     format!(
         "{imports}\nexport const defaultMediaTypes: MediaTypes = {{\n{table}}};\n\nexport const defaultConfig: ClientConfig = {body};\n"
@@ -913,6 +942,7 @@ struct OperationRender<'a> {
     throw_on_error_default: bool,
     schemes: &'a SecuritySchemes,
     local: &'a LocalOperationTypes,
+    revive: Option<(String, String)>,
 }
 
 fn render_operation(types: &OperationTypeNames<'_>, render: &OperationRender<'_>) -> String {
@@ -1001,6 +1031,13 @@ fn render_operation(types: &OperationTypeNames<'_>, render: &OperationRender<'_>
         variant.value_imports.join(", "),
         quote(render.runtime)
     );
+    if let Some((module, _)) = &render.revive {
+        let _ = writeln!(
+            out,
+            "import * as {REVIVERS_IMPORT} from {};",
+            quote(module)
+        );
+    }
     out.push('\n');
     out.push_str(&render.local.source);
     let _ = writeln!(
@@ -1019,7 +1056,7 @@ fn render_operation(types: &OperationTypeNames<'_>, render: &OperationRender<'_>
     out.push_str(&variant.opening);
     let mut fields = vec![
         format!("method: {}", quote(&operation.method.to_ascii_uppercase())),
-        format!("url: {}", quote(&operation.path)),
+        format!("url: {}", quote(&operation.code_path())),
     ];
     if let Some(server) = operation.servers.first() {
         fields.push(format!("serverURL: {}", quote(server)));
@@ -1044,6 +1081,9 @@ fn render_operation(types: &OperationTypeNames<'_>, render: &OperationRender<'_>
     };
     if let Some(styles) = styles(&operation.parameters, &encodings) {
         fields.push(format!("styles: {styles}"));
+    }
+    if let Some((_, reviver)) = &render.revive {
+        fields.push(format!("revive: {reviver}"));
     }
     fields.push(variant.throw_on_error);
     for field in fields {

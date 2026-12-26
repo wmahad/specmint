@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 
-use crate::adapter::{SpecNote, SpecProblem, naming_problems, parse_and_validate};
+use crate::adapter::{
+    SpecNote, SpecProblem, apply_adapter_options, naming_problems, parse_and_validate,
+};
 use crate::config::{CacheConfig, Config, Validation};
 use crate::error::{Error, Result};
 use crate::generate::{ConfigSource, checked_input, findings_lines};
@@ -60,6 +62,9 @@ pub fn validate(opts: ValidateOptions) -> Result<ValidateReport> {
     let warnings = match &config {
         Some(config) => {
             let spec = config.spec_filter()?.apply(spec);
+            let (spec, adapted) = apply_adapter_options(spec, &config.adapter)?;
+            findings.problems.extend(adapted.problems);
+            findings.notes.extend(adapted.notes);
             let registry = PluginRegistry::new(opts.plugins)?;
             let selection = registry.select(config, None, None)?;
             let naming = registry.naming(config, &spec, &selection)?;

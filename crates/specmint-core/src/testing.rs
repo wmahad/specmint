@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use crate::adapter::{ParsedSpec, parse_openapi, propagate_discriminators};
+use crate::adapter::{ParsedSpec, apply_adapter_options, parse_openapi, propagate_discriminators};
 use crate::config::Config;
 use crate::plugin::{
     Plugin, naming_for, run_plugin_as_written_with_naming, run_plugin_with_naming,
@@ -22,6 +22,10 @@ pub fn spec(yaml: &str) -> ParsedSpec {
 
 pub fn propagated_spec(yaml: &str) -> ParsedSpec {
     propagate_discriminators(spec(yaml))
+}
+
+pub fn adapted_spec(yaml: &str, config: &Config) -> ParsedSpec {
+    apply_adapter_options(spec(yaml), &config.adapter).unwrap().0
 }
 
 pub fn config(json: serde_json::Value) -> Config {

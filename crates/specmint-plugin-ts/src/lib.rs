@@ -14,7 +14,7 @@ use specmint::adapter::{
 };
 
 use specmint::config::{
-    CaseStyle, Config, OutputConfig, OverrideKind, OverrideMatch, PluginOutput,
+    CaseStyle, Config, OutputConfig, OverrideKind, OverrideMatch, PluginOutput, TypeMapping,
 };
 use specmint::cycles::{build_ref_graph, find_circular_names};
 use specmint::error::Result;
@@ -47,6 +47,9 @@ pub struct TsOptions {
     pub compact: bool,
     #[serde(default)]
     pub overrides: Vec<TsOverride>,
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub mapping: TypeMapping,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema, PartialEq, Eq)]
@@ -257,9 +260,14 @@ pub struct TypeStyles {
     array: ArrayType,
     operations: OperationsMode,
     overrides: OverrideSet<TsOverride>,
+    mapping: TypeMapping,
 }
 
 impl TypeStyles {
+    pub fn mapping(&self) -> TypeMapping {
+        self.mapping
+    }
+
     pub fn enum_style(&self, schema_name: &str) -> EnumStyle {
         self.overrides
             .matching(OverrideKind::SchemaName, schema_name)
@@ -617,6 +625,10 @@ impl<'a> SchemaTypeNames<'a> {
         self.binary_as_blob
     }
 
+    pub fn mapping(&self) -> TypeMapping {
+        self.styles.mapping
+    }
+
     pub fn with_ref_renderer(mut self, renderer: &'a dyn Fn(&str) -> String) -> Self {
         self.ref_renderer = Some(renderer);
         self
@@ -744,13 +756,18 @@ impl Default for TsOptions {
             strip_readonly: true,
             compact: true,
             overrides: Vec::new(),
+            mapping: TypeMapping::default(),
         }
     }
 }
 
 impl TsOptions {
     pub fn from_config(config: &Config) -> Result<Self> {
-        config.plugins.section_or_default(TsPlugin.name())
+        let options: Self = config.plugins.section_or_default(TsPlugin.name())?;
+        Ok(Self {
+            mapping: config.adapter.type_mapping(),
+            ..options
+        })
     }
 
     pub fn styles(&self) -> Result<TypeStyles> {
@@ -773,6 +790,7 @@ impl TsOptions {
                 OverrideKind::SchemaName,
                 "plugins.ts.overrides",
             )?,
+            mapping: self.mapping,
         })
     }
 
@@ -2084,7 +2102,7 @@ fn write_content_variants(
             BodyShape::Form(schema) => {
                 schema_to_ts(schema, &schema_types.with_binary_as_blob(), strip_readonly)?
             }
-            BodyShape::Unknown => "any".to_string(),
+            BodyShape::Unknown => schema_types.styles.mapping.empty_schema.as_str().to_string(),
             BodyShape::Text => "string".to_string(),
             BodyShape::Blob => "Blob".to_string(),
         };
@@ -2552,7 +2570,10 @@ fn object_body(
         fields.push((optional, ts));
     }
     if let Some(additional) = additional_properties {
-        let ts = schema_to_ts(additional, schema_types, strip_readonly)?;
+        let ts = match additional {
+            SchemaNode::Unknown { .. } => schema_types.styles.mapping.unknown.as_str().to_string(),
+            other => schema_to_ts(other, schema_types, strip_readonly)?,
+        };
         let index = index_type(ts, &fields, schema_types);
         let _ = writeln!(body, "  [key: string]: {index};");
     }
@@ -2565,7 +2586,7 @@ fn index_type(
     fields: &[(bool, String)],
     schema_types: &SchemaTypeNames<'_>,
 ) -> String {
-    if additional == "any" {
+    if additional == "any" || additional == "unknown" {
         return additional;
     }
     let nullable_additional = additional.strip_suffix(" | null").map(str::to_string);
@@ -2623,10 +2644,14 @@ fn schema_to_ts(
         }
         SchemaNode::Primitive {
             primitive,
+            format,
             nullable,
             ..
         } => {
+            let mapping = schema_types.styles.mapping;
             let base = match primitive {
+                _ if mapping.is_date(*primitive, format.as_deref()) => "Date",
+                _ if mapping.is_bigint(*primitive, format.as_deref()) => "bigint",
                 PrimitiveKind::String => "string",
                 PrimitiveKind::Number | PrimitiveKind::Integer => "number",
                 PrimitiveKind::Boolean => "boolean",
@@ -2656,10 +2681,11 @@ fn schema_to_ts(
             ..
         } => {
             if properties.is_empty() {
+                let unknown = schema_types.styles.mapping.unknown.as_str();
                 if let Some(additional) = additional_properties {
                     match additional.as_ref() {
                         SchemaNode::Unknown { .. } => {
-                            return Ok(nullable_type("any", *nullable));
+                            return Ok(nullable_type(unknown, *nullable));
                         }
                         other => {
                             let ts = schema_to_ts(other, schema_types, strip_readonly)?;
@@ -2667,7 +2693,7 @@ fn schema_to_ts(
                         }
                     }
                 }
-                return Ok(nullable_type("any", *nullable));
+                return Ok(nullable_type(unknown, *nullable));
             }
             let body = object_body(
                 properties,
@@ -2753,7 +2779,7 @@ fn schema_to_ts(
             )?;
             Ok(nullable_type(&parts.join(" | "), saw_null))
         }
-        SchemaNode::Unknown { .. } => Ok("any".into()),
+        SchemaNode::Unknown { .. } => Ok(schema_types.styles.mapping.empty_schema.as_str().into()),
     }
 }
 

@@ -11,7 +11,8 @@ use specmint::adapter::{
 };
 
 use specmint::config::{
-    AffixNamingPatch, AffixNamingRule, CaseStyle, Config, OutputConfig, PluginOutput,
+    AffixNamingPatch, AffixNamingRule, CaseStyle, Config, OutputConfig, PluginOutput, TypeMapping,
+    UnknownType,
 };
 use specmint::cycles::{CycleKind, Cycles, collect_refs};
 use specmint::error::Result;
@@ -456,6 +457,7 @@ fn render_zod(plugin: &PluginContext<'_>, zod: &ZodOptions) -> Result<(String, V
             inlined: None,
             siblings: &[],
             findings: &findings,
+            mapping: plugin.config.adapter.type_mapping(),
         };
         let expr = schema_to_zod(schema, ctx)?;
         let annotation = if annotated.contains(&name.as_str()) {
@@ -486,6 +488,7 @@ struct ZodCtx<'a> {
     inlined: Option<&'a InlineStack<'a>>,
     siblings: &'a [&'a SchemaNode],
     findings: &'a RefCell<Vec<Finding>>,
+    mapping: TypeMapping,
 }
 
 impl ZodCtx<'_> {
@@ -577,6 +580,12 @@ fn schema_to_zod(schema: &SchemaNode, ctx: ZodCtx<'_>) -> Result<String> {
         } => {
             let coerce = ctx.zod.coercion.pick();
             let mut expr = match primitive {
+                _ if ctx.mapping.is_date(*primitive, format.as_deref()) => "z.coerce.date()".into(),
+                _ if ctx.mapping.is_bigint(*primitive, format.as_deref()) => with_checks(
+                    "z.coerce.bigint()".into(),
+                    bigint_checks(constraints.number),
+                    &ctx,
+                ),
                 PrimitiveKind::String => match format.as_deref() {
                     Some("date-time") => "z.iso.datetime({ offset: true })".into(),
                     Some("date") => "z.iso.date()".into(),
@@ -687,7 +696,7 @@ fn schema_to_zod(schema: &SchemaNode, ctx: ZodCtx<'_>) -> Result<String> {
         SchemaNode::Object { .. } => object_to_zod(schema, ObjectStyle::Open, &[], ctx)?,
         SchemaNode::AllOf { items, nullable } => all_of_to_zod(items, *nullable, ctx)?,
         SchemaNode::OneOf { .. } | SchemaNode::AnyOf { .. } => union_to_zod(schema, ctx)?,
-        SchemaNode::Unknown { .. } => "z.unknown()".into(),
+        SchemaNode::Unknown { .. } => unknown_expr(ctx.mapping.empty_schema),
     };
     Ok(base)
 }
@@ -887,7 +896,10 @@ fn object_to_zod(
     );
     let mut expr = object_call(style, &format!("\n{}\n", fields.join(",\n")));
     if let Some(ap) = additional_properties {
-        let ap_expr = schema_to_zod(ap, ctx)?;
+        let ap_expr = match ap.as_ref() {
+            SchemaNode::Unknown { .. } => unknown_expr(ctx.mapping.unknown),
+            other => schema_to_zod(other, ctx)?,
+        };
         expr = catchall_expr(expr, ap_expr, &ctx);
     }
     if *nullable {
@@ -1088,6 +1100,29 @@ fn length_checks(length: LengthBounds) -> Vec<Check> {
             method,
             mini,
             argument: bound.to_string(),
+        })
+    })
+    .collect()
+}
+
+fn unknown_expr(kind: UnknownType) -> String {
+    format!("z.{}()", kind.as_str())
+}
+
+fn bigint_checks(bounds: NumberBounds) -> Vec<Check> {
+    let whole = |bound: f64| format!("{bound}n");
+    [
+        ("min", "gte", bounds.minimum.map(f64::ceil)),
+        ("max", "lte", bounds.maximum.map(f64::floor)),
+        ("gt", "gt", bounds.exclusive_minimum.map(f64::floor)),
+        ("lt", "lt", bounds.exclusive_maximum.map(f64::ceil)),
+    ]
+    .into_iter()
+    .filter_map(|(method, mini, bound)| {
+        bound.map(|bound| Check {
+            method,
+            mini,
+            argument: whole(bound),
         })
     })
     .collect()

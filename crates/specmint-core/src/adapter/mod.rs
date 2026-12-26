@@ -1,6 +1,7 @@
 mod discriminator;
 mod filter;
 mod model;
+mod options;
 mod parse;
 mod swagger;
 mod validate;
@@ -8,6 +9,7 @@ mod validate;
 pub use discriminator::{MemberTag, declared_property, fixed_values, propagate_discriminators};
 pub use filter::SpecFilter;
 pub use model::*;
+pub use options::{AdapterFindings, apply_adapter_options};
 pub use parse::{parse_and_validate, parse_openapi};
 pub use validate::{
     SpecFindings, SpecNote, SpecProblem, naming_problems, operation_location, problems_message,

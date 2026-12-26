@@ -199,6 +199,8 @@ fn convert_spec_reporting(spec: OpenAPI) -> Result<(ParsedSpec, Inheritance)> {
             schemas,
             operations,
             security_schemes,
+            servers: spec.servers.iter().map(server_node).collect(),
+            base_url: None,
         },
         inheritance,
     ))
@@ -712,6 +714,26 @@ fn convert_security_scheme(scheme: &openapiv3::SecurityScheme) -> SecurityScheme
     }
 }
 
+fn server_node(server: &openapiv3::Server) -> ServerNode {
+    ServerNode {
+        url: server.url.clone(),
+        variables: server
+            .variables
+            .iter()
+            .flatten()
+            .map(|(name, variable)| {
+                (
+                    name.clone(),
+                    ServerVariable {
+                        default: variable.default.clone(),
+                        allowed: variable.enumeration.clone(),
+                    },
+                )
+            })
+            .collect(),
+    }
+}
+
 fn server_url(server: &openapiv3::Server) -> String {
     let mut url = server.url.clone();
     for (name, variable) in server.variables.iter().flatten() {
@@ -785,6 +807,7 @@ fn convert_response_headers(
             explode: None,
             allow_reserved: false,
             content_type: parameter_content_type(&header.format),
+            spec_name: None,
         });
     }
     Ok(out)
@@ -859,6 +882,7 @@ fn convert_parameter(
         explode: data.explode,
         allow_reserved,
         content_type: parameter_content_type(&data.format),
+        spec_name: None,
     }))
 }
 

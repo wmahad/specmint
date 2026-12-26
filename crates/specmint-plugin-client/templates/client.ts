@@ -81,10 +81,11 @@ export function createClient(initial: ClientConfig = {}): ClientInstance {
       options: { ...current.options, ...config.options },
     });
     const contentType = response.headers.get('content-type') ?? undefined;
-    const body =
+    const decoded =
       method === 'HEAD' || emptyStatuses.has(response.status)
         ? undefined
         : await resolveMediaType(mediaTypes, contentType)?.decode?.(response);
+    const body = decoded !== undefined && config.revive ? config.revive(response.status, decoded) : decoded;
     const shared = { status: response.status, contentType, headers: response.headers, request, response };
     if (response.ok) return { ...shared, data: body, error: undefined };
     const error = body ?? { status: response.status, statusText: response.statusText };
