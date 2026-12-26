@@ -8,7 +8,9 @@ use regex::Regex;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use crate::adapter::{EnumValue, MediaType, OperationNode, ParsedSpec, operation_location};
+use crate::adapter::{
+    EnumValue, MediaType, OperationNode, ParameterLocation, ParsedSpec, operation_location,
+};
 use crate::config::{
     AffixNamingPatch, AffixNamingRule, CaseStyle, EnumMemberNamingRule, IdentNamingRule,
     NamingConfig, NamingOverride, OverrideKind, OverrideMatch,
@@ -478,6 +480,24 @@ impl Naming {
             return rename.clone();
         }
         apply_ident_rule(operation_id, &self.operation_rule(operation_id))
+    }
+
+    pub fn parameter_type_base(
+        &self,
+        operation_id: &str,
+        location: ParameterLocation,
+        parameter: &str,
+    ) -> String {
+        format!(
+            "{}{}{}",
+            self.operation_type_base(operation_id),
+            location.type_word(),
+            to_case(parameter, CaseStyle::PascalCase)
+        )
+    }
+
+    pub fn error_type_base(&self, operation_id: &str) -> String {
+        format!("{}Error", self.operation_type_base(operation_id))
     }
 }
 

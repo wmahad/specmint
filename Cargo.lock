@@ -1621,6 +1621,7 @@ dependencies = [
  "serde_json",
  "specmint",
  "specmint-plugin-ts",
+ "specmint-plugin-zod",
 ]
 
 [[package]]
@@ -1660,6 +1661,7 @@ dependencies = [
  "specmint-hooks",
  "specmint-plugin-client",
  "specmint-plugin-ts",
+ "specmint-plugin-zod",
 ]
 
 [[package]]
@@ -1677,6 +1679,7 @@ dependencies = [
 name = "specmint-plugin-zod"
 version = "0.1.0"
 dependencies = [
+ "indexmap",
  "schemars",
  "serde",
  "serde_json",

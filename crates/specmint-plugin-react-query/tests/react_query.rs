@@ -7,6 +7,7 @@ use specmint::testing::{PETSTORE, config, files, spec};
 use specmint_plugin_client::ClientPlugin;
 use specmint_plugin_react_query::ReactQueryPlugin;
 use specmint_plugin_ts::TsPlugin;
+use specmint_plugin_zod::ZodPlugin;
 
 fn generate(yaml: &str, react_query: serde_json::Value) -> BTreeMap<String, String> {
     generate_with(yaml, json!({}), react_query)
@@ -346,6 +347,7 @@ fn petstore_has_nothing_to_report() {
 fn the_client_plugin_being_off_is_a_config_error_naming_the_fix() {
     let registry = PluginRegistry::new(vec![
         Box::new(TsPlugin),
+        Box::new(ZodPlugin),
         Box::new(ClientPlugin),
         Box::new(ReactQueryPlugin),
     ])

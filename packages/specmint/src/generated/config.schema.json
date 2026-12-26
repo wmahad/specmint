@@ -851,6 +851,9 @@
         "returnType": {
           "$ref": "#/$defs/ClientReturnType"
         },
+        "validator": {
+          "$ref": "#/$defs/ClientValidator"
+        },
         "naming": {
           "$ref": "#/$defs/AffixNamingPatch"
         },
@@ -869,6 +872,41 @@
         "data",
         "plain"
       ]
+    },
+    "ClientValidator": {
+      "anyOf": [
+        {
+          "enum": [
+            "zod",
+            false
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "request": {
+              "enum": [
+                "zod",
+                false
+              ]
+            },
+            "params": {
+              "enum": [
+                "zod",
+                false
+              ]
+            },
+            "response": {
+              "enum": [
+                "zod",
+                false
+              ]
+            }
+          }
+        }
+      ],
+      "default": false
     },
     "ReactQueryOptions": {
       "type": "object",
