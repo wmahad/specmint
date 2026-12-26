@@ -213,11 +213,27 @@ impl Plugin for MswPlugin {
             declare("handlers".to_string(), Slot::Reserved);
         }
         let operation_types = OperationTypes::new(ctx.naming, ctx.spec);
+        let local = TsOptions::from_config(ctx.config)?.local_operation_types(
+            ctx.naming,
+            ctx.spec,
+            &operation_types,
+            operation_types
+                .iter()
+                .flat_map(type_imports)
+                .map(|type_name| type_name.name.as_str()),
+        )?;
+        for type_name in &local.declared {
+            declare(type_name.name.clone(), type_name.slot.clone());
+        }
+        let used = operation_types
+            .iter()
+            .flat_map(type_imports)
+            .map(|type_name| (type_name.name.as_str(), type_name.slot.clone()));
+        for (name, slot) in local.imports(used) {
+            declare(name, slot);
+        }
         for (index, names) in operation_types.iter().enumerate() {
             let operation = names.operation();
-            for type_name in type_imports(names) {
-                declare(type_name.name.clone(), type_name.slot.clone());
-            }
             if options.parser == MswParser::Faker
                 && let Some(success) = success_type(names)
             {
@@ -249,7 +265,8 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
     let spec = ctx.spec;
     let naming = ctx.naming;
     let use_faker = msw_cfg.parser == MswParser::Faker;
-    let types_file = TsOptions::from_config(ctx.config)?.import_path(&ctx.config.output);
+    let ts_options = TsOptions::from_config(ctx.config)?;
+    let types_file = ts_options.import_path(&ctx.config.output);
     let factories = FakerOptions::from_config(ctx.config)?;
     let factories_file = factories.import_path(&ctx.config.output);
     let factory_names = factories.names()?;
@@ -454,6 +471,22 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
         let _ = writeln!(out, "export const handlers = createHandlers();");
         out.push('\n');
     }
+
+    let local = ts_options.local_operation_types(
+        naming,
+        spec,
+        &operation_types,
+        imported_types.iter().map(String::as_str),
+    )?;
+    let imported_types: IndexSet<String> = local
+        .imports(
+            imported_types
+                .iter()
+                .map(|name| (name.as_str(), Slot::Reserved)),
+        )
+        .map(|(name, _)| name)
+        .collect();
+    out.insert_str(0, &local.source);
 
     let mut header = String::new();
     let _ = writeln!(header, "import {{ delay, http, HttpResponse }} from 'msw';");

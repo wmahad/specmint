@@ -16,7 +16,7 @@ use specmint::config::{
 use specmint::cycles::{CycleKind, Cycles, collect_refs};
 use specmint::error::Result;
 use specmint::naming::{
-    Declaration, Naming, Scope, Slot, apply_affix_rule, apply_affix_rule_with_suffix, property_key,
+    Declaration, Naming, Scope, Slot, apply_affix_rule, apply_affix_rule_with_suffix, object_key,
     quote, regex_literal,
 };
 use specmint::plugin::{OutputFile, Plugin, PluginContext};
@@ -840,7 +840,7 @@ fn object_to_zod(
             checks.push(field);
             field = all_checks(checks, is_required || required_elsewhere, ctx);
         }
-        let key = property_key(prop);
+        let key = object_key(prop);
         if in_cycle {
             fields.push(format!("  get {key}() {{ return {field}; }}"));
         } else {
@@ -958,7 +958,7 @@ fn colliding_fields(spreads: &[Spread<'_>], overridden: &[&str], ctx: ZodCtx<'_>
         if checks.len() > 1 {
             fields.push(format!(
                 "{}: {}",
-                property_key(key),
+                object_key(key),
                 all_checks(checks, required, ctx)
             ));
         }
@@ -1042,7 +1042,7 @@ fn chained_strict_ref(name: &str, shape: Option<&str>, ctx: ZodCtx<'_>) -> Optio
 }
 
 fn tag_shape(property: &str, literal: &str) -> String {
-    format!("{{ {}: {literal} }}", property_key(property))
+    format!("{{ {}: {literal} }}", object_key(property))
 }
 
 fn length_checks(length: LengthBounds) -> Vec<Check> {
@@ -1210,7 +1210,7 @@ fn strict_spreads(
         checks.push(literal.to_string());
         format!(
             "{}: {}",
-            property_key(property),
+            object_key(property),
             all_checks(checks, true, ctx)
         )
     });

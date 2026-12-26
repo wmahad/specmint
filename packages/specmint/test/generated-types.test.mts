@@ -453,7 +453,7 @@ components:
         inlineMixed: { enum: [a, 2, false] }
 `;
 
-for (const style of ["asConst", "enum", "literal"]) {
+for (const style of ["asConst", "enum", "constEnum", "literal", "inlineLiteral"]) {
   test(`string, number, boolean, null and mixed enums pass tsc --strict in types, zod and factories under the ${style} enum style`, () => {
     const project = path.join(dir, `enum-kinds-${style}`);
     mkdirSync(project);
@@ -472,7 +472,9 @@ for (const style of ["asConst", "enum", "literal"]) {
     const expected = {
       asConst: [],
       enum: ["schema `Flag`", "schema `Toggle`", "schema `MaybeFlag`", "schema `Mixed`", "inline enum on operation `findThings` parameter `on`"],
-      literal: ["inline enum on operation `findThings` parameter `on`"],
+      constEnum: ["schema `Flag`", "schema `Toggle`", "schema `MaybeFlag`", "schema `Mixed`", "inline enum on operation `findThings` parameter `on`"],
+      literal: [],
+      inlineLiteral: [],
     }[style];
     assert.deepEqual(fellBack, expected, generated.stderr);
 

@@ -77,7 +77,7 @@ pub fn one_file_with_defaults(plugin: &dyn Plugin, yaml: &str) -> String {
 pub fn assert_imports_resolve(files: &BTreeMap<String, String>, importers: &[&str]) {
     let import_re = regex::Regex::new(r"import (?:type )?\{([^}]*)\} from '\./([^']+)';").unwrap();
     let export_re = regex::Regex::new(
-        r"(?m)^export (?:type|interface|enum|const|function|async function) ([A-Za-z0-9_$]+)",
+        r"(?m)^export (?:type|interface|const enum|enum|const|function|async function) ([A-Za-z0-9_$]+)",
     )
     .unwrap();
     let mut checked = 0;

@@ -73,7 +73,7 @@ fn is_js_whitespace(c: char) -> bool {
     )
 }
 
-fn parses_as_integer(raw: &str) -> bool {
+pub fn parses_as_integer(raw: &str) -> bool {
     let trimmed = raw.trim_start_matches(is_js_whitespace);
     let unsigned = trimmed.strip_prefix(['-', '+']).unwrap_or(trimmed);
     unsigned.starts_with(|c: char| c.is_ascii_digit())
@@ -236,26 +236,53 @@ pub fn enum_members(
     values: &[EnumValue],
     rule: &EnumMemberNamingRule,
 ) -> Vec<String> {
-    let mut taken = HashSet::new();
-    values
+    let bases = values.iter().map(|value| {
+        escape_member(match value {
+            EnumValue::String(raw) => string_member(type_name, raw, rule),
+            EnumValue::Number(n) => format!("Value{n}").replace('.', "_"),
+            EnumValue::Bool(true) => "True".to_string(),
+            EnumValue::Bool(false) => "False".to_string(),
+            EnumValue::Null => "Null".to_string(),
+        })
+    });
+    distinct_names(bases, &[PROTOTYPE_KEY])
         .iter()
-        .map(|value| {
-            let base = escape_member(match value {
-                EnumValue::String(raw) => string_member(type_name, raw, rule),
-                EnumValue::Number(n) => format!("Value{n}").replace('.', "_"),
-                EnumValue::Bool(true) => "True".to_string(),
-                EnumValue::Bool(false) => "False".to_string(),
-                EnumValue::Null => "Null".to_string(),
-            });
+        .map(|name| property_key(name))
+        .collect()
+}
+
+const PROTOTYPE_KEY: &str = "__proto__";
+
+pub fn distinct_names(bases: impl IntoIterator<Item = String>, reserved: &[&str]) -> Vec<String> {
+    let mut taken: HashSet<String> = reserved.iter().map(|name| name.to_string()).collect();
+    bases
+        .into_iter()
+        .map(|base| {
             let mut name = base.clone();
             let mut counter = 2;
             while !taken.insert(name.clone()) {
                 name = format!("{base}_{counter}");
                 counter += 1;
             }
-            property_key(&name)
+            name
         })
         .collect()
+}
+
+pub fn prefix_integer_key(type_name: &str, raw: &str) -> String {
+    if parses_as_integer(raw) {
+        format!("{type_name}_{raw}")
+    } else {
+        raw.to_string()
+    }
+}
+
+pub fn object_key(name: &str) -> String {
+    if name == PROTOTYPE_KEY {
+        format!("[{}]", quote(name))
+    } else {
+        property_key(name)
+    }
 }
 
 fn escape_member(name: String) -> String {
@@ -271,8 +298,8 @@ fn escape_member(name: String) -> String {
 }
 
 fn string_member(type_name: &str, raw: &str, rule: &EnumMemberNamingRule) -> String {
-    let keyed = if rule.digit_prefix && parses_as_integer(raw) {
-        format!("{type_name}_{raw}")
+    let keyed = if rule.digit_prefix {
+        prefix_integer_key(type_name, raw)
     } else {
         raw.to_string()
     };

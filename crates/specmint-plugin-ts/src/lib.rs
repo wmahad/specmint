@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -19,7 +19,8 @@ use specmint::config::{
 use specmint::cycles::{build_ref_graph, find_circular_names};
 use specmint::error::Result;
 use specmint::naming::{
-    Declaration, Naming, Override, OverrideSet, Scope, Slot, property_key, quote, to_case,
+    Declaration, Naming, Override, OverrideSet, Scope, Slot, distinct_names, is_identifier_name,
+    object_key, prefix_integer_key, property_key, quote, to_case,
 };
 use specmint::plugin::{OutputFile, Plugin, PluginContext};
 
@@ -34,6 +35,12 @@ pub struct TsOptions {
     pub enum_options: EnumOptions,
     #[serde(default)]
     pub syntax_type: ObjectSyntax,
+    #[serde(default)]
+    pub optional_type: OptionalType,
+    #[serde(default)]
+    pub array_type: ArrayType,
+    #[serde(default)]
+    pub operations: OperationsMode,
     #[serde(default = "default_true")]
     pub strip_readonly: bool,
     #[serde(default = "default_true")]
@@ -42,17 +49,26 @@ pub struct TsOptions {
     pub overrides: Vec<TsOverride>,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, JsonSchema, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct EnumOptions {
     #[serde(rename = "type", default = "default_enum_style")]
     pub style: EnumStyle,
+    #[serde(default)]
+    pub const_casing: Option<ConstCasing>,
+    #[serde(default)]
+    pub type_suffix: Option<String>,
+    #[serde(default)]
+    pub key_casing: Option<KeyCasing>,
 }
 
 impl Default for EnumOptions {
     fn default() -> Self {
         Self {
             style: default_enum_style(),
+            const_casing: None,
+            type_suffix: None,
+            key_casing: None,
         }
     }
 }
@@ -68,8 +84,144 @@ pub struct EnumOverride {
 #[serde(rename_all = "camelCase")]
 pub enum EnumStyle {
     Enum,
+    ConstEnum,
     Literal,
+    InlineLiteral,
     AsConst,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EnumOption {
+    ConstCasing,
+    TypeSuffix,
+    KeyCasing,
+}
+
+impl EnumOption {
+    const ALL: [Self; 3] = [Self::ConstCasing, Self::TypeSuffix, Self::KeyCasing];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::ConstCasing => "constCasing",
+            Self::TypeSuffix => "typeSuffix",
+            Self::KeyCasing => "keyCasing",
+        }
+    }
+
+    fn writes(self) -> &'static str {
+        match self {
+            Self::ConstCasing => "`as const` object",
+            Self::TypeSuffix => "separate key type",
+            Self::KeyCasing => "enum keys",
+        }
+    }
+
+    fn is_set(self, options: &EnumOptions) -> bool {
+        match self {
+            Self::ConstCasing => options.const_casing.is_some(),
+            Self::TypeSuffix => options.type_suffix.is_some(),
+            Self::KeyCasing => options.key_casing.is_some(),
+        }
+    }
+}
+
+impl EnumStyle {
+    fn writes_ts_enum(self) -> bool {
+        matches!(self, Self::Enum | Self::ConstEnum)
+    }
+
+    fn applies(self, option: EnumOption) -> bool {
+        match option {
+            EnumOption::ConstCasing | EnumOption::TypeSuffix => self == Self::AsConst,
+            EnumOption::KeyCasing => self == Self::AsConst || self.writes_ts_enum(),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Enum => "enum",
+            Self::ConstEnum => "constEnum",
+            Self::Literal => "literal",
+            Self::InlineLiteral => "inlineLiteral",
+            Self::AsConst => "asConst",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum ConstCasing {
+    #[default]
+    CamelCase,
+    PascalCase,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum KeyCasing {
+    ScreamingSnakeCase,
+    SnakeCase,
+    PascalCase,
+    CamelCase,
+    None,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum OptionalType {
+    #[default]
+    QuestionToken,
+    Undefined,
+    QuestionTokenAndUndefined,
+}
+
+impl OptionalType {
+    fn field(self, key: &str, ts: &str, optional: bool) -> String {
+        match (optional, self) {
+            (false, _) => format!("{key}: {ts}"),
+            (true, Self::QuestionToken) => format!("{key}?: {ts}"),
+            (true, Self::Undefined) => format!("{key}: {}", with_undefined(ts)),
+            (true, Self::QuestionTokenAndUndefined) => format!("{key}?: {}", with_undefined(ts)),
+        }
+    }
+
+    fn option_field(self, key: &str, ts: &str, optional: bool) -> String {
+        match self {
+            Self::Undefined => Self::QuestionTokenAndUndefined.field(key, ts, optional),
+            other => other.field(key, ts, optional),
+        }
+    }
+}
+
+fn with_undefined(ts: &str) -> String {
+    if ts == "never" {
+        return "undefined".to_string();
+    }
+    if ts.ends_with("| undefined") || ts == "undefined" || ts == "any" {
+        return ts.to_string();
+    }
+    let ts = if ts.contains("=>") {
+        format!("({ts})")
+    } else {
+        ts.to_string()
+    };
+    format!("{ts} | undefined")
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum ArrayType {
+    #[default]
+    Array,
+    Generic,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum OperationsMode {
+    #[default]
+    Export,
+    Inline,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, JsonSchema, PartialEq, Eq, Default)]
@@ -99,8 +251,11 @@ impl Override for TsOverride {
 
 #[derive(Debug)]
 pub struct TypeStyles {
-    enum_style: EnumStyle,
+    enum_options: EnumOptions,
     syntax: ObjectSyntax,
+    optional: OptionalType,
+    array: ArrayType,
+    operations: OperationsMode,
     overrides: OverrideSet<TsOverride>,
 }
 
@@ -109,7 +264,7 @@ impl TypeStyles {
         self.overrides
             .matching(OverrideKind::SchemaName, schema_name)
             .find_map(|ovr| ovr.enum_options.and_then(|e| e.style))
-            .unwrap_or(self.enum_style)
+            .unwrap_or(self.enum_options.style)
     }
 
     pub fn syntax(&self, schema_name: &str) -> ObjectSyntax {
@@ -117,6 +272,83 @@ impl TypeStyles {
             .matching(OverrideKind::SchemaName, schema_name)
             .find_map(|ovr| ovr.syntax_type)
             .unwrap_or(self.syntax)
+    }
+
+    pub fn operations(&self) -> OperationsMode {
+        self.operations
+    }
+
+    pub fn inlines_enums(&self) -> bool {
+        self.operations == OperationsMode::Inline
+            || self.enum_options.style == EnumStyle::InlineLiteral
+    }
+
+    pub fn enum_object_name(&self, naming: &Naming, type_name: &str) -> String {
+        match self.enum_options.const_casing.unwrap_or_default() {
+            ConstCasing::CamelCase => naming.enum_object_name(type_name),
+            ConstCasing::PascalCase => type_name.to_string(),
+        }
+    }
+
+    pub fn enum_key_type_name(&self, type_name: &str) -> String {
+        let suffix = self
+            .enum_options
+            .type_suffix
+            .as_deref()
+            .unwrap_or(AS_CONST_TYPE_SUFFIX);
+        format!("{type_name}{suffix}")
+    }
+
+    fn as_const_names(&self, naming: &Naming, type_name: &str) -> Vec<String> {
+        let object = self.enum_object_name(naming, type_name);
+        let key_type = self.enum_key_type_name(type_name);
+        if object == key_type {
+            vec![object]
+        } else {
+            vec![object, key_type]
+        }
+    }
+
+    pub fn enum_members(
+        &self,
+        naming: &Naming,
+        schema_name: &str,
+        type_name: &str,
+        values: &[EnumValue],
+    ) -> Vec<String> {
+        let cased = |casing| {
+            cased_enum_keys(
+                values,
+                casing,
+                Some(type_name),
+                &[PROTOTYPE_KEY],
+                property_key,
+            )
+        };
+        match self.enum_options.key_casing {
+            Some(casing) => cased(casing),
+            None => naming
+                .enum_members(schema_name, type_name, values)
+                .unwrap_or_else(|| cased(KeyCasing::None)),
+        }
+    }
+
+    fn as_const_keys(&self, values: &[EnumValue]) -> Vec<String> {
+        cased_enum_keys(
+            values,
+            self.enum_options.key_casing.unwrap_or(KeyCasing::None),
+            None,
+            &[],
+            object_key,
+        )
+    }
+
+    fn const_enum(&self, schema_name: Option<&str>) -> bool {
+        let style = match schema_name {
+            Some(name) => self.enum_style(name),
+            None => self.enum_options.style,
+        };
+        style == EnumStyle::ConstEnum
     }
 
     pub fn enum_shape(&self, schema_name: &str, schema: &SchemaNode) -> Option<EnumShape> {
@@ -132,16 +364,15 @@ impl TypeStyles {
             return None;
         };
         let wanted = self.enum_style(schema_name);
-        let fell_back = wanted == EnumStyle::Enum && !fits_ts_enum(values);
-        let style = if fell_back {
-            EnumStyle::AsConst
-        } else {
-            wanted
-        };
-        let shape = match style {
-            EnumStyle::Enum => EnumShape::TsEnum,
+        let fell_back = wanted.writes_ts_enum() && !fits_ts_enum(values);
+        let shape = match wanted {
+            _ if fell_back && *is_const => EnumShape::LiteralType,
+            _ if fell_back => EnumShape::AsConstObject,
+            EnumStyle::Enum | EnumStyle::ConstEnum => EnumShape::TsEnum,
             EnumStyle::AsConst if !is_const => EnumShape::AsConstObject,
-            EnumStyle::AsConst | EnumStyle::Literal => EnumShape::LiteralType,
+            EnumStyle::AsConst | EnumStyle::Literal | EnumStyle::InlineLiteral => {
+                EnumShape::LiteralType
+            }
         };
         Some(EnumDecision { shape, fell_back })
     }
@@ -152,20 +383,32 @@ impl TypeStyles {
 
     pub fn inline_enum_decision(&self, values: &[EnumValue]) -> EnumDecision {
         let fits = fits_ts_enum(values);
-        match self.enum_style {
-            EnumStyle::Enum | EnumStyle::Literal if fits => EnumDecision {
-                shape: EnumShape::TsEnum,
-                fell_back: false,
-            },
-            EnumStyle::Enum | EnumStyle::Literal => EnumDecision {
-                shape: EnumShape::AsConstObject,
-                fell_back: true,
-            },
-            EnumStyle::AsConst => EnumDecision {
-                shape: EnumShape::AsConstObject,
-                fell_back: false,
-            },
-        }
+        let (shape, fell_back) = match self.enum_options.style {
+            EnumStyle::Enum | EnumStyle::ConstEnum if fits => (EnumShape::TsEnum, false),
+            EnumStyle::Enum | EnumStyle::ConstEnum => (EnumShape::AsConstObject, true),
+            EnumStyle::Literal | EnumStyle::InlineLiteral => (EnumShape::LiteralType, false),
+            EnumStyle::AsConst => (EnumShape::AsConstObject, false),
+        };
+        EnumDecision { shape, fell_back }
+    }
+
+    fn ignored_enum_options(&self, fallbacks: &[EnumFallback]) -> Vec<EnumOption> {
+        let as_const_fallback = fallbacks
+            .iter()
+            .any(|fallback| fallback.shape == EnumShape::AsConstObject)
+            .then_some(EnumStyle::AsConst);
+        let written: Vec<EnumStyle> = self
+            .overrides
+            .iter()
+            .filter_map(|ovr| ovr.enum_options.and_then(|e| e.style))
+            .chain([self.enum_options.style])
+            .chain(as_const_fallback)
+            .collect();
+        EnumOption::ALL
+            .into_iter()
+            .filter(|option| option.is_set(&self.enum_options))
+            .filter(|option| !written.iter().any(|style| style.applies(*option)))
+            .collect()
     }
 
     fn enum_fallbacks(&self, spec: &ParsedSpec, naming: &Naming) -> Vec<EnumFallback> {
@@ -180,7 +423,8 @@ impl TypeStyles {
                 });
             }
         }
-        for op_names in OperationTypes::new(naming, spec).iter() {
+        let operations = OperationTypes::new(naming, spec);
+        for op_names in operations.iter().filter(|_| !self.inlines_enums()) {
             for (subject, values) in op_names.inline_enums() {
                 let decision = self.inline_enum_decision(&values);
                 if decision.fell_back {
@@ -193,6 +437,47 @@ impl TypeStyles {
         }
         fallbacks
     }
+}
+
+const PROTOTYPE_KEY: &str = "__proto__";
+
+fn cased_enum_keys(
+    values: &[EnumValue],
+    casing: KeyCasing,
+    enum_type: Option<&str>,
+    reserved: &[&str],
+    write_key: fn(&str) -> String,
+) -> Vec<String> {
+    let bases = values.iter().map(|value| {
+        let raw = match value {
+            EnumValue::String(s) => s.clone(),
+            EnumValue::Number(n) => n.to_string(),
+            EnumValue::Bool(b) => b.to_string(),
+            EnumValue::Null => "null".to_string(),
+        };
+        let negative = casing != KeyCasing::None
+            && matches!(value, EnumValue::Number(_))
+            && raw.starts_with('-');
+        let mut raw = match enum_type {
+            Some(type_name) => prefix_integer_key(type_name, &raw),
+            None => raw,
+        };
+        if negative {
+            raw = raw.replacen('-', "minus_", 1);
+        }
+        let cased = match casing {
+            KeyCasing::None => raw.clone(),
+            KeyCasing::ScreamingSnakeCase => to_case(&raw, CaseStyle::SnakeCase).to_uppercase(),
+            KeyCasing::SnakeCase => to_case(&raw, CaseStyle::SnakeCase),
+            KeyCasing::PascalCase => to_case(&raw, CaseStyle::PascalCase),
+            KeyCasing::CamelCase => to_case(&raw, CaseStyle::CamelCase),
+        };
+        if cased.is_empty() { raw } else { cased }
+    });
+    distinct_names(bases, reserved)
+        .iter()
+        .map(|name| write_key(name))
+        .collect()
 }
 
 fn fits_ts_enum(values: &[EnumValue]) -> bool {
@@ -271,6 +556,7 @@ pub struct SchemaTypeNames<'a> {
     binary_as_blob: bool,
     expanding: Option<&'a Expanding<'a>>,
     widened: Rc<Cell<bool>>,
+    used_refs: Option<Rc<RefCell<IndexSet<String>>>>,
 }
 
 impl<'a> SchemaTypeNames<'a> {
@@ -287,6 +573,7 @@ impl<'a> SchemaTypeNames<'a> {
             binary_as_blob: false,
             expanding: None,
             widened: Rc::default(),
+            used_refs: None,
         }
     }
 
@@ -321,7 +608,14 @@ impl<'a> SchemaTypeNames<'a> {
         schema_to_ts(schema, self, false)
     }
 
+    fn record_ref(&self, schema_name: &str) {
+        if let Some(used) = &self.used_refs {
+            used.borrow_mut().insert(schema_name.to_string());
+        }
+    }
+
     fn render_ref(&self, schema_name: &str) -> String {
+        self.record_ref(schema_name);
         match self.ref_renderer {
             Some(renderer) => renderer(schema_name),
             None => self.reference_type_name(schema_name),
@@ -336,7 +630,7 @@ impl<'a> SchemaTypeNames<'a> {
     pub fn reference_type_name(&self, schema_name: &str) -> String {
         let declared = self.naming.schema_type_name(schema_name);
         if self.enum_shape(schema_name) == Some(EnumShape::AsConstObject) {
-            as_const_key_type_name(&declared)
+            self.styles.enum_key_type_name(&declared)
         } else {
             declared
         }
@@ -369,10 +663,11 @@ impl<'a> SchemaTypeNames<'a> {
             return None;
         };
         let position = values.iter().position(|candidate| candidate == value)?;
+        self.record_ref(schema_name);
         let type_name = self.naming.schema_type_name(schema_name);
         let member = self
-            .naming
-            .enum_members(schema_name, &type_name, values)
+            .styles
+            .enum_members(self.naming, schema_name, &type_name, values)
             .swap_remove(position);
         Some(if member.starts_with('\'') {
             format!("{type_name}[{member}]")
@@ -407,10 +702,6 @@ impl TagType {
     }
 }
 
-fn as_const_key_type_name(declared: &str) -> String {
-    format!("{declared}{AS_CONST_TYPE_SUFFIX}")
-}
-
 fn default_true() -> bool {
     true
 }
@@ -429,6 +720,9 @@ impl Default for TsOptions {
             output: default_output(),
             enum_options: EnumOptions::default(),
             syntax_type: ObjectSyntax::Type,
+            optional_type: OptionalType::default(),
+            array_type: ArrayType::default(),
+            operations: OperationsMode::default(),
             strip_readonly: true,
             compact: true,
             overrides: Vec::new(),
@@ -442,9 +736,20 @@ impl TsOptions {
     }
 
     pub fn styles(&self) -> Result<TypeStyles> {
+        if let Some(suffix) = &self.enum_options.type_suffix
+            && !suffix.is_empty()
+            && !is_identifier_name(&format!("A{suffix}"))
+        {
+            return Err(specmint::error::Error::config(format!(
+                "plugins.ts.enum.typeSuffix `{suffix}` would not give a valid type name; use letters, digits, `_` or `$`"
+            )));
+        }
         Ok(TypeStyles {
-            enum_style: self.enum_options.style,
+            enum_options: self.enum_options.clone(),
             syntax: self.syntax_type,
+            optional: self.optional_type,
+            array: self.array_type,
+            operations: self.operations,
             overrides: OverrideSet::for_kind(
                 self.overrides.clone(),
                 OverrideKind::SchemaName,
@@ -859,6 +1164,66 @@ impl<'a> OperationTypeNames<'a> {
 
     pub fn operation(&self) -> &'a OperationNode {
         self.operation
+    }
+
+    fn dependencies(&self, name: &str) -> Vec<&str> {
+        if name == self.options.name {
+            let body: Vec<&str> = if self.body_variants.is_empty() {
+                self.body().into_iter().collect()
+            } else {
+                self.body_variants.iter().map(|v| v.name.as_str()).collect()
+            };
+            return self
+                .param_groups
+                .iter()
+                .map(|group| group.name.as_str())
+                .chain(body)
+                .collect();
+        }
+        if name == self.responses.name {
+            return self
+                .statuses
+                .iter()
+                .flat_map(|status| {
+                    if status.variants.is_empty() {
+                        vec![status.name.as_str()]
+                    } else {
+                        status.variants.iter().map(|v| v.name.as_str()).collect()
+                    }
+                })
+                .collect();
+        }
+        if self.success_alias() == Some(name) {
+            return self
+                .success_status()
+                .and_then(|code| self.status_type(code))
+                .into_iter()
+                .collect();
+        }
+        self.statuses
+            .iter()
+            .filter_map(|status| status.headers.as_ref())
+            .filter(|headers| headers.group.name == name)
+            .filter_map(|headers| headers.alias_of.as_deref())
+            .collect()
+    }
+
+    fn closure(&self, wanted: &IndexSet<String>) -> IndexSet<String> {
+        let mut keep = IndexSet::new();
+        let mut pending: Vec<&str> = self
+            .declared
+            .iter()
+            .filter(|(type_name, declares)| {
+                *declares == Declares::Type && wanted.contains(&type_name.name)
+            })
+            .map(|(type_name, _)| type_name.name.as_str())
+            .collect();
+        while let Some(name) = pending.pop() {
+            if keep.insert(name.to_string()) {
+                pending.extend(self.dependencies(name));
+            }
+        }
+        keep
     }
 
     pub fn statuses(&self) -> impl Iterator<Item = (&'a str, &str, &'a SchemaNode)> + '_ {
@@ -1349,7 +1714,6 @@ impl Plugin for TsPlugin {
     fn declared_names(&self, ctx: &PluginContext<'_>) -> Result<Vec<Declaration>> {
         let options = TsOptions::from_config(ctx.config)?;
         let styles = options.styles()?;
-        let schema_types = SchemaTypeNames::new(ctx.naming, &styles, &ctx.spec.schemas);
         let scope = Scope::File(options.output.path.clone());
         let mut declarations = Vec::new();
         let mut declare = |name: String, slot: &Slot| {
@@ -1362,25 +1726,31 @@ impl Plugin for TsPlugin {
             let slot = Slot::Schema(name.clone());
             let type_name = ctx.naming.schema_type_name(name);
             if styles.enum_shape(name, schema) == Some(EnumShape::AsConstObject) {
-                declare(ctx.naming.enum_object_name(&type_name), &slot);
-                declare(schema_types.reference_type_name(name), &slot);
+                for declared in styles.as_const_names(ctx.naming, &type_name) {
+                    declare(declared, &slot);
+                }
             } else {
                 declare(type_name, &slot);
             }
         }
-        for operation in OperationTypes::new(ctx.naming, ctx.spec).iter() {
+        let operations = OperationTypes::new(ctx.naming, ctx.spec);
+        let exported = operations
+            .iter()
+            .filter(|_| styles.operations() == OperationsMode::Export);
+        for operation in exported {
             let values: IndexMap<&str, Vec<EnumValue>> = operation.inline_enum_values();
             for (type_name, declares) in &operation.declared {
+                if *declares == Declares::InlineEnum && styles.inlines_enums() {
+                    continue;
+                }
                 let shape = values
                     .get(type_name.name.as_str())
                     .filter(|_| *declares == Declares::InlineEnum)
                     .map(|values| styles.inline_enum_shape(values));
                 if shape == Some(EnumShape::AsConstObject) {
-                    declare(
-                        ctx.naming.enum_object_name(&type_name.name),
-                        &type_name.slot,
-                    );
-                    declare(as_const_key_type_name(&type_name.name), &type_name.slot);
+                    for declared in styles.as_const_names(ctx.naming, &type_name.name) {
+                        declare(declared, &type_name.slot);
+                    }
                 } else {
                     declare(type_name.name.clone(), &type_name.slot);
                 }
@@ -1413,8 +1783,9 @@ impl Plugin for TsPlugin {
         let widened = render_types(ctx.spec, &schema_types, &options)
             .map(|(_, widened)| widened)
             .unwrap_or_default();
-        let mut warnings: Vec<String> = styles
-            .enum_fallbacks(ctx.spec, ctx.naming)
+        let fallbacks = styles.enum_fallbacks(ctx.spec, ctx.naming);
+        let ignored = styles.ignored_enum_options(&fallbacks);
+        let mut warnings: Vec<String> = fallbacks
             .into_iter()
             .map(|EnumFallback { subject, shape }| {
                 let form = match shape {
@@ -1430,6 +1801,14 @@ impl Plugin for TsPlugin {
         warnings.extend(widened.into_iter().map(|subject| {
             format!(
                 "{subject} has additionalProperties beside properties of another type, so {path} widens its index signature to their types: an extra key of one of those types type-checks"
+            )
+        }));
+        let style = options.enum_options.style.as_str();
+        warnings.extend(ignored.into_iter().map(|option| {
+            format!(
+                "plugins.ts.enum.{} has no effect with enum.type `{style}`, which writes no {}, so {path} ignores it",
+                option.name(),
+                option.writes()
             )
         }));
         Ok(warnings)
@@ -1477,71 +1856,195 @@ fn render_types(
         }
     }
 
+    let exported = schema_types.styles.operations() == OperationsMode::Export;
+    let emit = OperationEmit {
+        export: "export ",
+        inline_enums: schema_types.styles.inlines_enums(),
+        keep: None,
+    };
+    let mut discarded = String::new();
+    let target = if exported { &mut out } else { &mut discarded };
     for op_names in OperationTypes::new(schema_types.naming, spec).iter() {
-        let op = op_names.operation();
-
-        for group in &op_names.param_groups {
-            write_param_group(&mut out, group, &op.parameters, schema_types)?;
-        }
-
-        for status in &op_names.statuses {
-            write_response_type(&mut out, status, schema_types)?;
-            write_content_variants(&mut out, &status.variants, schema_types, None)?;
-        }
-
-        for headers in op_names.statuses.iter().filter_map(|s| s.headers.as_ref()) {
-            match &headers.alias_of {
-                Some(first) => {
-                    let _ = writeln!(out, "export type {} = {first};", headers.group.name);
-                    out.push('\n');
-                }
-                None => write_param_group(&mut out, &headers.group, headers.headers, schema_types)?,
-            }
-        }
-
-        if let (Some(alias), Some(target)) = (
-            op_names.success_alias(),
-            op_names
-                .success_status()
-                .and_then(|code| op_names.status_type(code)),
-        ) {
-            let _ = writeln!(out, "export type {alias} = {target};");
-            out.push('\n');
-        }
-
-        if let Some(body_name) = op_names.body() {
-            let ts = match (
-                &op.request_body,
-                op.default_request_content().map(request_body_shape),
-            ) {
-                (Some(body), Some(BodyShape::Form(_))) => schema_to_ts(
-                    body,
-                    &schema_types.with_binary_as_blob(),
-                    types_cfg.strip_readonly,
-                )?,
-                (_, Some(BodyShape::Blob)) => "Blob".to_string(),
-                (Some(body), _) => schema_to_ts(body, schema_types, types_cfg.strip_readonly)?,
-                (None, Some(BodyShape::Text)) => "string".to_string(),
-                (None, _) => "unknown".to_string(),
-            };
-            let _ = writeln!(out, "export type {body_name} = {ts};");
-            out.push('\n');
-        }
-        write_content_variants(
-            &mut out,
-            &op_names.body_variants,
-            schema_types,
-            Some(types_cfg.strip_readonly),
-        )?;
-
-        write_options_type(&mut out, op_names);
-        write_responses_type(&mut out, op_names);
+        write_operation_types(target, op_names, schema_types, types_cfg, &emit)?;
         if schema_types.widened.take() {
-            widened.push(format!("operation {}", op.operation_id));
+            widened.push(format!("operation {}", op_names.operation().operation_id));
         }
     }
 
     Ok((out, widened))
+}
+
+struct OperationEmit<'k> {
+    export: &'static str,
+    inline_enums: bool,
+    keep: Option<&'k IndexSet<String>>,
+}
+
+impl OperationEmit<'_> {
+    fn keeps(&self, name: &str) -> bool {
+        self.keep.is_none_or(|keep| keep.contains(name))
+    }
+}
+
+fn write_operation_types(
+    out: &mut String,
+    op_names: &OperationTypeNames<'_>,
+    schema_types: &SchemaTypeNames<'_>,
+    types_cfg: &TsOptions,
+    emit: &OperationEmit<'_>,
+) -> Result<()> {
+    let op = op_names.operation();
+    let export = emit.export;
+
+    for group in &op_names.param_groups {
+        if emit.keeps(&group.name) {
+            write_param_group(out, group, &op.parameters, schema_types, emit)?;
+        }
+    }
+
+    for status in &op_names.statuses {
+        if emit.keeps(&status.name) {
+            write_response_type(out, status, schema_types, emit)?;
+        }
+        write_content_variants(out, &status.variants, schema_types, None, emit)?;
+    }
+
+    for headers in op_names.statuses.iter().filter_map(|s| s.headers.as_ref()) {
+        if !emit.keeps(&headers.group.name) {
+            continue;
+        }
+        match &headers.alias_of {
+            Some(first) => {
+                let _ = writeln!(out, "{export}type {} = {first};", headers.group.name);
+                out.push('\n');
+            }
+            None => write_param_group(out, &headers.group, headers.headers, schema_types, emit)?,
+        }
+    }
+
+    if let (Some(alias), Some(target)) = (
+        op_names.success_alias().filter(|alias| emit.keeps(alias)),
+        op_names
+            .success_status()
+            .and_then(|code| op_names.status_type(code)),
+    ) {
+        let _ = writeln!(out, "{export}type {alias} = {target};");
+        out.push('\n');
+    }
+
+    if let Some(body_name) = op_names.body().filter(|body| emit.keeps(body)) {
+        let ts = match (
+            &op.request_body,
+            op.default_request_content().map(request_body_shape),
+        ) {
+            (Some(body), Some(BodyShape::Form(_))) => schema_to_ts(
+                body,
+                &schema_types.with_binary_as_blob(),
+                types_cfg.strip_readonly,
+            )?,
+            (_, Some(BodyShape::Blob)) => "Blob".to_string(),
+            (Some(body), _) => schema_to_ts(body, schema_types, types_cfg.strip_readonly)?,
+            (None, Some(BodyShape::Text)) => "string".to_string(),
+            (None, _) => "unknown".to_string(),
+        };
+        let _ = writeln!(out, "{export}type {body_name} = {ts};");
+        out.push('\n');
+    }
+    write_content_variants(
+        out,
+        &op_names.body_variants,
+        schema_types,
+        Some(types_cfg.strip_readonly),
+        emit,
+    )?;
+
+    if emit.keeps(op_names.options()) {
+        write_options_type(out, op_names, schema_types.styles.optional, export);
+    }
+    if emit.keeps(op_names.responses()) {
+        write_responses_type(out, op_names, export);
+    }
+    Ok(())
+}
+
+pub struct LocalOperationTypes {
+    pub source: String,
+    pub declared: Vec<TypeName>,
+    schema_imports: Vec<(String, Slot)>,
+}
+
+impl LocalOperationTypes {
+    pub fn imports<'s>(
+        &'s self,
+        used: impl IntoIterator<Item = (&'s str, Slot)>,
+    ) -> impl Iterator<Item = (String, Slot)> {
+        used.into_iter()
+            .filter(|(name, _)| !self.declares(name))
+            .map(|(name, slot)| (name.to_string(), slot))
+            .chain(self.schema_imports.iter().cloned())
+    }
+
+    fn declares(&self, name: &str) -> bool {
+        self.declared.iter().any(|type_name| type_name.name == name)
+    }
+}
+
+impl TsOptions {
+    pub fn local_operation_types<'n>(
+        &self,
+        naming: &Naming,
+        spec: &ParsedSpec,
+        operation_types: &OperationTypes<'_>,
+        used: impl IntoIterator<Item = &'n str>,
+    ) -> Result<LocalOperationTypes> {
+        let mut local = LocalOperationTypes {
+            source: String::new(),
+            declared: Vec::new(),
+            schema_imports: Vec::new(),
+        };
+        if self.operations == OperationsMode::Export {
+            return Ok(local);
+        }
+        let mut wanted: IndexSet<String> = used.into_iter().map(str::to_string).collect();
+        let styles = self.styles()?;
+        let refs = Rc::new(RefCell::new(IndexSet::new()));
+        let schema_types = SchemaTypeNames {
+            used_refs: Some(refs.clone()),
+            ..SchemaTypeNames::new(naming, &styles, &spec.schemas)
+        };
+        for op_names in operation_types.iter() {
+            let keep = op_names.closure(&wanted);
+            if keep.is_empty() {
+                continue;
+            }
+            local.declared.extend(
+                op_names
+                    .declared
+                    .iter()
+                    .filter(|(type_name, declares)| {
+                        *declares == Declares::Type && keep.contains(&type_name.name)
+                    })
+                    .map(|(type_name, _)| type_name.clone()),
+            );
+            let emit = OperationEmit {
+                export: "",
+                inline_enums: true,
+                keep: Some(&keep),
+            };
+            write_operation_types(&mut local.source, op_names, &schema_types, self, &emit)?;
+            schema_types.widened.take();
+            wanted.retain(|name| !keep.contains(name));
+        }
+        local.schema_imports = refs
+            .take()
+            .into_iter()
+            .map(|name| {
+                let type_name = schema_types.reference_type_name(&name);
+                (type_name, Slot::Schema(name))
+            })
+            .collect();
+        Ok(local)
+    }
 }
 
 fn write_content_variants(
@@ -1549,9 +2052,10 @@ fn write_content_variants(
     variants: &[ContentVariant<'_>],
     schema_types: &SchemaTypeNames<'_>,
     request_strip_readonly: Option<bool>,
+    emit: &OperationEmit<'_>,
 ) -> Result<()> {
     let strip_readonly = request_strip_readonly.unwrap_or(false);
-    for variant in variants {
+    for variant in variants.iter().filter(|variant| emit.keeps(&variant.name)) {
         let ts = match variant.shape {
             BodyShape::Schema(schema) if request_strip_readonly.is_some() => {
                 schema_to_ts(schema, schema_types, strip_readonly)?
@@ -1566,56 +2070,61 @@ fn write_content_variants(
             BodyShape::Text => "string".to_string(),
             BodyShape::Blob => "Blob".to_string(),
         };
-        let _ = writeln!(out, "export type {} = {ts};", variant.name);
+        let _ = writeln!(out, "{}type {} = {ts};", emit.export, variant.name);
         out.push('\n');
     }
     Ok(())
 }
 
-fn write_options_type(out: &mut String, op_names: &OperationTypeNames<'_>) {
+fn write_options_type(
+    out: &mut String,
+    op_names: &OperationTypeNames<'_>,
+    optional: OptionalType,
+    export: &str,
+) {
     let op = op_names.operation();
     let mut groups = Vec::new();
     for location in PARAM_GROUPS {
         let key = options_key(location);
         match op_names.param_group(location) {
             Some(group) => groups.push(format!(
-                "{key}{}: {};",
-                if group.required { "" } else { "?" },
-                group.name
+                "{};",
+                optional.option_field(key, &group.name, !group.required)
             )),
             None if location == ParameterLocation::Cookie => {}
-            None => groups.push(format!("{key}?: never;")),
+            None => groups.push(format!("{};", optional.option_field(key, "never", true))),
         }
     }
     let body_field = |body: &str| {
-        if op.request_body_required {
-            format!("body: {body};")
-        } else {
-            format!("body?: {body};")
-        }
+        format!(
+            "{};",
+            optional.option_field("body", body, !op.request_body_required)
+        )
     };
     let name = op_names.options();
     if op_names.body_variants.is_empty() {
-        let body = op_names
-            .body()
-            .map_or("body?: never;".to_string(), body_field);
-        let _ = writeln!(out, "export type {name} = {{");
+        let body = op_names.body().map_or_else(
+            || format!("{};", optional.option_field("body", "never", true)),
+            body_field,
+        );
+        let _ = writeln!(out, "{export}type {name} = {{");
         write_option_fields(out, "  ", std::iter::once(body).chain(groups));
         let _ = writeln!(out, "}};");
     } else {
-        let _ = writeln!(out, "export type {name} =");
+        let _ = writeln!(out, "{export}type {name} =");
         let default = op
             .default_request_content()
             .map(|content| content.content_type.as_str());
         for variant in &op_names.body_variants {
             let content_type = quote(variant.content_type);
-            let optional = if Some(variant.content_type) == default {
-                "?"
-            } else {
-                ""
-            };
-            let content_type_field =
-                format!("contentType{optional}: {content_type} | {{ request: {content_type} }};");
+            let content_type_field = format!(
+                "{};",
+                optional.option_field(
+                    "contentType",
+                    &format!("{content_type} | {{ request: {content_type} }}"),
+                    Some(variant.content_type) == default,
+                )
+            );
             let _ = writeln!(out, "  | {{");
             write_option_fields(
                 out,
@@ -1638,9 +2147,9 @@ fn write_option_fields(out: &mut String, indent: &str, fields: impl Iterator<Ite
     }
 }
 
-fn write_responses_type(out: &mut String, op_names: &OperationTypeNames<'_>) {
+fn write_responses_type(out: &mut String, op_names: &OperationTypeNames<'_>, export: &str) {
     let name = op_names.responses();
-    let _ = writeln!(out, "export type {name} = {{");
+    let _ = writeln!(out, "{export}type {name} = {{");
     for status in &op_names.statuses {
         let key = property_key(&status.code.to_ascii_lowercase());
         if status.variants.is_empty() {
@@ -1668,12 +2177,13 @@ fn write_param_group(
     group: &ParamGroup,
     parameters: &[ParameterNode],
     schema_types: &SchemaTypeNames<'_>,
+    emit: &OperationEmit<'_>,
 ) -> Result<()> {
     let mut fields = Vec::new();
     for p in parameters.iter().filter(|p| p.location == group.location) {
         let ts = match (enum_values_of(&p.schema), group.enums.get(&p.name)) {
-            (Some(values), Some(enum_name)) => {
-                let reference = write_inline_enum(out, enum_name, values, schema_types)?;
+            (Some(values), Some(enum_name)) if !emit.inline_enums => {
+                let reference = write_inline_enum(out, enum_name, values, schema_types, emit)?;
                 out.push('\n');
                 reference
             }
@@ -1683,14 +2193,14 @@ fn write_param_group(
     }
 
     let group_name = &group.name;
-    let _ = writeln!(out, "export type {group_name} = {{");
-    for (name, optional, ts) in fields {
-        let key = property_key(name);
-        if optional {
-            let _ = writeln!(out, "  {key}?: {ts};");
-        } else {
-            let _ = writeln!(out, "  {key}: {ts};");
-        }
+    let _ = writeln!(out, "{}type {group_name} = {{", emit.export);
+    let optional = schema_types.styles.optional;
+    for (name, is_optional, ts) in fields {
+        let _ = writeln!(
+            out,
+            "  {};",
+            optional.field(&property_key(name), &ts, is_optional)
+        );
     }
     let _ = writeln!(out, "}};");
     out.push('\n');
@@ -1701,24 +2211,28 @@ fn write_response_type(
     out: &mut String,
     status: &StatusType<'_>,
     schema_types: &SchemaTypeNames<'_>,
+    emit: &OperationEmit<'_>,
 ) -> Result<()> {
     let type_name = &status.name;
-    if let (Some(values), Some(error_code_name)) =
-        (collect_error_code_values(status.schema), &status.error_code)
-    {
-        let reference = write_inline_enum(out, error_code_name, &values, schema_types)?;
+    let export = emit.export;
+    if let (Some(values), Some(error_code_name), false) = (
+        collect_error_code_values(status.schema),
+        &status.error_code,
+        emit.inline_enums,
+    ) {
+        let reference = write_inline_enum(out, error_code_name, &values, schema_types, emit)?;
         out.push('\n');
         let rewritten = rewrite_error_code_refs(status.schema, &reference);
         let rewritten = rewritten.without_write_only();
         let ts = schema_to_ts(&rewritten, schema_types, false)?;
-        let _ = writeln!(out, "export type {type_name} = {ts};");
+        let _ = writeln!(out, "{export}type {type_name} = {ts};");
         out.push('\n');
         return Ok(());
     }
 
     let schema = status.schema.without_write_only();
     let ts = schema_to_ts(&schema, schema_types, false)?;
-    let _ = writeln!(out, "export type {type_name} = {ts};");
+    let _ = writeln!(out, "{export}type {type_name} = {ts};");
     out.push('\n');
     Ok(())
 }
@@ -1728,15 +2242,33 @@ fn write_inline_enum(
     type_name: &str,
     values: &[EnumValue],
     schema_types: &SchemaTypeNames<'_>,
+    emit: &OperationEmit<'_>,
 ) -> Result<String> {
-    match schema_types.styles.inline_enum_shape(values) {
+    let styles = schema_types.styles;
+    let naming = schema_types.naming;
+    match styles.inline_enum_shape(values) {
         EnumShape::AsConstObject => {
-            let key_type_name = as_const_key_type_name(type_name);
-            write_as_const_object(out, type_name, &key_type_name, values, schema_types.naming);
+            let key_type_name = styles.enum_key_type_name(type_name);
+            write_as_const_object(out, type_name, &key_type_name, values, styles, naming);
             Ok(key_type_name)
         }
-        EnumShape::TsEnum | EnumShape::LiteralType => {
-            write_ts_enum(out, type_name, type_name, values, schema_types.naming);
+        EnumShape::TsEnum => {
+            let members = styles.enum_members(naming, type_name, type_name, values);
+            write_ts_enum(out, type_name, &members, values, styles.const_enum(None));
+            Ok(type_name.to_string())
+        }
+        EnumShape::LiteralType => {
+            let union = schema_to_ts(
+                &SchemaNode::Enum {
+                    values: values.to_vec(),
+                    nullable: false,
+                    is_const: false,
+                    description: None,
+                },
+                schema_types,
+                false,
+            )?;
+            let _ = writeln!(out, "{}type {type_name} = {union};", emit.export);
             Ok(type_name.to_string())
         }
     }
@@ -1747,18 +2279,13 @@ fn write_as_const_object(
     type_name: &str,
     key_type_name: &str,
     values: &[EnumValue],
+    styles: &TypeStyles,
     naming: &Naming,
 ) {
-    let object_name = naming.enum_object_name(type_name);
+    let object_name = styles.enum_object_name(naming, type_name);
     let _ = writeln!(out, "export const {object_name} = {{");
-    for value in values {
-        let (key, literal) = match value {
-            EnumValue::String(s) => (s.clone(), quote(s)),
-            EnumValue::Number(n) => (n.to_string(), n.to_string()),
-            EnumValue::Bool(b) => (b.to_string(), b.to_string()),
-            EnumValue::Null => ("null".to_string(), "null".to_string()),
-        };
-        let _ = writeln!(out, "  {}: {literal},", property_key(&key));
+    for (key, value) in styles.as_const_keys(values).iter().zip(values) {
+        let _ = writeln!(out, "  {key}: {},", value.literal());
     }
     let _ = writeln!(out, "}} as const;");
     out.push('\n');
@@ -1770,21 +2297,15 @@ fn write_as_const_object(
 
 fn write_ts_enum(
     out: &mut String,
-    schema_name: &str,
     type_name: &str,
+    members: &[String],
     values: &[EnumValue],
-    naming: &Naming,
+    is_const: bool,
 ) {
-    let _ = writeln!(out, "export enum {type_name} {{");
-    let members = naming.enum_members(schema_name, type_name, values);
+    let keyword = if is_const { "const enum" } else { "enum" };
+    let _ = writeln!(out, "export {keyword} {type_name} {{");
     for (member, value) in members.iter().zip(values) {
-        let literal = match value {
-            EnumValue::String(s) => quote(s),
-            EnumValue::Number(n) => n.to_string(),
-            EnumValue::Bool(b) => b.to_string(),
-            EnumValue::Null => "null".to_string(),
-        };
-        let _ = writeln!(out, "  {member} = {literal},");
+        let _ = writeln!(out, "  {member} = {},", value.literal());
     }
     let _ = writeln!(out, "}}");
 }
@@ -1919,11 +2440,22 @@ fn write_declaration(
 ) -> Result<()> {
     match (schema, schema_types.styles.enum_shape(schema_name, schema)) {
         (SchemaNode::Enum { values, .. }, Some(EnumShape::TsEnum)) => {
-            write_ts_enum(out, schema_name, type_name, values, schema_types.naming);
+            let styles = schema_types.styles;
+            let members = styles.enum_members(schema_types.naming, schema_name, type_name, values);
+            let is_const = styles.const_enum(Some(schema_name));
+            write_ts_enum(out, type_name, &members, values, is_const);
         }
         (SchemaNode::Enum { values, .. }, Some(EnumShape::AsConstObject)) => {
             let key_type_name = schema_types.reference_type_name(schema_name);
-            write_as_const_object(out, type_name, &key_type_name, values, schema_types.naming);
+            let styles = schema_types.styles;
+            write_as_const_object(
+                out,
+                type_name,
+                &key_type_name,
+                values,
+                styles,
+                schema_types.naming,
+            );
         }
         (
             SchemaNode::Object {
@@ -1994,11 +2526,11 @@ fn object_body(
             let _ = writeln!(body, "   * {desc}");
             let _ = writeln!(body, "   */");
         }
-        if optional {
-            let _ = writeln!(body, "  {key}?: {ts};");
-        } else {
-            let _ = writeln!(body, "  {key}: {ts};");
-        }
+        let _ = writeln!(
+            body,
+            "  {};",
+            schema_types.styles.optional.field(&key, &ts, optional)
+        );
         fields.push((optional, ts));
     }
     if let Some(additional) = additional_properties {
@@ -2089,9 +2621,10 @@ fn schema_to_ts(
         } => {
             let inner = schema_to_ts(items, schema_types, strip_readonly)?;
             let shape = item_shape(items, schema_types, strip_readonly);
-            let array_ty = match shape {
-                ArrayItemShape::UnionOrIntersection => format!("({inner})[]"),
-                ArrayItemShape::Plain => format!("{inner}[]"),
+            let array_ty = match (schema_types.styles.array, shape) {
+                (ArrayType::Generic, _) => format!("Array<{inner}>"),
+                (ArrayType::Array, ArrayItemShape::UnionOrIntersection) => format!("({inner})[]"),
+                (ArrayType::Array, ArrayItemShape::Plain) => format!("{inner}[]"),
             };
             Ok(nullable_type(&array_ty, *nullable))
         }

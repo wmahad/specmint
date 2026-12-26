@@ -231,8 +231,18 @@ fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<Strin
     };
 
     let operation_types = OperationTypes::new(naming, spec);
-    let type_names: IndexSet<String> = type_imports(schemas, &schema_types, &operation_types)
-        .into_iter()
+    let local = types.local_operation_types(
+        naming,
+        spec,
+        &operation_types,
+        operation_type_names(&operation_types).map(|type_name| type_name.name.as_str()),
+    )?;
+    let used = type_imports(schemas, &schema_types, &operation_types);
+    let type_names: IndexSet<String> = local
+        .imports(
+            used.iter()
+                .map(|(name, slot)| (name.as_str(), slot.clone())),
+        )
         .map(|(name, _)| name)
         .collect();
 
@@ -324,6 +334,7 @@ fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<Strin
     header.push('\n');
     header.push_str(&helpers.prelude());
     header.push('\n');
+    header.push_str(&local.source);
     header.push_str(&out);
     Ok(header)
 }
@@ -369,17 +380,23 @@ fn type_imports(
             )
         })
         .collect();
-    for names in operation_types.iter() {
-        imports.extend(
-            names
-                .status_names()
-                .map(|(_, type_name, _)| type_name)
-                .chain(names.success_alias_name())
-                .chain(sent_body_name(names))
-                .map(|type_name| (type_name.name.clone(), type_name.slot.clone())),
-        );
-    }
+    imports.extend(
+        operation_type_names(operation_types)
+            .map(|type_name| (type_name.name.clone(), type_name.slot.clone())),
+    );
     imports
+}
+
+fn operation_type_names<'t>(
+    operation_types: &'t OperationTypes<'_>,
+) -> impl Iterator<Item = &'t TypeName> {
+    operation_types.iter().flat_map(|names| {
+        names
+            .status_names()
+            .map(|(_, type_name, _)| type_name)
+            .chain(names.success_alias_name())
+            .chain(sent_body_name(names))
+    })
 }
 
 #[derive(Clone, Copy)]

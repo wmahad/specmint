@@ -420,6 +420,15 @@
         "syntaxType": {
           "$ref": "#/$defs/ObjectSyntax"
         },
+        "optionalType": {
+          "$ref": "#/$defs/OptionalType"
+        },
+        "arrayType": {
+          "$ref": "#/$defs/ArrayType"
+        },
+        "operations": {
+          "$ref": "#/$defs/OperationsMode"
+        },
         "stripReadonly": {
           "type": "boolean",
           "default": true
@@ -462,6 +471,16 @@
       "properties": {
         "type": {
           "$ref": "#/$defs/EnumStyle"
+        },
+        "constCasing": {
+          "$ref": "#/$defs/ConstCasing"
+        },
+        "typeSuffix": {
+          "type": "string",
+          "default": null
+        },
+        "keyCasing": {
+          "$ref": "#/$defs/KeyCasing"
         }
       }
     },
@@ -469,8 +488,27 @@
       "type": "string",
       "enum": [
         "enum",
+        "constEnum",
         "literal",
+        "inlineLiteral",
         "asConst"
+      ]
+    },
+    "ConstCasing": {
+      "type": "string",
+      "enum": [
+        "camelCase",
+        "pascalCase"
+      ]
+    },
+    "KeyCasing": {
+      "type": "string",
+      "enum": [
+        "screamingSnakeCase",
+        "snakeCase",
+        "pascalCase",
+        "camelCase",
+        "none"
       ]
     },
     "ObjectSyntax": {
@@ -478,6 +516,28 @@
       "enum": [
         "type",
         "interface"
+      ]
+    },
+    "OptionalType": {
+      "type": "string",
+      "enum": [
+        "questionToken",
+        "undefined",
+        "questionTokenAndUndefined"
+      ]
+    },
+    "ArrayType": {
+      "type": "string",
+      "enum": [
+        "array",
+        "generic"
+      ]
+    },
+    "OperationsMode": {
+      "type": "string",
+      "enum": [
+        "export",
+        "inline"
       ]
     },
     "TsOverride": {

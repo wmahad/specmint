@@ -17,9 +17,9 @@ use crate::error::{Error, Result};
 
 pub use case::{
     apply_affix_rule, apply_affix_rule_with_suffix, apply_ident_rule, as_type_name,
-    content_type_name, enum_member_name as enum_member_name_with_rule,
-    enum_members as enum_members_with_rule, is_identifier_name, property_key, quote, regex_literal,
-    schema_type_name, to_case,
+    content_type_name, distinct_names, enum_member_name as enum_member_name_with_rule,
+    enum_members as enum_members_with_rule, is_identifier_name, object_key, parses_as_integer,
+    prefix_integer_key, property_key, quote, regex_literal, schema_type_name, to_case,
 };
 
 pub trait Override {
@@ -61,6 +61,10 @@ impl<O: Override> OverrideSet<O> {
             )));
         }
         Self::new(overrides, context)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &O> {
+        self.entries.iter().map(|(_, ovr)| ovr)
     }
 
     pub fn matching<'a>(
@@ -401,17 +405,13 @@ impl Naming {
         rule
     }
 
-    fn enum_member_rule(&self, schema_or_type_hint: &str) -> EnumMemberNamingRule {
-        let mut rule = self.config.enum_member.clone();
-        for ovr in self
-            .overrides
+    fn enum_member_rule(&self, schema_or_type_hint: &str) -> Option<EnumMemberNamingRule> {
+        self.overrides
             .matching(OverrideKind::SchemaName, schema_or_type_hint)
-        {
-            if let Some(patch) = &ovr.enum_member {
-                rule = rule.apply_patch(patch);
-            }
-        }
-        rule
+            .filter_map(|ovr| ovr.enum_member.as_ref())
+            .fold(self.config.enum_member.clone(), |rule, patch| {
+                Some(rule.unwrap_or_default().apply_patch(patch))
+            })
     }
 
     fn operation_rule(&self, operation_id: &str) -> IdentNamingRule {
@@ -452,8 +452,9 @@ impl Naming {
         schema_name: &str,
         type_name: &str,
         values: &[EnumValue],
-    ) -> Vec<String> {
-        case::enum_members(type_name, values, &self.enum_member_rule(schema_name))
+    ) -> Option<Vec<String>> {
+        self.enum_member_rule(schema_name)
+            .map(|rule| case::enum_members(type_name, values, &rule))
     }
 
     pub fn enum_object_name(&self, type_name: &str) -> String {

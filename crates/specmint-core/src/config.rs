@@ -280,7 +280,7 @@ pub struct NamingConfig {
     #[serde(default = "IdentNamingRule::schema_default")]
     pub schema: IdentNamingRule,
     #[serde(default)]
-    pub enum_member: EnumMemberNamingRule,
+    pub enum_member: Option<EnumMemberNamingRule>,
     #[serde(default = "IdentNamingRule::operation_default")]
     pub operation: IdentNamingRule,
     #[serde(default)]
@@ -295,7 +295,7 @@ impl Default for NamingConfig {
     fn default() -> Self {
         Self {
             schema: IdentNamingRule::schema_default(),
-            enum_member: EnumMemberNamingRule::default(),
+            enum_member: None,
             operation: IdentNamingRule::operation_default(),
             overrides: Vec::new(),
         }

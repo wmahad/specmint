@@ -11,8 +11,13 @@ export type CaseStyle = "PascalCase" | "CamelCase" | "SnakeCase";
 export type EnumMemberStrategy = "kubbCompat" | "case" | "preserve";
 export type OverrideKind = "schemaName" | "operationId";
 export type FilterType = "tag" | "operationId" | "path" | "method" | "contentType" | "schemaName";
-export type EnumStyle = "enum" | "literal" | "asConst";
+export type EnumStyle = "enum" | "constEnum" | "literal" | "inlineLiteral" | "asConst";
+export type ConstCasing = "camelCase" | "pascalCase";
+export type KeyCasing = "screamingSnakeCase" | "snakeCase" | "pascalCase" | "camelCase" | "none";
 export type ObjectSyntax = "type" | "interface";
+export type OptionalType = "questionToken" | "undefined" | "questionTokenAndUndefined";
+export type ArrayType = "array" | "generic";
+export type OperationsMode = "export" | "inline";
 export type FakerLocale =
   | "af_ZA"
   | "ar"
@@ -185,6 +190,9 @@ export interface TsOptions {
   output?: PluginOutput;
   enum?: EnumOptions;
   syntaxType?: ObjectSyntax;
+  optionalType?: OptionalType;
+  arrayType?: ArrayType;
+  operations?: OperationsMode;
   stripReadonly?: boolean;
   compact?: boolean;
   overrides?: TsOverride[];
@@ -196,6 +204,9 @@ export interface PluginOutput {
 }
 export interface EnumOptions {
   type?: EnumStyle;
+  constCasing?: ConstCasing;
+  typeSuffix?: string;
+  keyCasing?: KeyCasing;
 }
 export interface TsOverride {
   match: OverrideMatch;
