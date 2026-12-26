@@ -837,10 +837,6 @@ impl Allocator<'_> {
         type_name
     }
 
-    fn assign(&mut self, part: impl Into<String>, base: String) -> String {
-        self.declare(part.into(), base, Declares::Type).name
-    }
-
     fn assign_enum(&mut self, part: String, base: String) -> String {
         self.declare(part, base, Declares::InlineEnum).name
     }
@@ -874,6 +870,7 @@ fn options_key(location: ParameterLocation) -> &'static str {
 struct ParamGroup {
     location: ParameterLocation,
     name: String,
+    type_name: TypeName,
     required: bool,
     enums: IndexMap<String, String>,
 }
@@ -888,7 +885,8 @@ struct StatusType<'a> {
     headers: Option<ResponseHeaders<'a>>,
 }
 
-enum BodyShape<'a> {
+#[derive(Clone, Copy)]
+pub enum BodyShape<'a> {
     Schema(&'a SchemaNode),
     Form(&'a SchemaNode),
     Unknown,
@@ -900,6 +898,7 @@ struct ContentVariant<'a> {
     media_type: MediaType,
     content_type: &'a str,
     name: String,
+    type_name: TypeName,
     shape: BodyShape<'a>,
 }
 
@@ -1016,12 +1015,18 @@ impl<'a> OperationTypeNames<'a> {
             }
             let suffix = param_group_suffix(location);
             let kind = format!("{} parameter", options_key(location));
-            let name = taken.assign(format!("{kind} type"), format!("{base}{suffix}"));
+            let type_name = taken.declare(
+                format!("{kind} type"),
+                format!("{base}{suffix}"),
+                Declares::Type,
+            );
+            let name = type_name.name.clone();
             let enums = param_enum_names(&name, &kind, params.iter().copied(), &mut taken);
             param_groups.push(ParamGroup {
                 location,
                 required: params_required(location, params.iter().copied()),
                 name,
+                type_name,
                 enums,
             });
         }
@@ -1097,10 +1102,12 @@ impl<'a> OperationTypeNames<'a> {
                     .response_headers
                     .get(*code)
                     .filter(|headers| !headers.is_empty())?;
-                let name = taken.assign(
+                let type_name = taken.declare(
                     format!("status {code} headers type"),
                     format!("{base}Status{}Headers", naming.status_code_name(code)),
+                    Declares::Type,
                 );
+                let name = type_name.name.clone();
                 let alias_of = header_sets
                     .iter()
                     .find(|(seen, _)| *seen == headers.as_slice())
@@ -1122,6 +1129,7 @@ impl<'a> OperationTypeNames<'a> {
                         location: ParameterLocation::Header,
                         required: false,
                         name,
+                        type_name,
                         enums,
                     },
                     alias_of,
@@ -1321,6 +1329,42 @@ impl<'a> OperationTypeNames<'a> {
         &self.responses
     }
 
+    pub fn params_name(&self, location: ParameterLocation) -> Option<&TypeName> {
+        self.param_group(location).map(|group| &group.type_name)
+    }
+
+    pub fn status_variants(
+        &self,
+        code: &str,
+    ) -> impl Iterator<Item = (&'a str, &TypeName, BodyShape<'a>)> + '_ {
+        self.statuses
+            .iter()
+            .find(|status| status.code == code)
+            .into_iter()
+            .flat_map(|status| &status.variants)
+            .map(|variant| (variant.content_type, &variant.type_name, variant.shape))
+    }
+
+    pub fn body_variants(&self) -> impl Iterator<Item = (&'a str, &TypeName, BodyShape<'a>)> + '_ {
+        self.body_variants
+            .iter()
+            .map(|variant| (variant.content_type, &variant.type_name, variant.shape))
+    }
+
+    pub fn response_headers_name(&self, code: &str) -> Option<ResponseHeadersName<'_, 'a>> {
+        let headers = self
+            .statuses
+            .iter()
+            .find(|status| status.code == code)?
+            .headers
+            .as_ref()?;
+        Some(ResponseHeadersName {
+            type_name: &headers.group.type_name,
+            headers: headers.headers,
+            alias_of: headers.alias_of.as_deref(),
+        })
+    }
+
     pub fn response_headers(&self, code: &str) -> Option<&str> {
         self.statuses
             .iter()
@@ -1328,6 +1372,12 @@ impl<'a> OperationTypeNames<'a> {
             .and_then(|status| status.headers.as_ref())
             .map(|headers| headers.group.name.as_str())
     }
+}
+
+pub struct ResponseHeadersName<'n, 'a> {
+    pub type_name: &'n TypeName,
+    pub headers: &'a [ParameterNode],
+    pub alias_of: Option<&'n str>,
 }
 
 fn param_enum_names<'p>(
@@ -1368,10 +1418,12 @@ fn content_variants<'a>(
             let media_type = content.media_type();
             let suffix = naming.content_type_name(&media_type);
             let part = format!("`{}` {part_of} type", content.content_type);
+            let type_name = taken.declare(part, format!("{base_name}{suffix}"), Declares::Type);
             ContentVariant {
                 media_type,
                 content_type: &content.content_type,
-                name: taken.assign(part, format!("{base_name}{suffix}")),
+                name: type_name.name.clone(),
+                type_name,
                 shape,
             }
         })
@@ -1389,7 +1441,7 @@ fn is_binary_string(schema: &SchemaNode) -> bool {
     )
 }
 
-fn request_body_shape(content: &MediaContent) -> BodyShape<'_> {
+pub fn request_body_shape(content: &MediaContent) -> BodyShape<'_> {
     let media_type = content.media_type();
     let sends_bytes = !media_type.is_json()
         && !media_type.is_form_urlencoded()
@@ -1677,7 +1729,7 @@ fn is_vendor_json(media_type: &MediaType) -> bool {
             .any(|suffix| essence.ends_with(suffix))
 }
 
-fn response_body_shape<'a>(media_type: &MediaType, schema: &'a SchemaNode) -> BodyShape<'a> {
+pub fn response_body_shape<'a>(media_type: &MediaType, schema: &'a SchemaNode) -> BodyShape<'a> {
     let essence = media_type.essence();
     if media_type.is_binary() {
         return BodyShape::Blob;

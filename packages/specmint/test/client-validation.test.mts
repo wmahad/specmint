@@ -1,0 +1,325 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { after, before, beforeEach, test } from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const packageDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const cli = path.join(packageDir, "dist", "cli.mjs");
+const tsc = path.join(packageDir, "node_modules", ".bin", process.platform === "win32" ? "tsc.cmd" : "tsc");
+
+const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "specmint-client-validation-")));
+after(() => rmSync(dir, { recursive: true, force: true }));
+
+const spec = `
+openapi: 3.0.3
+info: { title: validated, version: "1" }
+servers: [{ url: https://ignored.example.com }]
+paths:
+  /pets/{petId}:
+    put:
+      operationId: updatePet
+      parameters:
+        - { name: petId, in: path, required: true, schema: { type: integer, minimum: 1 } }
+        - { name: dryRun, in: query, schema: { type: boolean } }
+        - { name: X-Trace, in: header, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json: { schema: { $ref: "#/components/schemas/Pet" } }
+          multipart/form-data:
+            schema:
+              type: object
+              required: [photo]
+              properties: { photo: { type: string, format: binary } }
+      responses:
+        "200":
+          description: ok
+          content: { application/json: { schema: { $ref: "#/components/schemas/Pet" } } }
+        "404":
+          description: missing
+          content: { application/json: { schema: { $ref: "#/components/schemas/Problem" } } }
+        "5XX":
+          description: broken
+          content: { application/json: { schema: { $ref: "#/components/schemas/Problem" } } }
+  /pets:
+    get:
+      operationId: listPets
+      responses:
+        "200":
+          description: ok
+          content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Pet" } } } }
+        "204": { description: none }
+components:
+  schemas:
+    Pet:
+      type: object
+      required: [id, name]
+      properties:
+        id: { type: integer, readOnly: true }
+        name: { type: string, minLength: 1 }
+        born: { type: string, format: date }
+    Problem:
+      type: object
+      required: [message]
+      properties: { message: { type: string } }
+`;
+
+const outputs = {
+  full: { plugins: { ts: true, zod: true, client: { validator: "zod" } } },
+  mini: { plugins: { ts: true, zod: { importPath: "zod/mini" }, client: { validator: "zod", throwOnErrorDefault: false } } },
+  data: { plugins: { ts: true, zod: true, client: { validator: { response: "zod" }, returnType: "data" } } },
+  request: { plugins: { ts: true, zod: true, client: { validator: { request: "zod", params: "zod" } } } },
+} as const;
+
+function tsFiles(root: string): string[] {
+  return readdirSync(root, { recursive: true, encoding: "utf8" })
+    .filter((file) => file.endsWith(".ts"))
+    .map((file) => path.join(root, file));
+}
+
+function generate(name: string, config: object) {
+  writeFileSync(
+    path.join(dir, `${name}.config.json`),
+    JSON.stringify({ input: "spec.yaml", output: { path: name, extension: { ".ts": ".ts" } }, ...config }),
+  );
+  return spawnSync(process.execPath, [cli, "--config", `${name}.config.json`, "--force"], { cwd: dir, encoding: "utf8" });
+}
+
+before(() => {
+  symlinkSync(path.join(packageDir, "node_modules"), path.join(dir, "node_modules"), "dir");
+  writeFileSync(path.join(dir, "package.json"), JSON.stringify({ type: "module" }));
+  writeFileSync(path.join(dir, "spec.yaml"), spec);
+  for (const [name, config] of Object.entries(outputs)) {
+    const generated = generate(name, config);
+    assert.equal(generated.status, 0, generated.stderr);
+    for (const file of tsFiles(path.join(dir, name))) {
+      writeFileSync(file, readFileSync(file, "utf8").replace("// @ts-nocheck\n", ""));
+    }
+  }
+});
+
+test("a validator without the zod plugin stops the run with a config error naming the fix", () => {
+  const result = generate("nozod", { plugins: { ts: true, client: { validator: "zod" } } });
+  assert.equal(result.status, 1);
+  assert.match(
+    result.stderr,
+    /plugin\[client\]: needs the `zod` plugin, which is off\. Switch on `zod`, or set plugins\.client\.validator to false\./,
+  );
+});
+
+const callSite = `
+import { isValidationError, listPets, updatePet, ValidationError } from "./full/clients/index.ts";
+import { updatePet as miniUpdatePet } from "./mini/clients/index.ts";
+import { updatePet as dataUpdatePet } from "./data/clients/index.ts";
+import { updatePet as requestUpdatePet } from "./request/clients/index.ts";
+import type { EmptyErrorBody } from "./full/clients/index.ts";
+import type { Pet, Problem } from "./full/types.ts";
+
+export async function calls(): Promise<void> {
+  const pet: Pet = await updatePet({ path: { petId: 1 }, body: { name: "Rex" } }).unwrap();
+  const pets: Pet[] | undefined = (await listPets()).data;
+
+  const lenient = await updatePet({ path: { petId: 1 }, body: { name: "Rex" }, throwOnError: false });
+  if (lenient.error instanceof ValidationError) {
+    const issues: { message: string; path: PropertyKey[] }[] = lenient.error.issues;
+    void issues;
+  } else if (lenient.status === 404) {
+    const problem: Problem | EmptyErrorBody = lenient.error;
+    void problem;
+  }
+
+  const mini = await miniUpdatePet({ path: { petId: 1 }, body: { name: "Rex" } });
+  if (mini.error === undefined) {
+    const ok: Pet = mini.data;
+    void ok;
+  } else if (isValidationError(mini.error)) {
+    const status: number | undefined = mini.error.status;
+    void status;
+  }
+
+  const body: Pet = await dataUpdatePet({ path: { petId: 1 }, body: { name: "Rex" } });
+  const result = await requestUpdatePet({ path: { petId: 1 }, body: { name: "Rex" }, throwOnError: false });
+  // @ts-expect-error
+  const noInvalid: ValidationError = result.error;
+  void [pet, pets, body, noInvalid];
+}
+`;
+
+test("the generated clients, zod and zod/mini schemas and a call site type-check under tsc --strict --noUnusedLocals --noUnusedParameters", () => {
+  writeFileSync(path.join(dir, "check.mts"), callSite);
+  const result = spawnSync(
+    tsc,
+    [
+      "--noEmit",
+      "--strict",
+      "--noUnusedLocals",
+      "--noUnusedParameters",
+      "--module", "nodenext",
+      "--moduleResolution", "nodenext",
+      "--target", "es2023",
+      "--lib", "es2023,dom",
+      "--allowImportingTsExtensions",
+      "--verbatimModuleSyntax",
+      "--erasableSyntaxOnly",
+      "--skipLibCheck",
+      "--pretty", "false",
+      "--types", "node",
+      "check.mts",
+      ...Object.keys(outputs).flatMap((name) => tsFiles(path.join(dir, name))),
+    ],
+    { cwd: dir, encoding: "utf8" },
+  );
+  assert.equal(result.stdout + result.stderr, "");
+  assert.equal(result.status, 0);
+});
+
+type Sent = { method: string; url: string; body: string };
+
+const sent: Sent[] = [];
+let reply: () => Response = () => new Response(null, { status: 204 });
+
+const realFetch = globalThis.fetch;
+before(() => {
+  globalThis.fetch = async (input: RequestInfo | URL) => {
+    const request = input as Request;
+    sent.push({ method: request.method, url: request.url, body: await request.clone().text() });
+    return reply();
+  };
+});
+after(() => {
+  globalThis.fetch = realFetch;
+});
+beforeEach(() => {
+  sent.length = 0;
+  reply = json(200, { id: 1, name: "Rex" });
+});
+
+function json(status: number, body: unknown): () => Response {
+  return () => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+}
+
+async function load(name: keyof typeof outputs) {
+  const api = await import(pathToFileURL(path.join(dir, name, "clients", "index.ts")).href);
+  api.client.setConfig({ baseURL: "https://stub.example.com" });
+  return api;
+}
+
+type Invalid = { name: string; message: string; part: string; issues: { path: PropertyKey[] }[]; status?: number };
+
+for (const name of ["full", "mini"] as const) {
+  test(`${name}: a bad request is rejected before fetch is called`, async () => {
+    const api = await load(name);
+    await assert.rejects(api.updatePet({ path: { petId: 0 }, body: { name: "Rex" } }), (error: Invalid) => {
+      assert.equal(api.isValidationError(error), true);
+      assert.equal(error.part, "path");
+      assert.deepEqual(error.issues[0].path, ["petId"]);
+      assert.match(error.message, /^The path of PUT \/pets\/\{petId\} is invalid: petId: /);
+      return true;
+    });
+    await assert.rejects(api.updatePet({ path: { petId: 1 }, query: { dryRun: "yes" }, body: { name: "Rex" } }), (error: Invalid) => {
+      assert.equal(error.part, "query");
+      assert.deepEqual(error.issues[0].path, ["dryRun"]);
+      return true;
+    });
+    await assert.rejects(api.updatePet({ path: { petId: 1 }, headers: { "X-Trace": "nope" }, body: { name: "Rex" } }), (error: Invalid) => {
+      assert.equal(error.part, "headers");
+      return true;
+    });
+    await assert.rejects(api.updatePet({ path: { petId: 1 }, body: { name: "" } }), (error: Invalid) => {
+      assert.equal(error.part, "body");
+      assert.deepEqual(error.issues[0].path, ["name"]);
+      return true;
+    });
+    await assert.rejects(api.updatePet({ path: { petId: 1 }, body: { photo: "not a blob" }, contentType: "multipart/form-data" }), (error: Invalid) => {
+      assert.equal(error.part, "body");
+      assert.deepEqual(error.issues[0].path, ["photo"]);
+      return true;
+    });
+    assert.deepEqual(sent, []);
+  });
+
+  test(`${name}: a valid round trip sends the request and returns the validated body`, async () => {
+    const api = await load(name);
+    const result = await api.updatePet({ path: { petId: 7 }, query: { dryRun: true }, body: { name: "Rex", born: "2020-01-02" } });
+    assert.equal(result.status, 200);
+    assert.deepEqual(result.data, { id: 1, name: "Rex" });
+    await api.updatePet({ path: { petId: 7 }, body: { photo: new Blob(["x"]) }, contentType: "multipart/form-data" });
+    reply = () => new Response(null, { status: 204 });
+    assert.equal((await api.listPets()).status, 204);
+    assert.deepEqual(
+      sent.map(({ method, url }) => `${method} ${url}`),
+      ["PUT https://stub.example.com/pets/7?dryRun=true", "PUT https://stub.example.com/pets/7", "GET https://stub.example.com/pets"],
+    );
+    assert.equal(sent[0].body, JSON.stringify({ name: "Rex", born: "2020-01-02" }));
+  });
+}
+
+test("an invalid response throws a ValidationError naming the status, path and message", async () => {
+  const api = await load("full");
+  reply = json(200, { id: "1", name: "Rex" });
+  await assert.rejects(api.updatePet({ path: { petId: 1 }, body: { name: "Rex" } }), (error: Invalid) => {
+    assert.equal(api.isValidationError(error), true);
+    assert.equal(error.part, "response");
+    assert.equal(error.status, 200);
+    assert.deepEqual(error.issues[0].path, ["id"]);
+    assert.match(error.message, /^The 200 response of PUT https:\/\/stub\.example\.com\/pets\/1 is invalid: id: /);
+    return true;
+  });
+  reply = json(200, [{ id: 1, name: "Rex" }, { id: 2 }]);
+  await assert.rejects(api.listPets(), (error: Invalid) => {
+    assert.deepEqual(error.issues[0].path, [1, "name"]);
+    assert.match(error.message, / is invalid: \[1\]\.name: /);
+    return true;
+  });
+  await assert.rejects(api.updatePet({ path: { petId: 1 }, body: { name: "Rex" } }).unwrap(), (error: Invalid) => error.name === "ValidationError");
+});
+
+test("an error body is checked against its status's schema, and a valid one still throws a ResponseError", async () => {
+  const api = await load("full");
+  reply = json(404, { message: "gone" });
+  await assert.rejects(api.updatePet({ path: { petId: 1 }, body: { name: "Rex" } }), (error: { status: number }) => {
+    assert.equal(api.isResponseError(error), true);
+    assert.equal(error.status, 404);
+    return true;
+  });
+  reply = json(503, { reason: "down" });
+  await assert.rejects(api.updatePet({ path: { petId: 1 }, body: { name: "Rex" } }), (error: Invalid) => {
+    assert.equal(error.part, "response");
+    assert.equal(error.status, 503);
+    return true;
+  });
+  reply = () => new Response(null, { status: 404, statusText: "Not Found" });
+  await assert.rejects(api.updatePet({ path: { petId: 1 }, body: { name: "Rex" } }), (error: { status: number }) => api.isResponseError(error));
+});
+
+test("without throwing, an invalid response comes back as the result's error", async () => {
+  const api = await load("mini");
+  reply = json(200, { id: 1 });
+  const result = await api.updatePet({ path: { petId: 1 }, body: { name: "Rex" } });
+  assert.equal(result.status, 200);
+  assert.equal(result.data, undefined);
+  assert.equal(api.isValidationError(result.error), true);
+  assert.deepEqual(result.error.issues[0].path, ["name"]);
+});
+
+test("returnType data throws on an invalid response and returns it with throwOnError false", async () => {
+  const api = await load("data");
+  reply = json(200, { id: 1 });
+  await assert.rejects(api.updatePet({ path: { petId: 1 }, body: { name: "" } }), (error: Invalid) => error.part === "response");
+  const full = await api.updatePet({ path: { petId: 1 }, body: { name: "" }, throwOnError: false });
+  assert.equal(full.error.part, "response");
+  assert.equal(sent.length, 2);
+});
+
+test("request-only validation leaves responses unchecked, and a call can switch a part off", async () => {
+  const api = await load("request");
+  reply = json(200, { wrong: true });
+  const result = await api.updatePet({ path: { petId: 1 }, body: { name: "Rex" } });
+  assert.deepEqual(result.data, { wrong: true });
+  await assert.rejects(api.updatePet({ path: { petId: 0 }, body: { name: "Rex" } }), (error: Invalid) => error.part === "path");
+  await api.updatePet({ path: { petId: 0 }, body: { name: "Rex" }, validators: { path: undefined } });
+  assert.equal(sent.length, 2);
+});

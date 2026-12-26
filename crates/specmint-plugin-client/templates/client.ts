@@ -3,8 +3,8 @@ import { defaultConfig, defaultMediaTypes } from './config{{ext}}';
 import { isEncodedBody, resolveMediaType } from './mediaTypes{{ext}}';
 import { baseContentType, serializeCookies, serializeHeaders, serializePath, serializeQuery } from './serializers{{ext}}';
 import { defaultTransport } from './transport{{ext}}';
-import type { ClientConfig, ClientInstance, RequestConfig, UrlConfig } from './types{{ext}}';
-import { ResponseError } from './types{{ext}}';
+import type { ClientConfig, ClientInstance, RequestConfig, StandardSchema, UrlConfig, ValidationIssue, ValidationPart, Validators } from './types{{ext}}';
+import { ResponseError, ValidationError } from './types{{ext}}';
 
 export * from './types{{ext}}';
 export type { MediaType, MediaTypeContext, MediaTypes, RequestBody } from './mediaTypes{{ext}}';
@@ -25,6 +25,40 @@ function requestContentType(contentType: RequestConfig['contentType']): string |
   return typeof contentType === 'string' ? contentType : contentType?.request;
 }
 
+const paramParts = ['path', 'query', 'headers', 'cookies'] as const;
+
+function isSchema(value: unknown): value is StandardSchema {
+  return typeof value === 'object' && value !== null && '~standard' in value;
+}
+
+async function validate(schema: StandardSchema, value: unknown): Promise<{ value: unknown } | { issues: ValidationIssue[] }> {
+  const result = await schema['~standard'].validate(value);
+  if (!result.issues) return { value: result.value };
+  return {
+    issues: result.issues.map((issue) => ({
+      message: issue.message,
+      path: (issue.path ?? []).map((key) => (typeof key === 'object' ? key.key : key)),
+    })),
+  };
+}
+
+async function validateRequest(part: ValidationPart, schema: StandardSchema | undefined, value: unknown, target: string) {
+  if (!schema) return;
+  const result = await validate(schema, value);
+  if ('issues' in result) throw new ValidationError({ part, issues: result.issues, value, target });
+}
+
+function bodySchema(body: Validators['body'], contentType: string | undefined): StandardSchema | undefined {
+  if (body === undefined || isSchema(body)) return body;
+  return body[baseContentType(contentType) ?? ''];
+}
+
+function responseSchema(responses: Validators['responses'], status: number): StandardSchema | undefined {
+  if (!responses) return undefined;
+  const code = String(status);
+  return responses[code] ?? responses[`${code[0]}xx`] ?? responses.default;
+}
+
 export function createClient(initial: ClientConfig = {}): ClientInstance {
   let current: ClientConfig = { ...initial };
 
@@ -43,6 +77,14 @@ export function createClient(initial: ClientConfig = {}): ClientInstance {
 
   const send = async (config: RequestConfig) => {
     const method = config.method ?? 'GET';
+    const validators = config.validators;
+    const target = `${method} ${config.url ?? ''}`;
+    if (validators) {
+      for (const part of paramParts) {
+        if (part === 'cookies' && config.cookies === undefined) continue;
+        await validateRequest(part, validators[part], config[part] ?? {}, target);
+      }
+    }
     const headers = new Headers(current.headers);
     for (const [key, value] of Object.entries(serializeHeaders(config.headers, config.styles?.header))) {
       headers.set(key, value);
@@ -59,6 +101,9 @@ export function createClient(initial: ClientConfig = {}): ClientInstance {
       (isEncodedBody(config.body) ? undefined : 'application/json');
     if (sendsBody && requestType?.includes('*') && !isEncodedBody(config.body)) {
       throw new TypeError(`Cannot encode the body for ${requestType}, pass a concrete contentType or the body already encoded.`);
+    }
+    if (sendsBody && validators) {
+      await validateRequest('body', bodySchema(validators.body, requestType), config.body, target);
     }
     const encoding = { ...config.styles?.encodings?.[baseContentType(requestType) ?? ''], ...config.styles?.body };
     const requestBody = sendsBody
@@ -81,14 +126,31 @@ export function createClient(initial: ClientConfig = {}): ClientInstance {
       options: { ...current.options, ...config.options },
     });
     const contentType = response.headers.get('content-type') ?? undefined;
-    const body =
+    const decoded =
       method === 'HEAD' || emptyStatuses.has(response.status)
         ? undefined
         : await resolveMediaType(mediaTypes, contentType)?.decode?.(response);
     const shared = { status: response.status, contentType, headers: response.headers, request, response };
+    const throwOnError = config.throwOnError ?? current.throwOnError ?? true;
+    const schema = response.ok || decoded !== undefined ? responseSchema(validators?.responses, response.status) : undefined;
+    const checked = schema ? await validate(schema, decoded) : { value: decoded };
+    if ('issues' in checked) {
+      const invalid = new ValidationError({
+        part: 'response',
+        issues: checked.issues,
+        value: decoded,
+        target: `${request.method} ${request.url.split(/[?#]/)[0]}`,
+        status: response.status,
+        request,
+        response,
+      });
+      if (throwOnError) throw invalid;
+      return { ...shared, data: undefined, error: invalid };
+    }
+    const body = checked.value;
     if (response.ok) return { ...shared, data: body, error: undefined };
     const error = body ?? { status: response.status, statusText: response.statusText };
-    if (config.throwOnError ?? current.throwOnError ?? true) {
+    if (throwOnError) {
       throw new ResponseError({ ...shared, data: error, statusText: response.statusText });
     }
     return { ...shared, data: undefined, error };

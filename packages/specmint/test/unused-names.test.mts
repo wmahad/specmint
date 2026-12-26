@@ -66,7 +66,8 @@ const cases = [
 
 for (const [{ label, write }, parser] of cases.flatMap((spec) => ["data", "faker"].map((parser) => [spec, parser] as const))) {
   const name = `${label}-${parser}`;
-  test(`${name} with every plugin, msw parser ${parser} and no banner passes tsc --strict --noUnusedLocals --noUnusedParameters`, () => {
+  const client = parser === "faker" ? { validator: "zod" } : true;
+  test(`${name} with every plugin, msw parser ${parser}${parser === "faker" ? ", client validation" : ""} and no banner passes tsc --strict --noUnusedLocals --noUnusedParameters`, () => {
     const project = path.join(dir, name);
     mkdirSync(project);
     write(path.join(project, "spec.yaml"));
@@ -76,7 +77,7 @@ for (const [{ label, write }, parser] of cases.flatMap((spec) => ["data", "faker
       JSON.stringify({
         input: "spec.yaml",
         output: { path: "gen", defaultBanner: false },
-        plugins: { ts: true, faker: true, msw: { parser }, zod: true, client: true },
+        plugins: { ts: true, faker: true, msw: { parser }, zod: true, client },
       }),
     );
     const generated = spawnSync(process.execPath, [cli, "--force"], { cwd: project, encoding: "utf8" });

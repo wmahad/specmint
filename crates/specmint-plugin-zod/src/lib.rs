@@ -1,3 +1,5 @@
+mod operations;
+
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -20,7 +22,12 @@ use specmint::naming::{
     quote, regex_literal,
 };
 use specmint::plugin::{OutputFile, Plugin, PluginContext};
-use specmint_plugin_ts::{EnumShape, SchemaTypeNames, TsOptions, TsPlugin};
+use specmint_plugin_ts::{
+    BodyShape, EnumShape, OperationTypes, SchemaTypeNames, TsOptions, TsPlugin, blob_schema_names,
+};
+
+use operations::{Entry, Shape, Value, operation_entries, without_read_only};
+pub use operations::{OperationSchemaNames, operation_schema_names};
 
 pub struct ZodPlugin;
 
@@ -154,6 +161,10 @@ impl ZodOptions {
         apply_affix_rule(type_name, &default_naming().apply_patch(&self.naming))
     }
 
+    fn affixed(&self, base: &str, dedupe: &str) -> String {
+        apply_affix_rule_with_suffix(base, dedupe, &default_naming().apply_patch(&self.naming))
+    }
+
     fn schema_name_for(&self, naming: &Naming, schema_name: &str) -> String {
         apply_affix_rule_with_suffix(
             &naming.schema_value_base(schema_name),
@@ -217,6 +228,25 @@ impl Plugin for ZodPlugin {
                     inferred_type_name(&ctx.naming.schema_value_name(name)),
                     slot,
                 ));
+            }
+        }
+        let operation_types = OperationTypes::new(ctx.naming, ctx.spec);
+        for (index, types) in operation_types.iter().enumerate() {
+            for Entry {
+                name,
+                slot,
+                type_name,
+                ..
+            } in operation_entries(ctx.naming, &options, index, types)
+            {
+                if options.inferred {
+                    declarations.push(Declaration::new(
+                        scope.clone(),
+                        inferred_type_name(&type_name),
+                        slot.clone(),
+                    ));
+                }
+                declarations.push(Declaration::new(scope.clone(), name, slot));
             }
         }
         Ok(declarations)
@@ -394,9 +424,10 @@ fn render_zod(plugin: &PluginContext<'_>, zod: &ZodOptions) -> Result<(String, V
 
     let findings: RefCell<Vec<Finding>> = RefCell::new(Vec::new());
     let mut out = String::new();
-    if spec.schemas.is_empty() {
+    if spec.schemas.is_empty() && spec.operations.is_empty() {
         return Ok((out, Vec::new()));
     }
+    let blobs = blob_schema_names(spec);
     let _ = writeln!(out, "{}", zod.import_line(output));
     let types_on = plugin.config.plugins.is_on(TsPlugin.name());
     let (imported, declared): (Vec<&str>, Vec<&str>) = annotated
@@ -453,6 +484,8 @@ fn render_zod(plugin: &PluginContext<'_>, zod: &ZodOptions) -> Result<(String, V
             component: name,
             owner: name,
             in_getter: false,
+            direct: false,
+            binary_as_blob: blobs.contains(name),
             inlined: None,
             siblings: &[],
             findings: &findings,
@@ -471,7 +504,110 @@ fn render_zod(plugin: &PluginContext<'_>, zod: &ZodOptions) -> Result<(String, V
         out.push('\n');
     }
 
+    let operation_types = OperationTypes::new(naming, spec);
+    for (index, types) in operation_types.iter().enumerate() {
+        for entry in operation_entries(naming, zod, index, types) {
+            let ctx = ZodCtx {
+                naming,
+                zod,
+                mini: zod.is_mini(output),
+                cycles: &cycles,
+                component: &entry.name,
+                owner: &entry.name,
+                in_getter: false,
+                direct: true,
+                binary_as_blob: false,
+                inlined: None,
+                siblings: &[],
+                findings: &findings,
+            };
+            let expr = entry_to_zod(&entry.value, ts.strip_readonly, ctx)?;
+            let _ = writeln!(out, "export const {} = {expr};", entry.name);
+            if zod.inferred {
+                let type_name = inferred_type_name(&entry.type_name);
+                let _ = writeln!(
+                    out,
+                    "export type {type_name} = z.infer<typeof {}>;",
+                    entry.name
+                );
+            }
+            out.push('\n');
+        }
+    }
+
     Ok((out, findings.into_inner()))
+}
+
+fn entry_to_zod(value: &Value<'_>, strip_readonly: bool, ctx: ZodCtx<'_>) -> Result<String> {
+    Ok(match value {
+        Value::Alias(name) => name.clone(),
+        Value::Union(names) => format!("z.union([{}])", names.join(", ")),
+        Value::Object(fields) => {
+            let fields: Vec<String> = fields
+                .iter()
+                .map(|(key, name)| format!("  {}: {name}", object_key(key)))
+                .collect();
+            object_call(ObjectStyle::Open, &format!("\n{}\n", fields.join(",\n")))
+        }
+        Value::Headers(headers) => {
+            let fields = headers
+                .iter()
+                .map(|header| {
+                    let field = schema_to_zod(&header.schema, ctx)?;
+                    let field = if header.required {
+                        field
+                    } else {
+                        optional_expr(field, &ctx)
+                    };
+                    Ok(format!("  {}: {field}", object_key(&header.name)))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            object_call(ObjectStyle::Open, &format!("\n{}\n", fields.join(",\n")))
+        }
+        Value::Schema(Shape::Plain(schema, parameter)) => {
+            let expr = schema_to_zod(schema, ctx)?;
+            match parameter {
+                Some(parameter) if !parameter.required => optional_expr(expr, &ctx),
+                _ => expr,
+            }
+        }
+        Value::Schema(Shape::Response(shape)) => match shape {
+            BodyShape::Schema(schema) | BodyShape::Form(schema) => {
+                schema_to_zod(&schema.without_write_only(), ctx)?
+            }
+            other => body_placeholder(*other),
+        },
+        Value::Schema(Shape::Request(shape)) => {
+            let stripped = |schema: &SchemaNode| {
+                if strip_readonly {
+                    without_read_only(schema, ctx.cycles.schemas())
+                } else {
+                    schema.clone()
+                }
+            };
+            match shape {
+                BodyShape::Schema(schema) => schema_to_zod(&stripped(schema), ctx)?,
+                BodyShape::Form(schema) => schema_to_zod(
+                    &stripped(schema),
+                    ZodCtx {
+                        binary_as_blob: true,
+                        ..ctx
+                    },
+                )?,
+                other => body_placeholder(*other),
+            }
+        }
+        Value::Schema(Shape::Unknown) => "z.unknown()".to_string(),
+    })
+}
+
+fn body_placeholder(shape: BodyShape<'_>) -> String {
+    match shape {
+        BodyShape::Blob => "z.instanceof(Blob)",
+        BodyShape::Text => "z.string()",
+        _ => "z.unknown()",
+    }
+    .to_string()
 }
 
 #[derive(Clone, Copy)]
@@ -482,6 +618,8 @@ struct ZodCtx<'a> {
     component: &'a str,
     owner: &'a str,
     in_getter: bool,
+    direct: bool,
+    binary_as_blob: bool,
     mini: bool,
     inlined: Option<&'a InlineStack<'a>>,
     siblings: &'a [&'a SchemaNode],
@@ -577,6 +715,11 @@ fn schema_to_zod(schema: &SchemaNode, ctx: ZodCtx<'_>) -> Result<String> {
         } => {
             let coerce = ctx.zod.coercion.pick();
             let mut expr = match primitive {
+                PrimitiveKind::String
+                    if ctx.binary_as_blob && format.as_deref() == Some("binary") =>
+                {
+                    "z.instanceof(Blob)".into()
+                }
                 PrimitiveKind::String => match format.as_deref() {
                     Some("date-time") => "z.iso.datetime({ offset: true })".into(),
                     Some("date") => "z.iso.date()".into(),
@@ -1004,7 +1147,7 @@ fn ref_expr(name: &str, method: &str, ctx: ZodCtx<'_>) -> String {
 }
 
 fn lazy(expression: String, ctx: ZodCtx<'_>) -> String {
-    if ctx.in_getter {
+    if ctx.in_getter || ctx.direct {
         expression
     } else {
         format!("z.lazy(() => {expression})")

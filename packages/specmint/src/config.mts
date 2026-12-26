@@ -27,8 +27,17 @@ type MswParserOf<P> = "msw" extends keyof P
     : "data"
   : "data";
 
+type ClientValidates<P> = "client" extends keyof P
+  ? P["client" & keyof P] extends { validator: "zod" | { request: "zod" } | { params: "zod" } | { response: "zod" } }
+    ? true
+    : false
+  : false;
+
 type NeedsTs<Plugin extends string> =
   `plugin[${Plugin}]: needs the \`ts\` plugin, which is off. Switch on \`ts\`.`;
+
+type ClientNeedsZod =
+  "plugin[client]: needs the `zod` plugin, which is off. Switch on `zod`, or set plugins.client.validator to false.";
 
 type MswNeedsFaker =
   'plugin[msw]: needs the `faker` plugin, which is off. Switch on `faker`, or set plugins.msw.parser to "data".';
@@ -43,7 +52,9 @@ export type PluginDependencyError<C> =
           ? MswNeedsFaker
           : [IsOn<P, "client">, IsOn<P, "ts">] extends [true, false]
             ? NeedsTs<"client">
-            : never
+            : [IsOn<P, "client">, ClientValidates<P>, IsOn<P, "zod">] extends [true, true, false]
+              ? ClientNeedsZod
+              : never
     : never;
 
 type KnownPlugins = NonNullable<Config["plugins"]>;

@@ -36,6 +36,6 @@ export default defineConfig({
     faker: { seed: 2, locale: "de" },
     msw: { parser: "faker", baseURL: "*" },
     zod: false,
-    client: { baseURL: "https://petstore3.swagger.io/api/v3", throwOnErrorDefault: true, returnType: "full" },
+    client: { baseURL: "https://petstore3.swagger.io/api/v3", throwOnErrorDefault: true, returnType: "full", validator: false },
   },
 });

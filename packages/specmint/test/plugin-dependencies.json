@@ -41,6 +41,36 @@
   },
   {
     "plugins": {
+      "ts": true,
+      "zod": true,
+      "client": {
+        "validator": "zod"
+      }
+    },
+    "error": null
+  },
+  {
+    "plugins": {
+      "ts": true,
+      "client": {
+        "validator": false
+      }
+    },
+    "error": null
+  },
+  {
+    "plugins": {
+      "ts": true,
+      "client": {
+        "validator": {
+          "request": false
+        }
+      }
+    },
+    "error": null
+  },
+  {
+    "plugins": {
       "faker": true
     },
     "error": "plugin[faker]: needs the `ts` plugin, which is off. Switch on `ts`."
@@ -110,5 +140,38 @@
       }
     },
     "error": "plugin[client]: needs the `ts` plugin, which is off. Switch on `ts`."
+  },
+  {
+    "plugins": {
+      "ts": true,
+      "client": {
+        "validator": "zod"
+      }
+    },
+    "error": "plugin[client]: needs the `zod` plugin, which is off. Switch on `zod`, or set plugins.client.validator to false."
+  },
+  {
+    "plugins": {
+      "ts": true,
+      "zod": false,
+      "client": {
+        "validator": {
+          "response": "zod"
+        }
+      }
+    },
+    "error": "plugin[client]: needs the `zod` plugin, which is off. Switch on `zod`, or set plugins.client.validator to false."
+  },
+  {
+    "plugins": {
+      "ts": true,
+      "client": {
+        "validator": {
+          "request": false,
+          "params": "zod"
+        }
+      }
+    },
+    "error": "plugin[client]: needs the `zod` plugin, which is off. Switch on `zod`, or set plugins.client.validator to false."
   }
 ]
