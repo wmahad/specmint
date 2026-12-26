@@ -17,7 +17,18 @@ export default defineConfig({
     barrel: { type: "named" },
   },
 
-  adapter: { validate: true, discriminator: "preserve" },
+  adapter: {
+    validate: true,
+    discriminator: "preserve",
+    dateType: "string",
+    integerType: "number",
+    unknownType: "unknown",
+    emptySchemaType: "unknown",
+    contentType: "application/json",
+    enums: "inline",
+    pathParamsCasing: "camelcase",
+    server: { index: 0, variables: { region: "eu" } },
+  },
 
   include: [{ type: "tag", pattern: "pet" }],
   exclude: [{ type: "operationId", pattern: /^delete/i }],

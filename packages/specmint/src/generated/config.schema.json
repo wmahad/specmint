@@ -297,6 +297,31 @@
         },
         "discriminator": {
           "$ref": "#/$defs/DiscriminatorMode"
+        },
+        "dateType": {
+          "$ref": "#/$defs/DateType"
+        },
+        "integerType": {
+          "$ref": "#/$defs/IntegerType"
+        },
+        "unknownType": {
+          "$ref": "#/$defs/UnknownType"
+        },
+        "emptySchemaType": {
+          "$ref": "#/$defs/UnknownType"
+        },
+        "contentType": {
+          "type": "string",
+          "default": null
+        },
+        "server": {
+          "$ref": "#/$defs/ServerSelection"
+        },
+        "enums": {
+          "$ref": "#/$defs/EnumPlacement"
+        },
+        "pathParamsCasing": {
+          "$ref": "#/$defs/PathParamsCasing"
         }
       }
     },
@@ -316,6 +341,59 @@
       "enum": [
         "preserve",
         "propagate"
+      ]
+    },
+    "DateType": {
+      "type": "string",
+      "enum": [
+        "string",
+        "date"
+      ]
+    },
+    "IntegerType": {
+      "type": "string",
+      "enum": [
+        "number",
+        "bigint"
+      ]
+    },
+    "UnknownType": {
+      "type": "string",
+      "enum": [
+        "unknown",
+        "any"
+      ]
+    },
+    "ServerSelection": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "index": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0,
+          "default": 0
+        },
+        "variables": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {}
+        }
+      }
+    },
+    "EnumPlacement": {
+      "type": "string",
+      "enum": [
+        "inline",
+        "root"
+      ]
+    },
+    "PathParamsCasing": {
+      "type": "string",
+      "enum": [
+        "camelcase"
       ]
     },
     "NamingConfig": {

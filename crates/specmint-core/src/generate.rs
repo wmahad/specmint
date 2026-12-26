@@ -6,8 +6,8 @@ use sha2::{Digest, Sha256};
 use tracing::info;
 
 use crate::adapter::{
-    SpecNote, SpecProblem, naming_problems, parse_and_validate, problems_message,
-    propagate_discriminators,
+    SpecNote, SpecProblem, apply_adapter_options, naming_findings, parse_and_validate,
+    problems_message, propagate_discriminators,
 };
 use crate::config::{Config, DiscriminatorMode, GenerateMode, Validation};
 use crate::error::{Error, Result};
@@ -240,15 +240,19 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
         DiscriminatorMode::Propagate => propagate_discriminators(spec),
     };
     let spec = spec_filter.apply(spec);
-    let naming = registry.naming(&config, &spec, &selection)?;
-    if config.adapter.validate != Validation::Off {
-        let mut collisions = naming_problems(&naming);
-        findings.origins.locate_problems(&mut collisions);
-        if config.adapter.validate == Validation::Strict && !collisions.is_empty() {
-            return Err(Error::adapter(problems_message(&collisions)));
-        }
-        findings.problems.extend(collisions);
+    let (spec, mut adapted) = apply_adapter_options(spec, &config)?;
+    findings.origins.locate(&mut adapted);
+    if config.adapter.validate == Validation::Strict && !adapted.problems.is_empty() {
+        return Err(Error::adapter(problems_message(&adapted.problems)));
     }
+    findings.merge(adapted);
+    let naming = registry.naming(&config, &spec, &selection)?;
+    let mut collisions = naming_findings(&naming, config.adapter.validate);
+    findings.origins.locate(&mut collisions);
+    if config.adapter.validate == Validation::Strict && !collisions.problems.is_empty() {
+        return Err(Error::adapter(problems_message(&collisions.problems)));
+    }
+    findings.merge(collisions);
     timings.parse = t1.elapsed();
     let spec_hash = spec.content_hash();
     info!(

@@ -54,7 +54,9 @@ export function isBinaryData(value: unknown): boolean {
 
 export function jsonReplacer(key: string, value: unknown): unknown {
   if (isBinaryData(value)) throw new TypeError(`Cannot send ${key || 'the body'} as JSON, it is binary data.`);
-  return typeof value === 'bigint' ? value.toString() : value;
+  if (typeof value !== 'bigint') return value;
+  const rawJSON = (JSON as { rawJSON?: (text: string) => unknown }).rawJSON;
+  return rawJSON ? rawJSON(value.toString()) : value.toString();
 }
 
 export function isStructured(value: unknown): boolean {

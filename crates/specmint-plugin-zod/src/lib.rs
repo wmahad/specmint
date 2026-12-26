@@ -14,7 +14,8 @@ use specmint::adapter::{
 };
 
 use specmint::config::{
-    AffixNamingPatch, AffixNamingRule, CaseStyle, Config, OutputConfig, PluginOutput,
+    AffixNamingPatch, AffixNamingRule, CaseStyle, Config, Mapped, OutputConfig, PluginOutput,
+    TypeMapping, UnknownType,
 };
 use specmint::cycles::{CycleKind, Cycles, collect_refs};
 use specmint::error::{Error, Result};
@@ -204,7 +205,8 @@ const RESERVED_NAMES: [&str; 4] = ["z", "Blob", "Record", "RegExp"];
 
 const PROTOTYPE_KEY: &str = "__proto__";
 
-const ZOD_PACKAGE_PATHS: [&str; 2] = ["zod", "zod/mini"];
+const ZOD_PATH: &str = "zod";
+const ZOD_MINI_PATH: &str = "zod/mini";
 
 fn inferred_type_name(type_name: &str) -> String {
     format!("{type_name}SchemaType")
@@ -228,10 +230,15 @@ impl Default for ZodOptions {
     }
 }
 
+struct GuardNames {
+    is: Option<String>,
+    assert: Option<String>,
+}
+
 impl ZodOptions {
     pub fn from_config(config: &Config) -> Result<Self> {
         let options: Self = config.plugins.section_or_default(ZodPlugin.name())?;
-        if options.mini && options.import_path() == ZOD_PACKAGE_PATHS[0] {
+        if options.mini && options.import_path() == ZOD_PATH {
             return Err(Error::config(
                 "plugins.zod: `mini: true` writes the functional forms of zod/mini, such as z.catchall and z.extend, which `zod` does not export; import from `zod/mini`, or set mini to false",
             ));
@@ -242,16 +249,16 @@ impl ZodOptions {
     fn import_path(&self) -> &str {
         self.import_path
             .as_deref()
-            .unwrap_or(ZOD_PACKAGE_PATHS[usize::from(self.mini)])
+            .unwrap_or(if self.mini { ZOD_MINI_PATH } else { ZOD_PATH })
     }
 
-    fn guard_names(&self, naming: &Naming, schema_name: &str) -> (Option<String>, Option<String>) {
+    fn guard_names(&self, naming: &Naming, schema_name: &str) -> GuardNames {
         let pick = self.type_guards.pick();
         let type_name = naming.schema_type_name(schema_name);
-        (
-            pick.is.then(|| format!("is{type_name}")),
-            pick.assert.then(|| format!("assert{type_name}")),
-        )
+        GuardNames {
+            is: pick.is.then(|| format!("is{type_name}")),
+            assert: pick.assert.then(|| format!("assert{type_name}")),
+        }
     }
 
     fn compiled(&self, expr: String) -> String {
@@ -285,8 +292,7 @@ impl ZodOptions {
     }
 
     fn is_mini(&self, output: &OutputConfig) -> bool {
-        self.mini
-            || specmint::write::import_specifier(output, self.import_path()) == ZOD_PACKAGE_PATHS[1]
+        self.mini || specmint::write::import_specifier(output, self.import_path()) == ZOD_MINI_PATH
     }
 
     fn type_annotation(&self, output: &OutputConfig) -> &'static str {
@@ -299,7 +305,7 @@ impl ZodOptions {
 
     fn import_line(&self, output: &OutputConfig) -> String {
         let path = specmint::write::import_specifier(output, self.import_path());
-        if ZOD_PACKAGE_PATHS.contains(&path.as_str()) {
+        if [ZOD_PATH, ZOD_MINI_PATH].contains(&path.as_str()) {
             format!("import * as z from {};", quote(&path))
         } else {
             format!("import {{ z }} from {};", quote(&path))
@@ -341,13 +347,18 @@ impl Plugin for ZodPlugin {
                     slot.clone(),
                 ));
             }
-            let (is, assert) = options.guard_names(ctx.naming, name);
-            for guard in is.into_iter().chain(assert) {
+            let guards = options.guard_names(ctx.naming, name);
+            for guard in guards.is.into_iter().chain(guards.assert) {
                 declarations.push(Declaration::new(scope.clone(), guard, slot.clone()));
             }
         }
-        for (_, twin) in request_twins(ctx.naming, ctx.spec, &options) {
-            declarations.push(Declaration::new(scope.clone(), twin.name, twin.slot));
+        let twins = request_twins(ctx.naming, ctx.spec, &options);
+        for twin in twins.values() {
+            declarations.push(Declaration::new(
+                scope.clone(),
+                &twin.name,
+                twin.slot.clone(),
+            ));
         }
         let operation_types = OperationTypes::new(ctx.naming, ctx.spec);
         for (index, types) in operation_types.iter().enumerate() {
@@ -356,7 +367,7 @@ impl Plugin for ZodPlugin {
                 slot,
                 type_name,
                 ..
-            } in operation_entries(ctx.naming, &options, index, types)
+            } in operation_entries(ctx.naming, &options, index, types, &twins)
             {
                 if options.inferred {
                     declarations.push(Declaration::new(
@@ -405,30 +416,20 @@ impl Plugin for ZodPlugin {
                 }
             })
             .collect();
-        for refusal in [
-            Refusal::Recursive,
-            Refusal::Coerced,
-            Refusal::Exclusive,
-            Refusal::PrototypeKey,
-        ] {
-            let Some(names) = uncompiled.get(&refusal) else {
-                continue;
-            };
+        warnings.extend(uncompiled.iter().map(|(refusal, names)| {
             let one = names.len() == 1;
-            let what = match (refusal, one) {
-                (Refusal::Recursive, true) => "is recursive or reaches a recursive schema",
-                (Refusal::Recursive, false) => "are recursive or reach a recursive schema",
-                (Refusal::Coerced, true) => "coerces its value",
-                (Refusal::Coerced, false) => "coerce their value",
-                (Refusal::Exclusive, true) => "is a z.xor union",
-                (Refusal::Exclusive, false) => "are z.xor unions",
-                (Refusal::PrototypeKey, true) => "has a property named `__proto__`",
-                (Refusal::PrototypeKey, false) => "have a property named `__proto__`",
-            };
-            let pronoun = if one { "it" } else { "them" };
+            format!(
+                "{} {}, which z.compile cannot compile, so {path} leaves {} uncompiled",
+                listed(names),
+                refusal.wording(one),
+                if one { "it" } else { "them" }
+            )
+        }));
+        if options.coercion.pick().dates
+            && ctx.config.adapter.date_type == specmint::config::DateType::String
+        {
             warnings.push(format!(
-                "{} {what}, which z.compile cannot compile, so {path} leaves {pronoun} uncompiled",
-                listed(names)
+                "zod.coercion.dates coerces only values typed Date, so with adapter.dateType `string` {path} keeps checking date-times as ISO strings; set adapter.dateType to `date` to parse them into Date"
             ));
         }
         warnings.extend(
@@ -765,6 +766,7 @@ fn render_zod(plugin: &PluginContext<'_>, zod: &ZodOptions) -> Result<(String, V
             inlined: None,
             siblings: &[],
             findings: &findings,
+            mapping: plugin.config.adapter.type_mapping(),
             request,
         };
         let refusal = refusal(schema, &ctx);
@@ -818,7 +820,7 @@ fn render_zod(plugin: &PluginContext<'_>, zod: &ZodOptions) -> Result<(String, V
 
     let operation_types = OperationTypes::new(naming, spec);
     for (index, types) in operation_types.iter().enumerate() {
-        for entry in operation_entries(naming, zod, index, types) {
+        for entry in operation_entries(naming, zod, index, types, &twins) {
             let ctx = ZodCtx {
                 naming,
                 zod,
@@ -832,6 +834,7 @@ fn render_zod(plugin: &PluginContext<'_>, zod: &ZodOptions) -> Result<(String, V
                 inlined: None,
                 siblings: &[],
                 findings: &findings,
+                mapping: plugin.config.adapter.type_mapping(),
                 request: None,
             };
             let expr = entry_to_zod(&entry.value, ts.strip_readonly, &twins, ctx)?;
@@ -868,6 +871,21 @@ enum Refusal {
     Coerced,
     Exclusive,
     PrototypeKey,
+}
+
+impl Refusal {
+    fn wording(self, one: bool) -> &'static str {
+        match (self, one) {
+            (Self::Recursive, true) => "is recursive or reaches a recursive schema",
+            (Self::Recursive, false) => "are recursive or reach a recursive schema",
+            (Self::Coerced, true) => "coerces its value",
+            (Self::Coerced, false) => "coerce their value",
+            (Self::Exclusive, true) => "is a z.xor union",
+            (Self::Exclusive, false) => "are z.xor unions",
+            (Self::PrototypeKey, true) => "has a property named `__proto__`",
+            (Self::PrototypeKey, false) => "have a property named `__proto__`",
+        }
+    }
 }
 
 fn dependency_order(schemas: &SchemaMap) -> Vec<&String> {
@@ -929,7 +947,7 @@ fn compile_expr(
 
 fn write_guards(
     out: &mut String,
-    (is, assert): (Option<String>, Option<String>),
+    GuardNames { is, assert }: GuardNames,
     zod_name: &str,
     target: &str,
     mini: bool,
@@ -1080,7 +1098,7 @@ fn entry_to_zod<'a>(
             BodyShape::Schema(schema) | BodyShape::Form(schema) => {
                 schema_to_zod(&schema.without_write_only(), ctx)?
             }
-            other => body_placeholder(*other),
+            other => body_placeholder(*other, ctx),
         },
         Value::Schema(Shape::Request(shape)) => {
             let stripped = |schema: &SchemaNode| {
@@ -1099,20 +1117,19 @@ fn entry_to_zod<'a>(
                         ..request
                     },
                 )?,
-                other => body_placeholder(*other),
+                other => body_placeholder(*other, ctx),
             }
         }
-        Value::Schema(Shape::Unknown) => "z.unknown()".to_string(),
+        Value::Schema(Shape::Unknown) => unknown_expr(ctx.mapping.empty_schema),
     })
 }
 
-fn body_placeholder(shape: BodyShape<'_>) -> String {
+fn body_placeholder(shape: BodyShape<'_>, ctx: ZodCtx<'_>) -> String {
     match shape {
-        BodyShape::Blob => "z.instanceof(Blob)",
-        BodyShape::Text => "z.string()",
-        _ => "z.unknown()",
+        BodyShape::Blob => "z.instanceof(Blob)".to_string(),
+        BodyShape::Text => "z.string()".to_string(),
+        _ => unknown_expr(ctx.mapping.empty_schema),
     }
-    .to_string()
 }
 
 #[derive(Clone, Copy)]
@@ -1129,6 +1146,7 @@ struct ZodCtx<'a> {
     inlined: Option<&'a InlineStack<'a>>,
     siblings: &'a [&'a SchemaNode],
     findings: &'a RefCell<Vec<Finding>>,
+    mapping: TypeMapping,
     request: Option<&'a Twins>,
 }
 
@@ -1235,6 +1253,14 @@ fn schema_to_zod(schema: &SchemaNode, ctx: ZodCtx<'_>) -> Result<String> {
         } => {
             let coerce = ctx.coercion();
             let mut expr = match primitive {
+                _ if ctx.mapping.mapped(*primitive, format.as_deref()) == Some(Mapped::Date) => {
+                    preprocessed(DATE_FROM_STRING, "z.date()".into())
+                }
+                _ if ctx.mapping.mapped(*primitive, format.as_deref()) == Some(Mapped::Bigint) => {
+                    let bigint =
+                        with_checks("z.bigint()".into(), bigint_checks(constraints.number), &ctx);
+                    preprocessed(BIGINT_FROM_INTEGER, bigint)
+                }
                 PrimitiveKind::String
                     if ctx.binary_as_blob && format.as_deref() == Some("binary") =>
                 {
@@ -1350,7 +1376,7 @@ fn schema_to_zod(schema: &SchemaNode, ctx: ZodCtx<'_>) -> Result<String> {
         SchemaNode::Object { .. } => object_to_zod(schema, ObjectStyle::Open, &[], ctx)?,
         SchemaNode::AllOf { items, nullable } => all_of_to_zod(items, *nullable, ctx)?,
         SchemaNode::OneOf { .. } | SchemaNode::AnyOf { .. } => union_to_zod(schema, ctx)?,
-        SchemaNode::Unknown { .. } => "z.unknown()".into(),
+        SchemaNode::Unknown { .. } => unknown_expr(ctx.mapping.empty_schema),
     };
     Ok(base)
 }
@@ -1480,26 +1506,74 @@ fn union_members(
     items
         .iter()
         .zip(tags)
-        .map(|(item, tag)| match (item, tag, discriminator) {
-            (SchemaNode::Ref { name }, MemberTag::Narrow(values), Some(discriminator))
-                if extendable(item, &ctx) =>
-            {
-                Ok(tagged_member(
-                    name,
-                    item,
-                    discriminator,
-                    values,
-                    kind,
-                    spreads,
-                    ctx,
-                ))
+        .map(|(item, tag)| {
+            if let Some((property, tag_enum)) = referenced_tag(item, tag, kind, &ctx) {
+                return tag_inlined_member(item, property, tag_enum, ctx);
             }
-            _ => match kind {
-                UnionKind::StrictUnion => strict_member(item, spreads, ctx),
-                _ => schema_to_zod(item, ctx),
-            },
+            match (item, tag, discriminator) {
+                (SchemaNode::Ref { name }, MemberTag::Narrow(values), Some(discriminator))
+                    if extendable(item, &ctx) =>
+                {
+                    Ok(tagged_member(
+                        name,
+                        item,
+                        discriminator,
+                        values,
+                        kind,
+                        spreads,
+                        ctx,
+                    ))
+                }
+                _ => match kind {
+                    UnionKind::StrictUnion => strict_member(item, spreads, ctx),
+                    _ => schema_to_zod(item, ctx),
+                },
+            }
         })
         .collect()
+}
+
+fn referenced_tag<'s>(
+    item: &'s SchemaNode,
+    tag: &MemberTag,
+    kind: UnionKind<'s>,
+    ctx: &ZodCtx<'s>,
+) -> Option<(&'s str, &'s SchemaNode)> {
+    let UnionKind::Discriminated(property) = kind else {
+        return None;
+    };
+    if *tag != MemberTag::Free {
+        return None;
+    }
+    let SchemaNode::Object { properties, .. } = object_arm(item, ctx)?.object else {
+        return None;
+    };
+    let declared = properties.get(property)?;
+    matches!(declared, SchemaNode::Ref { .. })
+        .then(|| resolve(declared, ctx))
+        .flatten()
+        .map(|target| (property, target))
+}
+
+fn tag_inlined_member(
+    item: &SchemaNode,
+    property: &str,
+    tag_enum: &SchemaNode,
+    ctx: ZodCtx<'_>,
+) -> Result<String> {
+    match item {
+        SchemaNode::Ref { name } => {
+            let literal = schema_to_zod(tag_enum, ctx.alone())?;
+            Ok(extended_ref(name, &tag_shape(property, &literal), ctx))
+        }
+        inline => {
+            let mut inline = inline.clone();
+            if let SchemaNode::Object { properties, .. } = &mut inline {
+                properties.insert(property.to_string(), tag_enum.clone());
+            }
+            schema_to_zod(&inline, ctx)
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1560,7 +1634,10 @@ fn object_to_zod(
     );
     let mut expr = object_call(style, &format!("\n{}\n", fields.join(",\n")));
     if let Some(ap) = additional_properties {
-        let ap_expr = schema_to_zod(ap, ctx)?;
+        let ap_expr = match ap.as_ref() {
+            SchemaNode::Unknown { .. } => unknown_expr(ctx.mapping.unknown),
+            other => schema_to_zod(other, ctx)?,
+        };
         expr = catchall_expr(expr, ap_expr, &ctx);
     }
     if *nullable {
@@ -1769,6 +1846,37 @@ fn length_checks(length: LengthBounds) -> Vec<Check> {
             method,
             mini,
             argument: bound.to_string(),
+        })
+    })
+    .collect()
+}
+
+const DATE_FROM_STRING: &str = "typeof value === 'string' ? new Date(value) : value";
+
+const BIGINT_FROM_INTEGER: &str = "(typeof value === 'number' && Number.isInteger(value)) || (typeof value === 'string' && /^-?\\d+$/.test(value)) ? BigInt(value) : value";
+
+fn preprocessed(convert: &str, schema: String) -> String {
+    format!("z.pipe(z.transform((value) => {convert}), {schema})")
+}
+
+fn unknown_expr(kind: UnknownType) -> String {
+    format!("z.{}()", kind.as_str())
+}
+
+fn bigint_checks(bounds: NumberBounds) -> Vec<Check> {
+    let whole = |bound: f64| format!("{bound}n");
+    [
+        ("min", "gte", bounds.minimum.map(f64::ceil)),
+        ("max", "lte", bounds.maximum.map(f64::floor)),
+        ("gt", "gt", bounds.exclusive_minimum.map(f64::floor)),
+        ("lt", "lt", bounds.exclusive_maximum.map(f64::ceil)),
+    ]
+    .into_iter()
+    .filter_map(|(method, mini, bound)| {
+        bound.map(|bound| Check {
+            method,
+            mini,
+            argument: whole(bound),
         })
     })
     .collect()

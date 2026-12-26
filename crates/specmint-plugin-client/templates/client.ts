@@ -137,17 +137,18 @@ export function createClient(initial: ClientConfig = {}): ClientInstance {
     const bodiless = method === 'HEAD' || emptyStatuses.has(response.status);
     const decoded = bodiless
       ? undefined
-        : await resolveMediaType(mediaTypes, contentType)?.decode?.(response);
+      : await resolveMediaType(mediaTypes, contentType)?.decode?.(response, config.parseJson);
     const shared = { status: response.status, contentType, headers: response.headers, request, response };
     const throwOnError = config.throwOnError ?? current.throwOnError ?? true;
     const checkable = !bodiless && (response.ok || decoded !== undefined);
+    const revived = decoded !== undefined && config.revive ? config.revive(response.status, decoded) : decoded;
     const schema = checkable ? responseSchema(validators?.responses, response.status, contentType) : undefined;
-    const checked = schema ? await validate(schema, decoded) : { value: decoded };
+    const checked = schema ? await validate(schema, revived) : { value: revived };
     if ('issues' in checked) {
       const invalid = new ValidationError({
         part: 'response',
         issues: checked.issues,
-        value: decoded,
+        value: revived,
         target: `${request.method} ${request.url.split(/[?#]/)[0]}`,
         status: response.status,
         request,

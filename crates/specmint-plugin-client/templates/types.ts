@@ -35,11 +35,13 @@ type HeadersOf<THeaders, TStatus> = TStatus extends keyof THeaders
   ? TypedHeaders<keyof THeaders[TStatus] & string>
   : Headers;
 
+type BodyOf<TStatus, TData> = TStatus extends 204 | 205 | '204' | '205' ? undefined : TData;
+
 type SuccessVariant<TStatus, TEntry, TKeys, THeaders> = TEntry extends { contentType: string; data: unknown }
   ? TEntry extends { contentType: infer TContentType; data: infer TData }
     ? {
         status: ToStatusNumber<TStatus, TKeys>;
-        data: TData;
+        data: BodyOf<TStatus, TData>;
         error: undefined;
         contentType: TContentType;
         headers: HeadersOf<THeaders, TStatus>;
@@ -49,7 +51,7 @@ type SuccessVariant<TStatus, TEntry, TKeys, THeaders> = TEntry extends { content
     : never
   : {
       status: ToStatusNumber<TStatus, TKeys>;
-      data: TEntry;
+      data: BodyOf<TStatus, TEntry>;
       error: undefined;
       contentType: string | undefined;
       headers: HeadersOf<THeaders, TStatus>;
@@ -229,12 +231,14 @@ export type RequestConfig = {
   mediaTypes?: MediaTypes;
   security?: SecurityRequirement[] | undefined;
   auth?: AuthResolver | undefined;
+  revive?: ((status: number, data: unknown) => unknown) | undefined;
+  parseJson?: ((text: string) => unknown) | undefined;
   validators?: Validators | undefined;
 };
 
 export type Options<TData extends DataShape, ThrowOnError extends boolean = true> = Omit<
   RequestConfig,
-  keyof DataShape | 'url' | 'method' | 'serverURL'
+  keyof DataShape | 'url' | 'method' | 'serverURL' | 'revive' | 'parseJson'
 > &
   TData & {
     client?: ClientInstance;

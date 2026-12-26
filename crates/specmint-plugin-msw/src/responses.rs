@@ -2,6 +2,7 @@ use serde_json::Value;
 use specmint::adapter::{
     EnumValue, MediaContent, OperationNode, ParameterNode, PrimitiveKind, SchemaMap, SchemaNode,
 };
+use specmint::config::Mapped;
 use specmint::cycles::resolve_ref_name;
 use specmint::naming::quote;
 
@@ -21,6 +22,7 @@ enum Sender {
 enum Encoding {
     AsIs,
     ToText,
+    IsoText,
     JsonText,
 }
 
@@ -33,6 +35,8 @@ pub struct ResponsePlan {
     text_variant: Option<TextVariant>,
     blob: bool,
     blob_type: Option<String>,
+    bigint: bool,
+    untyped: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -66,6 +70,13 @@ pub fn plan(
     let sender = content.map_or(Sender::Json, |content| sender_for(&content.content_type));
     let encoding = match sender {
         Sender::Json => Encoding::AsIs,
+        _ if typing
+            .mapping
+            .of(resolve(schema, schemas).unwrap_or(schema))
+            == Some(Mapped::Date) =>
+        {
+            Encoding::IsoText
+        }
         _ => encoding_for(schema, schemas),
     };
     if encoding == Encoding::JsonText
@@ -129,6 +140,8 @@ pub fn plan(
                 .and_then(|_| text_variant(operation, code)),
             blob: false,
             blob_type: binary_type(operation, code),
+            bigint: typing.bigint,
+            untyped: types_as_unknown(schema, schemas),
         },
         warnings,
     }
@@ -370,6 +383,8 @@ impl ResponsePlan {
             text_variant: None,
             blob: false,
             blob_type: None,
+            bigint: self.bigint,
+            untyped: self.untyped,
         }
     }
 
@@ -377,16 +392,32 @@ impl ResponsePlan {
         let body = match self.encoding {
             Encoding::AsIs => body.to_string(),
             Encoding::ToText => format!("{body}?.toString()"),
+            Encoding::IsoText => format!("{body}?.toISOString()"),
+            Encoding::JsonText if self.bigint => format!("bigintText({body})"),
             Encoding::JsonText => format!("JSON.stringify({body})"),
         };
+        let body = if self.untyped { self.cast(&body) } else { body };
         let init = self.init(status);
         match self.sender {
+            Sender::Json if self.bigint => format!("bigintJson({body}, {init})"),
             Sender::Json => format!("HttpResponse.json({body}, {init})"),
             Sender::Text => format!("HttpResponse.text({body}, {init})"),
             Sender::Xml => format!("HttpResponse.xml({body}, {init})"),
             Sender::Html => format!("HttpResponse.html({body}, {init})"),
             Sender::Raw => format!("new HttpResponse({body}, {init})"),
         }
+    }
+
+    fn cast(&self, body: &str) -> String {
+        let method = match self.sender {
+            Sender::Json if self.bigint => return body.to_string(),
+            Sender::Json => "json",
+            Sender::Text => "text",
+            Sender::Xml => "xml",
+            Sender::Html => "html",
+            Sender::Raw => return format!("{body} as BodyInit | null | undefined"),
+        };
+        format!("{body} as Parameters<typeof HttpResponse.{method}>[0]")
     }
 
     pub fn send_literal(&self, literal: &str, status: &str) -> String {
@@ -430,6 +461,26 @@ fn sender_for(content_type: &str) -> Sender {
     } else {
         Sender::Raw
     }
+}
+
+pub fn types_as_unknown(schema: &SchemaNode, schemas: &SchemaMap) -> bool {
+    let mut pending = vec![schema];
+    let mut seen = 0;
+    while let Some(next) = pending.pop() {
+        seen += 1;
+        if seen > 256 {
+            return false;
+        }
+        match next {
+            SchemaNode::Unknown { .. } => return true,
+            SchemaNode::Ref { .. } => pending.extend(resolve(next, schemas)),
+            SchemaNode::OneOf { items, .. } | SchemaNode::AnyOf { items, .. } => {
+                pending.extend(items);
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 fn encoding_for(schema: &SchemaNode, schemas: &SchemaMap) -> Encoding {
