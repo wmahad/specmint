@@ -8,6 +8,7 @@ on:
       - .github/workflows/release.yml
       - .cargo/config.toml
       - packages/specmint/package.json
+      - packages/specmint/scripts/npm-release.mts
       - packages/specmint/scripts/scope-platform-packages.mts
       - packages/specmint/src/cli.mts
       - packages/specmint/src/platform.mts
@@ -61,10 +62,7 @@ jobs:
           HAS_NPM_TOKEN: ${{ secrets.NPM_TOKEN != '' }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          published=false
-          if npm view "specmint@$VERSION" version > /dev/null 2>&1; then
-            published=true
-          fi
+          published=$(node packages/specmint/scripts/npm-release.mts published "specmint@$VERSION")
 
           untagged=false
           if [ "$published" = "true" ] && ! gh release view "specmint@$VERSION" > /dev/null 2>&1; then
@@ -274,6 +272,7 @@ jobs:
       contents: read
       id-token: write
     steps:
+      - uses: actions/checkout@v7.0.1
       - uses: actions/setup-node@v7.2.0
         with:
           node-version: 22
@@ -285,15 +284,7 @@ jobs:
       - name: Publish the platform packages, then specmint
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          for tarball in tarballs/specmint-*-*.tgz tarballs/specmint-[0-9]*.tgz; do
-            spec=$(tar -xOzf "$tarball" package/package.json | node -p "const p = JSON.parse(require('fs').readFileSync(0, 'utf8')); p.name + '@' + p.version")
-            if npm view "$spec" version > /dev/null 2>&1; then
-              echo "$spec is already on npm."
-            else
-              npm publish "$tarball" --provenance --access public
-            fi
-          done
+        run: node packages/specmint/scripts/npm-release.mts publish tarballs/specmint-*-*.tgz tarballs/specmint-[0-9]*.tgz
 
   release:
     name: Tag and GitHub release
@@ -304,6 +295,9 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 22
       - name: Tag the published commit and create its release
         shell: bash
         env:
@@ -316,11 +310,13 @@ jobs:
             echo "$tag is already released."
             exit 0
           fi
-          if [ "$PUBLISH_RESULT" = "success" ]; then
-            commit=$GITHUB_SHA
+          if git ls-remote --exit-code --tags origin "refs/tags/$tag" > /dev/null; then
+            target=(--verify-tag)
+          elif [ "$PUBLISH_RESULT" = "success" ]; then
+            target=(--target "$GITHUB_SHA")
           else
-            url=$(npm view "$tag" dist.attestations.url)
-            commit=$(curl -fsSL "$url" | node -p "const a = JSON.parse(require('fs').readFileSync(0, 'utf8')).attestations.find((a) => a.predicateType === 'https://slsa.dev/provenance/v1'); JSON.parse(Buffer.from(a.bundle.dsseEnvelope.payload, 'base64')).predicate.buildDefinition.resolvedDependencies[0].digest.gitCommit")
+            commit=$(node packages/specmint/scripts/npm-release.mts commit "$tag")
+            target=(--target "$commit")
           fi
           awk -v heading="## $VERSION" '$0 == heading { found = 1; next } found && /^## / { exit } found' packages/specmint/CHANGELOG.md > notes.md
-          gh release create "$tag" --target "$commit" --title "$tag" --notes-file notes.md
+          gh release create "$tag" "${target[@]}" --title "$tag" --notes-file notes.md
