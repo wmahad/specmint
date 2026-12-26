@@ -11,6 +11,7 @@ export default defineConfig({
     defaultBanner: "simple",
     extension: { ".ts": ".js" },
     footer: "// {title} {version}, from {source}",
+    barrel: { type: "named" },
   },
 
   adapter: { validate: true, discriminator: "preserve" },
@@ -36,7 +37,7 @@ export default defineConfig({
     faker: { seed: 2, locale: "de" },
     msw: { parser: "faker", baseURL: "*" },
     zod: false,
-    client: { baseURL: "https://petstore3.swagger.io/api/v3", throwOnErrorDefault: true, returnType: "full", validator: false },
+    client: { output: { path: "clients", barrel: { type: "named", namespace: true } }, baseURL: "https://petstore3.swagger.io/api/v3", throwOnErrorDefault: true, returnType: "full", validator: false },
     reactQuery: { hooks: true, query: { methods: ["GET"] }, mutation: { methods: ["POST", "PUT", "PATCH", "DELETE"] } },
   },
 });

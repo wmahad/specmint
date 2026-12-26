@@ -16,6 +16,10 @@ _Avoid_: IR, AST, model
 A built-in part of specmint that writes one kind of output file from the parsed spec, switched on or off in the config.
 _Avoid_: emitter, generator, extension
 
+**Barrel**:
+An `index.ts` that re-exports the files of a folder, written by core: one in each folder a plugin writes, and one at the output root for every plugin.
+_Avoid_: index file, entry point
+
 **Plugin dependency**:
 A plugin that another plugin needs switched on, because the second plugin's output imports the first one's.
 _Avoid_: requirement, peer

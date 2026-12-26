@@ -1,0 +1,458 @@
+mod exports;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+
+use indexmap::{IndexMap, IndexSet};
+
+use crate::config::{BarrelType, Config, PluginBarrel, PluginBarrelOptions};
+use crate::error::{Error, Result};
+use crate::naming::{quote, to_case};
+use crate::plugin::OutputFile;
+use crate::write::import_between;
+
+use exports::{Kind, Listing, Resolver};
+
+pub const BARREL_FILE: &str = "index.ts";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BarrelFolder {
+    pub path: String,
+    pub internal: Vec<String>,
+    pub public: Vec<String>,
+}
+
+impl BarrelFolder {
+    pub fn new(path: impl Into<String>) -> Self {
+        Self {
+            path: normalize(&path.into()),
+            internal: Vec::new(),
+            public: Vec::new(),
+        }
+    }
+}
+
+pub struct PluginFiles<'a> {
+    pub plugin: &'static str,
+    pub folder: Option<BarrelFolder>,
+    pub files: &'a [OutputFile],
+}
+
+pub struct BarrelFile {
+    pub plugin: Option<&'static str>,
+    pub file: OutputFile,
+}
+
+#[derive(Default)]
+pub struct Barrels {
+    pub files: Vec<BarrelFile>,
+    pub warnings: Vec<String>,
+}
+
+pub fn setting(
+    config: &Config,
+    plugin: &str,
+    has_folder: bool,
+) -> Result<Option<PluginBarrelOptions>> {
+    let own = config
+        .plugins
+        .output(plugin)?
+        .and_then(|output| output.barrel);
+    Ok(match own {
+        Some(PluginBarrel::Off) => None,
+        Some(PluginBarrel::On(options)) => Some(options),
+        None => match config.output.barrel.0 {
+            Some(barrel_type) => Some(PluginBarrelOptions::flat(barrel_type)),
+            None => has_folder.then(|| PluginBarrelOptions::flat(BarrelType::Named)),
+        },
+    })
+}
+
+pub fn top_paths(
+    config: &Config,
+    plugins: &[(&'static str, Option<BarrelFolder>)],
+) -> Result<Vec<PathBuf>> {
+    let root = config.output.barrel.0.is_some();
+    let mut paths = Vec::new();
+    for (plugin, folder) in plugins {
+        let Some(folder) = folder else {
+            continue;
+        };
+        if setting(config, plugin, true)?.is_none() || (root && folder.path.is_empty()) {
+            continue;
+        }
+        paths.push(PathBuf::from(join(&folder.path, BARREL_FILE)));
+    }
+    if root {
+        paths.push(PathBuf::from(BARREL_FILE));
+    }
+    Ok(paths)
+}
+
+pub fn writes_barrels(
+    config: &Config,
+    plugins: &[(&'static str, Option<BarrelFolder>)],
+) -> Result<bool> {
+    Ok(!top_paths(config, plugins)?.is_empty())
+}
+
+pub fn build(config: &Config, plugins: &[PluginFiles<'_>]) -> Result<Barrels> {
+    let mut written: BTreeMap<String, &'static str> = BTreeMap::new();
+    for plugin in plugins {
+        for file in plugin.files {
+            written.insert(path_string(&file.relative_path), plugin.plugin);
+        }
+    }
+    let mut builder = Builder {
+        config,
+        resolver: Resolver::new(
+            plugins
+                .iter()
+                .flat_map(|plugin| plugin.files)
+                .map(|file| (path_string(&file.relative_path), file.contents.clone()))
+                .collect(),
+        ),
+        warnings: IndexSet::new(),
+        files: Vec::new(),
+        written,
+    };
+    let root = config.output.barrel.0;
+    let mut root_entries = Entries::default();
+    for plugin in plugins {
+        let Some(options) = setting(config, plugin.plugin, plugin.folder.is_some())? else {
+            continue;
+        };
+        match &plugin.folder {
+            None => {
+                if options.is_nested() {
+                    builder.warnings.insert(format!(
+                        "plugins.{0}.output.barrel sets nested or namespace, but {0} writes a single file, so it has no folder barrels",
+                        plugin.plugin
+                    ));
+                }
+                if root.is_some() {
+                    let mut files: Vec<String> = plugin
+                        .files
+                        .iter()
+                        .map(|file| path_string(&file.relative_path))
+                        .filter(|path| is_module(path))
+                        .collect();
+                    files.sort();
+                    root_entries.sources.extend(files);
+                }
+            }
+            Some(folder) => {
+                let absorbed = root.is_some() && folder.path.is_empty();
+                let top = builder.folder_barrels(plugin, folder, options, absorbed)?;
+                match top {
+                    Some(entries) => {
+                        root_entries.sources.extend(entries.sources);
+                        root_entries.namespaces.extend(entries.namespaces);
+                    }
+                    None if root.is_some() => {
+                        root_entries.sources.push(join(&folder.path, BARREL_FILE));
+                    }
+                    None => {}
+                }
+            }
+        }
+    }
+    if let Some(barrel_type) = root {
+        builder.write(None, BARREL_FILE.to_string(), barrel_type, root_entries)?;
+    }
+    Ok(Barrels {
+        files: builder.files,
+        warnings: builder.warnings.into_iter().collect(),
+    })
+}
+
+#[derive(Default)]
+struct Entries {
+    sources: Vec<String>,
+    namespaces: Vec<(String, String)>,
+}
+
+struct Builder<'a> {
+    config: &'a Config,
+    resolver: Resolver,
+    warnings: IndexSet<String>,
+    files: Vec<BarrelFile>,
+    written: BTreeMap<String, &'static str>,
+}
+
+impl Builder<'_> {
+    fn folder_barrels(
+        &mut self,
+        plugin: &PluginFiles<'_>,
+        folder: &BarrelFolder,
+        options: PluginBarrelOptions,
+        absorbed: bool,
+    ) -> Result<Option<Entries>> {
+        let internal: Vec<String> = folder.internal.iter().map(|dir| normalize(dir)).collect();
+        let leaves: Vec<String> = plugin
+            .files
+            .iter()
+            .map(|file| path_string(&file.relative_path))
+            .filter(|path| is_module(path) && inside(path, &folder.path))
+            .filter(|path| !internal.iter().any(|dir| inside(path, dir)))
+            .filter(|path| file_name(path) != BARREL_FILE)
+            .collect();
+        let mut dirs: BTreeSet<String> = BTreeSet::new();
+        dirs.insert(folder.path.clone());
+        for leaf in &leaves {
+            let mut dir = parent(leaf);
+            while dir != folder.path && inside(&dir, &folder.path) {
+                dirs.insert(dir.clone());
+                dir = parent(&dir);
+            }
+        }
+        let mut ordered: Vec<&String> = dirs.iter().collect();
+        ordered.sort_by_key(|dir| std::cmp::Reverse(depth(dir)));
+        let mut top = None;
+        for dir in ordered {
+            let children: Vec<&String> = dirs
+                .iter()
+                .filter(|other| *other != dir && parent(other) == *dir)
+                .collect();
+            let mut sources: Vec<String> = if options.is_nested() {
+                leaves
+                    .iter()
+                    .filter(|leaf| parent(leaf) == *dir)
+                    .cloned()
+                    .chain(children.iter().map(|child| join(child, BARREL_FILE)))
+                    .collect()
+            } else {
+                leaves
+                    .iter()
+                    .filter(|leaf| inside(leaf, dir))
+                    .cloned()
+                    .collect()
+            };
+            sources.sort();
+            let namespaces = if options.namespace {
+                children
+                    .iter()
+                    .map(|child| (namespace_name(file_name(child)), join(child, BARREL_FILE)))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let mut entries = Entries {
+                sources,
+                namespaces,
+            };
+            if *dir == folder.path {
+                entries
+                    .sources
+                    .extend(folder.public.iter().map(|file| normalize(file)));
+                if absorbed {
+                    top = Some(entries);
+                    continue;
+                }
+            }
+            self.write(
+                Some(plugin.plugin),
+                join(dir, BARREL_FILE),
+                options.barrel_type,
+                entries,
+            )?;
+        }
+        Ok(top)
+    }
+
+    fn write(
+        &mut self,
+        plugin: Option<&'static str>,
+        path: String,
+        barrel_type: BarrelType,
+        entries: Entries,
+    ) -> Result<()> {
+        if let Some(other) = self.written.get(&path) {
+            let writer = match plugin {
+                Some(plugin) => format!("the {plugin} barrel"),
+                None => "the root barrel".to_string(),
+            };
+            return Err(Error::config(format!(
+                "{other} writes {path}, which {writer} also writes; give {other} another output.path or set its output.barrel to false"
+            )));
+        }
+        let contents = self.render(&path, barrel_type, entries);
+        self.written
+            .insert(path.clone(), plugin.unwrap_or("the root barrel"));
+        self.resolver.add(path.clone(), contents.clone());
+        self.files.push(BarrelFile {
+            plugin,
+            file: OutputFile {
+                relative_path: PathBuf::from(path),
+                contents,
+            },
+        });
+        Ok(())
+    }
+
+    fn render(&mut self, barrel: &str, barrel_type: BarrelType, entries: Entries) -> String {
+        let mut taken: IndexMap<String, (String, String, Kind)> = IndexMap::new();
+        let mut lines = Vec::new();
+        let mut overrides: IndexMap<String, (String, Kind)> = IndexMap::new();
+        for source in entries.sources {
+            let specifier = quote(&import_between(&self.config.output, barrel, &source));
+            if self.resolver.has_default(&source) {
+                self.warnings.insert(format!(
+                    "{source} has a default export, which barrels do not re-export"
+                ));
+            }
+            let names = match self.resolver.list(&source) {
+                Listing::Unlistable(from) => {
+                    self.warnings.insert(format!(
+                        "{source} re-exports everything from {from}, which specmint did not write, so {barrel} re-exports {source} with export * and cannot check it for duplicate names"
+                    ));
+                    lines.push(format!("export * from {specifier};"));
+                    continue;
+                }
+                Listing::Names(names) => names,
+            };
+            if names.is_empty() {
+                self.warnings.insert(format!(
+                    "{source} exports nothing, so {barrel} leaves it out"
+                ));
+                continue;
+            }
+            let mut values = Vec::new();
+            let mut types = Vec::new();
+            let mut shadowed = Vec::new();
+            for (name, export) in names {
+                match taken.get(&name) {
+                    Some((origin, _, _)) if *origin == export.origin => {}
+                    Some((origin, first, kind)) => {
+                        self.warnings.insert(format!(
+                            "`{name}` is exported by both {origin} and {}, so barrels re-export the one from {origin}",
+                            export.origin
+                        ));
+                        shadowed.push((name.clone(), first.clone(), *kind));
+                    }
+                    None => {
+                        taken.insert(
+                            name.clone(),
+                            (export.origin.clone(), source.clone(), export.kind),
+                        );
+                        match export.kind {
+                            Kind::Value => values.push(name),
+                            Kind::Type => types.push(name),
+                        }
+                    }
+                }
+            }
+            match barrel_type {
+                BarrelType::Named => {
+                    if !values.is_empty() {
+                        lines.push(format!(
+                            "export {{ {} }} from {specifier};",
+                            values.join(", ")
+                        ));
+                    }
+                    if !types.is_empty() {
+                        lines.push(format!(
+                            "export type {{ {} }} from {specifier};",
+                            types.join(", ")
+                        ));
+                    }
+                }
+                BarrelType::All => {
+                    if !values.is_empty() || !types.is_empty() {
+                        lines.push(format!("export * from {specifier};"));
+                        for (name, first, kind) in shadowed {
+                            overrides.entry(name).or_insert((first, kind));
+                        }
+                    }
+                }
+            }
+        }
+        for (name, sub_barrel) in entries.namespaces {
+            if let Some((origin, _, _)) = taken.get(&name) {
+                self.warnings.insert(format!(
+                    "the namespace `{name}` for {sub_barrel} has the name of an export of {origin}, so {barrel} keeps the export and leaves the namespace out"
+                ));
+                continue;
+            }
+            let specifier = quote(&import_between(&self.config.output, barrel, &sub_barrel));
+            lines.push(format!("export * as {name} from {specifier};"));
+            taken.insert(name, (sub_barrel.clone(), sub_barrel, Kind::Value));
+        }
+        if barrel_type == BarrelType::All {
+            for (name, (first, kind)) in overrides {
+                let specifier = quote(&import_between(&self.config.output, barrel, &first));
+                let keyword = match kind {
+                    Kind::Value => "export",
+                    Kind::Type => "export type",
+                };
+                lines.push(format!("{keyword} {{ {name} }} from {specifier};"));
+            }
+        }
+        if lines.is_empty() {
+            return "export {};\n".to_string();
+        }
+        let mut contents = lines.join("\n");
+        contents.push('\n');
+        contents
+    }
+}
+
+pub fn namespace_name(folder: &str) -> String {
+    let name: String = to_case(folder, crate::config::CaseStyle::PascalCase)
+        .chars()
+        .filter(|c| c.is_alphanumeric() || *c == '_' || *c == '$')
+        .collect();
+    if name.starts_with(char::is_alphabetic) {
+        name
+    } else {
+        format!("_{name}")
+    }
+}
+
+fn is_module(path: &str) -> bool {
+    path.ends_with(".ts") && !path.ends_with(".d.ts")
+}
+
+fn path_string(path: &std::path::Path) -> String {
+    normalize(&path.to_string_lossy())
+}
+
+fn normalize(path: &str) -> String {
+    path.split(['/', '\\'])
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn join(dir: &str, name: &str) -> String {
+    if dir.is_empty() {
+        name.to_string()
+    } else {
+        format!("{dir}/{name}")
+    }
+}
+
+fn parent(path: &str) -> String {
+    path.rsplit_once('/')
+        .map(|(dir, _)| dir.to_string())
+        .unwrap_or_default()
+}
+
+fn file_name(path: &str) -> &str {
+    path.rsplit_once('/').map_or(path, |(_, name)| name)
+}
+
+fn inside(path: &str, dir: &str) -> bool {
+    dir.is_empty()
+        || path
+            .strip_prefix(dir)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+fn depth(path: &str) -> usize {
+    if path.is_empty() {
+        0
+    } else {
+        path.matches('/').count() + 1
+    }
+}

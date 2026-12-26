@@ -10,6 +10,7 @@ use specmint::adapter::{
     ParameterLocation, ParameterNode, PrimitiveKind, SchemaMap, SchemaNode, SecurityScheme,
     SecuritySchemes, operation_location,
 };
+use specmint::barrel::BarrelFolder;
 use specmint::config::{
     AffixNamingPatch, AffixNamingRule, CaseStyle, Config, OutputConfig, OverrideKind, PluginOutput,
 };
@@ -356,7 +357,7 @@ impl ClientOptions {
     }
 }
 
-fn runtime_file(name: &str) -> String {
+pub fn runtime_file(name: &str) -> String {
     format!("{RUNTIME_DIR}/{name}")
 }
 
@@ -492,14 +493,22 @@ impl Plugin for ClientPlugin {
     }
 
     fn output_files(&self, config: &Config) -> Result<Vec<PathBuf>> {
-        let options = ClientOptions::from_config(config)?;
+        ClientOptions::from_config(config)?;
         let mut files: Vec<PathBuf> = RUNTIME
             .iter()
             .map(|(name, _)| PathBuf::from(runtime_file(name)))
             .collect();
         files.push(PathBuf::from(runtime_file("config.ts")));
-        files.push(PathBuf::from(options.file("index.ts")));
         Ok(files)
+    }
+
+    fn barrel_folder(&self, config: &Config) -> Result<Option<BarrelFolder>> {
+        let options = ClientOptions::from_config(config)?;
+        Ok(Some(BarrelFolder {
+            internal: vec![RUNTIME_DIR.to_string()],
+            public: vec![runtime_file("client.ts")],
+            ..BarrelFolder::new(options.file(""))
+        }))
     }
 
     fn declared_names(&self, ctx: &PluginContext<'_>) -> Result<Vec<Declaration>> {
@@ -650,16 +659,9 @@ impl Plugin for ClientPlugin {
         let names = options.function_names()?;
         let operation_types = OperationTypes::new(ctx.naming, ctx.spec);
         let validation = Validation::new(ctx.config, &options, &operation_types)?;
-        let mut barrel = String::new();
-        let index = options.file("index.ts");
         for (position, types) in generated_operations(&operation_types) {
             let name = names.declared(ctx.naming, position, &types.operation().operation_id);
             let file = options.file(&format!("{name}.ts"));
-            let _ = writeln!(
-                barrel,
-                "export {{ {name} }} from {};",
-                quote(&import_between(output, &index, &file))
-            );
             let local = ts.local_operation_types(
                 ctx.naming,
                 ctx.spec,
@@ -687,15 +689,6 @@ impl Plugin for ClientPlugin {
                 contents,
             });
         }
-        let _ = writeln!(
-            barrel,
-            "export * from {};",
-            quote(&import_between(output, &index, &runtime_file("client.ts")))
-        );
-        files.push(OutputFile {
-            relative_path: PathBuf::from(index),
-            contents: barrel,
-        });
         Ok(files)
     }
 }

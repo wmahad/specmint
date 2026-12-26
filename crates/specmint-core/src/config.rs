@@ -102,6 +102,110 @@ pub struct OutputConfig {
     pub default_banner: DefaultBanner,
     #[serde(default)]
     pub extension: ExtensionMap,
+    #[serde(default)]
+    pub barrel: RootBarrel,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum BarrelType {
+    Named,
+    All,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RootBarrelOptions {
+    #[serde(rename = "type")]
+    pub barrel_type: BarrelType,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RootBarrel(pub Option<BarrelType>);
+
+impl<'de> Deserialize<'de> for RootBarrel {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        match serde_json::Value::deserialize(deserializer)? {
+            serde_json::Value::Bool(false) => Ok(Self(None)),
+            raw @ serde_json::Value::Object(_) => serde_json::from_value::<RootBarrelOptions>(raw)
+                .map(|options| Self(Some(options.barrel_type)))
+                .map_err(serde::de::Error::custom),
+            other => Err(serde::de::Error::custom(format!(
+                "expected false or {{ \"type\": \"named\" | \"all\" }}, got {other}"
+            ))),
+        }
+    }
+}
+
+impl JsonSchema for RootBarrel {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "RootBarrel".into()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let options = generator.subschema_for::<RootBarrelOptions>();
+        schemars::json_schema!({ "anyOf": [{ "const": false }, options], "default": false })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct PluginBarrelOptions {
+    #[serde(rename = "type")]
+    pub barrel_type: BarrelType,
+    #[serde(default)]
+    pub nested: bool,
+    #[serde(default)]
+    pub namespace: bool,
+}
+
+impl PluginBarrelOptions {
+    pub fn flat(barrel_type: BarrelType) -> Self {
+        Self {
+            barrel_type,
+            nested: false,
+            namespace: false,
+        }
+    }
+
+    pub fn is_nested(&self) -> bool {
+        self.nested || self.namespace
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PluginBarrel {
+    Off,
+    On(PluginBarrelOptions),
+}
+
+impl<'de> Deserialize<'de> for PluginBarrel {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        match serde_json::Value::deserialize(deserializer)? {
+            serde_json::Value::Bool(false) => Ok(Self::Off),
+            raw @ serde_json::Value::Object(_) => serde_json::from_value(raw)
+                .map(Self::On)
+                .map_err(serde::de::Error::custom),
+            other => Err(serde::de::Error::custom(format!(
+                "expected false or {{ \"type\": \"named\" | \"all\", \"nested\"?: boolean, \"namespace\"?: boolean }}, got {other}"
+            ))),
+        }
+    }
+}
+
+impl JsonSchema for PluginBarrel {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "PluginBarrel".into()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let options = generator.subschema_for::<PluginBarrelOptions>();
+        schemars::json_schema!({ "anyOf": [{ "const": false }, options] })
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, JsonSchema, PartialEq, Eq)]
@@ -184,6 +288,7 @@ impl OutputConfig {
             banner_and_footer: BannerAndFooter::default(),
             default_banner: DefaultBanner::default(),
             extension: ExtensionMap::default(),
+            barrel: RootBarrel::default(),
         }
     }
 }
@@ -532,6 +637,8 @@ pub struct PluginOutput {
     pub path: String,
     #[serde(flatten)]
     pub banner_and_footer: BannerAndFooter,
+    #[serde(default)]
+    pub barrel: Option<PluginBarrel>,
 }
 
 impl PluginOutput {
@@ -539,6 +646,7 @@ impl PluginOutput {
         Self {
             path: path.into(),
             banner_and_footer: BannerAndFooter::default(),
+            barrel: None,
         }
     }
 }
