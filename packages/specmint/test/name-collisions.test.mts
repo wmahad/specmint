@@ -16,6 +16,19 @@ symlinkSync(path.join(packageDir, "node_modules"), path.join(dir, "node_modules"
 
 const stubs = [
   "declare module 'zod';",
+  "declare module 'msw' {",
+  "  export type HttpHandler = object;",
+  "  export type Info = { request: Request; params: Record<string, string> };",
+  "  export const http: { get(path: string, resolver: (info: Info) => Response | Promise<Response>): HttpHandler };",
+  "  export class HttpResponse extends Response {",
+  "    constructor(body?: BodyInit | null, init?: ResponseInit);",
+  "    static json(body: unknown, init?: ResponseInit): Response;",
+  "    static text(body?: string | null, init?: ResponseInit): Response;",
+  "    static xml(body?: string | null, init?: ResponseInit): Response;",
+  "    static html(body?: string | null, init?: ResponseInit): Response;",
+  "  }",
+  "  export function delay(ms?: number): Promise<void>;",
+  "}",
   "",
 ].join("\n");
 

@@ -387,10 +387,10 @@ fn handlers_send_each_media_type_with_its_msw_helper_and_content_type() {
     let handlers = one_file_with_defaults(&MswPlugin, EXAMPLES);
     for line in [
         "const body: GetGreetingStatus200 = normalized.data ?? (\"hello\" as unknown as GetGreetingStatus200);\n        return HttpResponse.text(body, { status: 200 });",
-        "  201: (data: GetGreetingStatus201) => HttpResponse.text(data?.toString(), { status: 201 }),",
+        "  201: (data: GetGreetingStatus201) => HttpResponse.text(data, { status: 201 }),",
         "  202: (data: GetGreetingStatus202) => HttpResponse.xml(data, { status: 202, headers: { 'Content-Type': 'application/xml' } }),",
         "  203: (data: GetGreetingStatus203) => new HttpResponse(data, { status: 203, headers: { 'Content-Type': 'application/octet-stream' } }),",
-        "  206: (data: GetGreetingStatus206) => HttpResponse.text(JSON.stringify(data), { status: 206, headers: { 'Content-Type': 'text/csv' } }),",
+        "  206: (data: GetGreetingStatus206) => HttpResponse.text(data, { status: 206, headers: { 'Content-Type': 'text/csv' } }),",
         "  404: (data: GetPetStatus404) => HttpResponse.json(data, { status: 404, headers: { 'Content-Type': 'application/problem+json' } }),",
     ] {
         assert!(handlers.contains(line), "{line}\n{handlers}");
@@ -415,7 +415,6 @@ fn examples_and_headers_handlers_cannot_use_are_warnings_with_their_location() {
             "the X-Trace header of the 200 response of getPet has no example, so handlers don't set it",
             "the example of the 404 response of getPet (application/problem+json) doesn't match its schema (`$.name` should be a string), so its handler falls back to the data it is given",
             "the example `remote` of the 202 response of getGreeting (application/xml) is only an externalValue (https://example.com/a.xml), which handlers can't inline, so its handler falls back to the data it is given",
-            "the 206 response of getGreeting is text/csv but its schema is not a string, so its handler sends the body as JSON text",
         ]
     );
     assert!(

@@ -283,10 +283,10 @@ for (const name of ["dayjs-inferred", "dayjs-schema"]) {
       assert.equal(missing.headers.get("content-type"), "text/plain");
       assert.equal(await missing.text(), "nope");
 
-      server.use(handlers.getCountHandler(faker ? undefined : 5));
+      server.use(handlers.getCountHandler(faker ? undefined : "5"));
       const count = await fetch("http://api.test/count");
       assert.equal(count.headers.get("content-type"), "text/plain");
-      assert.match(await count.text(), faker ? /^\d+$/ : /^5$/);
+      assert.match(await count.text(), faker ? /^[A-Za-z0-9]+$/ : /^5$/);
 
       server.use(handlers.listPetsHandler());
       const list = await fetch("http://api.test/pets");

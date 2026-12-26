@@ -301,7 +301,10 @@ fn plan_status<'t>(
     } else {
         "falls back to the data it is given"
     };
-    let planned = responses::plan(names.operation(), code, schema, schemas, fallback);
+    let mut planned = responses::plan(names.operation(), code, schema, schemas, fallback);
+    if names.may_be_blob(code) {
+        planned.plan.accept_blob();
+    }
     (planned, factory_type)
 }
 
@@ -482,10 +485,16 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
                     }
                 }
                 None => {
-                    let _ = writeln!(
-                        out,
-                        "        return HttpResponse.json(normalized.data ?? null, {{ status: Number(status) }});"
-                    );
+                    let json =
+                        "HttpResponse.json(normalized.data ?? null, { status: Number(status) })";
+                    let reply = if names.may_be_blob(primary_code) {
+                        format!(
+                            "normalized.data instanceof Blob ? new HttpResponse(normalized.data, {{ status: Number(status) }}) : {json}"
+                        )
+                    } else {
+                        json.to_string()
+                    };
+                    let _ = writeln!(out, "        return {reply};");
                 }
             }
             let _ = writeln!(out, "      }}");

@@ -30,6 +30,7 @@ pub struct ResponsePlan {
     headers: Vec<(String, String)>,
     pub example: Option<ExampleBody>,
     text_variant: Option<TextVariant>,
+    blob: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -110,6 +111,7 @@ pub fn plan(
             text_variant: content
                 .filter(|_| sender == Sender::Json && !may_be_string(schema, schemas, 0))
                 .and_then(|_| text_variant(operation, code)),
+            blob: false,
         },
         warnings,
     }
@@ -298,7 +300,24 @@ impl ResponsePlan {
         format!("new HttpResponse(null, {})", self.init(status))
     }
 
+    pub fn accept_blob(&mut self) {
+        self.blob = self.sender != Sender::Raw;
+    }
+
     pub fn send(&self, body: &str, status: &str) -> String {
+        let sent = self.send_by_type(body, status);
+        if !self.blob {
+            return sent;
+        }
+        let mut raw = self.clone();
+        raw.headers.retain(|(name, _)| name != "Content-Type");
+        format!(
+            "{body} instanceof Blob ? new HttpResponse({body}, {}) : {sent}",
+            raw.init(status)
+        )
+    }
+
+    fn send_by_type(&self, body: &str, status: &str) -> String {
         let Some(variant) = &self.text_variant else {
             return self.send_as_planned(body, status);
         };
@@ -324,6 +343,7 @@ impl ResponsePlan {
             headers,
             example: None,
             text_variant: None,
+            blob: false,
         }
     }
 
@@ -347,6 +367,7 @@ impl ResponsePlan {
         Self {
             encoding: Encoding::AsIs,
             text_variant: None,
+            blob: false,
             ..self.clone()
         }
         .send(literal, status)

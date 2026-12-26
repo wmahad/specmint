@@ -101,6 +101,13 @@ export type GuidType = "uuid" | "guid";
 export type RegexType = "literal" | "constructor";
 export type OneOfType = "union" | "xor";
 export type ClientReturnType = "full" | "data" | "plain";
+export type ClientValidator =
+  | ("zod" | false)
+  | {
+      request?: "zod" | false;
+      params?: "zod" | false;
+      response?: "zod" | false;
+    };
 export type MethodGroupSetting = boolean | MethodGroupOptions;
 
 export interface Config {
@@ -265,6 +272,7 @@ export interface ClientOptions {
   baseURL?: string;
   throwOnErrorDefault?: boolean;
   returnType?: ClientReturnType;
+  validator?: ClientValidator;
   naming?: AffixNamingPatch;
   overrides?: AffixOverride[];
 }
