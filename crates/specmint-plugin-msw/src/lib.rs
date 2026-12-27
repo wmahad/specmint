@@ -18,6 +18,7 @@ use specmint::naming::{
     is_identifier_name, property_key, quote,
 };
 use specmint::plugin::{ActiveDependency, OutputFile, Plugin, PluginContext};
+use specmint::write::check_file_path;
 
 mod examples;
 mod responses;
@@ -152,7 +153,9 @@ impl Default for MswOptions {
 
 impl MswOptions {
     pub fn from_config(config: &Config) -> Result<Self> {
-        config.plugins.section_or_default(MswPlugin.name())
+        let options: Self = config.plugins.section_or_default(MswPlugin.name())?;
+        check_file_path(MswPlugin.name(), &options.output.path)?;
+        Ok(options)
     }
 
     pub fn handler_names(&self) -> Result<HandlerNames> {

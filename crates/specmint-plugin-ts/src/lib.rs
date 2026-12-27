@@ -24,6 +24,7 @@ use specmint::naming::{
     object_key, prefix_integer_key, property_key, quote, to_case,
 };
 use specmint::plugin::{OutputFile, Plugin, PluginContext};
+use specmint::write::check_file_path;
 
 mod shape;
 
@@ -803,6 +804,7 @@ impl Default for TsOptions {
 impl TsOptions {
     pub fn from_config(config: &Config) -> Result<Self> {
         let options: Self = config.plugins.section_or_default(TsPlugin.name())?;
+        check_file_path(TsPlugin.name(), &options.output.path)?;
         Ok(Self {
             mapping: config.adapter.type_mapping(),
             ..options

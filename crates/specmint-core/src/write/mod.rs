@@ -1,3 +1,5 @@
+mod place;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -8,6 +10,9 @@ use crate::config::OutputConfig;
 use crate::error::{Error, Result};
 use crate::plugin::OutputFile;
 use crate::source::{FileHashes, LoadedSchema};
+
+pub(crate) use place::tidy;
+pub use place::{check_file_path, from_output, path_between};
 
 const PRESERVE_NAMES: &[&str] = &[".gitkeep"];
 
@@ -173,49 +178,17 @@ pub fn file_in(dir: &str, name: &str) -> String {
 }
 
 pub fn import_between(output: &OutputConfig, from_file: &str, to_file: &str) -> String {
-    import_specifier(output, &path_between(output, from_file, to_file))
-}
-
-pub fn path_between(output: &OutputConfig, from_file: &str, to: &str) -> String {
-    let leaves_root = path_parts(&[], from_file)
-        .first()
-        .is_some_and(|part| part == "..");
-    let root = if leaves_root {
-        let path = std::path::absolute(&output.path).unwrap_or_else(|_| output.path.clone());
-        path_parts(&[], &path.to_string_lossy())
-    } else {
-        Vec::new()
-    };
-    let mut from = path_parts(&root, from_file);
-    from.pop();
-    let to = path_parts(&root, to);
-    let shared = from.iter().zip(&to).take_while(|(a, b)| a == b).count();
-    let mut parts = vec![".."; from.len() - shared];
-    if parts.is_empty() {
-        parts.push(".");
-    }
-    parts.extend(to[shared..].iter().map(String::as_str));
-    parts.join("/")
-}
-
-fn path_parts(base: &[String], path: &str) -> Vec<String> {
-    let mut parts = base.to_vec();
-    for part in path.split(['/', '\\']) {
-        match part {
-            "" | "." => {}
-            ".." if parts.last().is_some_and(|last| last != "..") => {
-                parts.pop();
-            }
-            part => parts.push(part.to_string()),
-        }
-    }
-    parts
+    with_extension(output, &path_between(output, from_file, to_file))
 }
 
 pub fn import_specifier(output: &OutputConfig, specifier: &str) -> String {
     if !specifier.starts_with("./") && !specifier.starts_with("../") {
         return specifier.to_string();
     }
+    with_extension(output, specifier)
+}
+
+fn with_extension(output: &OutputConfig, specifier: &str) -> String {
     let bare = specifier
         .strip_suffix(".ts")
         .or_else(|| specifier.strip_suffix(".js"))

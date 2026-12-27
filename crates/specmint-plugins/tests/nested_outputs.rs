@@ -1,18 +1,26 @@
-use serde_json::json;
-use specmint::testing::{PETSTORE, config, emitted, spec};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use serde_json::{Value, json};
+use specmint::testing::{PETSTORE, config, emitted, spec, written_files};
+
+const RECURSIVE: &str = r##"openapi: 3.0.3
+info: { title: nested, version: "1" }
+paths:
+  /tree:
+    get:
+      operationId: getTree
+      responses: { "200": { description: ok, content: { application/json: { schema: { $ref: "#/components/schemas/Tree" } } } } }
+components:
+  schemas:
+    Tree: { oneOf: [{ type: string }, { type: array, items: { $ref: "#/components/schemas/Tree" } }] }
+"##;
 
 #[test]
 fn files_in_different_folders_import_each_other_by_their_real_place() {
     let plugins = specmint_plugins::builtin();
     let plugins: Vec<&dyn specmint::plugin::Plugin> =
         plugins.iter().map(|plugin| plugin.as_ref()).collect();
-    let recursive = r##"openapi: 3.0.3
-info: { title: nested, version: "1" }
-paths: {}
-components:
-  schemas:
-    Tree: { oneOf: [{ type: string }, { type: array, items: { $ref: "#/components/schemas/Tree" } }] }
-"##;
     let run = |yaml: &str| {
         let config = config(json!({ "plugins": {
             "ts": { "output": { "path": "a/b/types.ts" } },
@@ -33,9 +41,119 @@ components:
         (PETSTORE, "f/x/factories.ts", "from '../../a/b/types"),
         (PETSTORE, "deep/er/handlers.ts", "from '../../a/b/types"),
         (PETSTORE, "deep/er/handlers.ts", "from '../../f/x/factories"),
-        (recursive, "a/zod.ts", "from './b/types"),
+        (RECURSIVE, "a/zod.ts", "from './b/types"),
     ] {
         let contents = contents(yaml, file);
         assert!(contents.contains(import), "{file}: {import}\n{contents}");
+    }
+}
+
+const FOLDER: &str = "/repo/gen";
+
+fn written(plugins: Value, barrel: Value) -> BTreeMap<String, String> {
+    let all = specmint_plugins::builtin();
+    let all: Vec<&dyn specmint::plugin::Plugin> =
+        all.iter().map(|plugin| plugin.as_ref()).collect();
+    let mut config = config(json!({ "plugins": plugins }));
+    config.output.path = PathBuf::from(FOLDER);
+    config.output.barrel = serde_json::from_value(barrel).unwrap();
+    written_files(&all, &spec(RECURSIVE), &config)
+        .into_iter()
+        .map(|(path, contents)| {
+            (
+                specmint::write::from_output(&config.output, &path),
+                contents,
+            )
+        })
+        .collect()
+}
+
+fn with_paths(paths: &[(&str, &str)], place: impl Fn(&str) -> String) -> Value {
+    let mut plugins = json!({
+        "ts": true, "faker": true, "zod": true, "msw": { "parser": "faker" },
+        "client": true, "reactQuery": { "hooks": true },
+    });
+    for (plugin, path) in paths {
+        if !plugins[plugin].is_object() {
+            plugins[plugin] = json!({});
+        }
+        plugins[plugin]["output"] = json!({ "path": place(path) });
+    }
+    plugins
+}
+
+#[test]
+fn an_absolute_output_path_writes_what_its_relative_one_writes() {
+    for paths in [
+        &[("ts", "a/types.ts")][..],
+        &[("faker", "f/factories.ts")],
+        &[("zod", "z/zod.ts")],
+        &[("msw", "m/handlers.ts")],
+        &[("client", "api")],
+        &[("client", "")],
+        &[("reactQuery", "rq/hooks")],
+        &[
+            ("ts", "a/types.ts"),
+            ("faker", "a/b/factories.ts"),
+            ("client", "api"),
+            ("reactQuery", "rq"),
+        ],
+    ] {
+        for barrel in [
+            json!(false),
+            json!({ "type": "named" }),
+            json!({ "type": "all" }),
+        ] {
+            assert_eq!(
+                written(
+                    with_paths(paths, |path| format!("{FOLDER}/{path}")),
+                    barrel.clone()
+                ),
+                written(with_paths(paths, str::to_string), barrel),
+                "{paths:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_absolute_output_path_outside_the_output_folder_writes_the_same_imports_and_barrel() {
+    let paths = [
+        ("ts", "shared/types.ts"),
+        ("client", "api"),
+        ("reactQuery", "rq"),
+    ];
+    for barrel in [json!(false), json!({ "type": "named" })] {
+        let absolute = written(
+            with_paths(&paths, |path| format!("/repo/{path}")),
+            barrel.clone(),
+        );
+        let relative: BTreeMap<String, String> =
+            written(with_paths(&paths, |path| format!("../{path}")), barrel)
+                .into_iter()
+                .map(|(path, contents)| match path.strip_prefix("../") {
+                    Some(outside) => (format!("/repo/{outside}"), contents),
+                    None => (path, contents),
+                })
+                .collect();
+        assert_eq!(absolute, relative);
+        assert!(absolute.contains_key("/repo/api/index.ts"));
+    }
+}
+
+#[test]
+fn a_plugin_that_writes_one_file_takes_only_a_ts_path() {
+    let plugins = specmint_plugins::builtin();
+    for name in ["ts", "zod", "faker", "msw"] {
+        let plugin = plugins.iter().find(|plugin| plugin.name() == name).unwrap();
+        for path in ["a/types", "types.mts", "/repo/gen/types.js"] {
+            let config = config(json!({ "plugins": { name: { "output": { "path": path } } } }));
+            let error = plugin.check_options(&config).unwrap_err().to_string();
+            assert!(
+                error.contains(&format!("plugins.{name}.output.path is one file"))
+                    && error.contains(&format!("`{path}`")),
+                "{error}"
+            );
+        }
     }
 }

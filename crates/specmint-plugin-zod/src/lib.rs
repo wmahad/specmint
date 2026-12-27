@@ -24,6 +24,7 @@ use specmint::naming::{
     quote, regex_literal,
 };
 use specmint::plugin::{OutputFile, Plugin, PluginContext};
+use specmint::write::check_file_path;
 use specmint_plugin_ts::{
     BodyShape, EnumShape, OperationTypes, SchemaTypeNames, TsOptions, TsPlugin, blob_schema_names,
     request_body_without_read_only,
@@ -157,7 +158,9 @@ impl Default for ZodOptions {
 
 impl ZodOptions {
     pub fn from_config(config: &Config) -> Result<Self> {
-        config.plugins.section_or_default(ZodPlugin.name())
+        let options: Self = config.plugins.section_or_default(ZodPlugin.name())?;
+        check_file_path(ZodPlugin.name(), &options.output.path)?;
+        Ok(options)
     }
 
     pub fn schema_name(&self, type_name: &str) -> String {
