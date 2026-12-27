@@ -701,3 +701,78 @@ fn collect(schema: &SchemaNode, location: String, cycles: &Cycles<'_>, found: &m
         | SchemaNode::Unknown { .. } => {}
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn conflict(own: (PrimitiveKind, Constraints), other: (PrimitiveKind, Constraints)) -> String {
+        let items = [own, other].map(|(primitive, constraints)| SchemaNode::Primitive {
+            primitive,
+            format: None,
+            constraints,
+            nullable: false,
+            description: None,
+        });
+        Combined::of(&items, false, &SchemaMap::new())
+            .unwrap()
+            .conflict
+            .unwrap_or_default()
+    }
+
+    fn at_least(minimum: f64) -> Constraints {
+        Constraints {
+            number: NumberBounds {
+                minimum: Some(minimum),
+                ..NumberBounds::default()
+            },
+            ..Constraints::default()
+        }
+    }
+
+    fn at_most(maximum: f64) -> Constraints {
+        Constraints {
+            number: NumberBounds {
+                maximum: Some(maximum),
+                ..NumberBounds::default()
+            },
+            ..Constraints::default()
+        }
+    }
+
+    fn matching(pattern: &str) -> Constraints {
+        Constraints {
+            pattern: Some(pattern.into()),
+            ..Constraints::default()
+        }
+    }
+
+    #[test]
+    fn limits_that_exclude_each_other_are_a_conflict() {
+        use PrimitiveKind::{Integer, Number, String as Text};
+        assert_eq!(
+            conflict((Integer, at_least(9.0)), (Integer, at_most(3.0))),
+            "an integer with limits that exclude each other"
+        );
+        assert_ne!(
+            conflict((Integer, at_least(1.2)), (Number, at_most(1.8))),
+            ""
+        );
+        assert_eq!(
+            conflict((Number, at_least(1.2)), (Number, at_most(1.8))),
+            ""
+        );
+        assert_eq!(
+            conflict((Text, matching("^a")), (Text, matching("b$"))),
+            "the patterns `^a` and `b$`"
+        );
+        assert_eq!(conflict((Text, matching("^a")), (Text, matching("^a"))), "");
+    }
+
+    #[test]
+    fn steps_combine_to_their_least_common_multiple() {
+        assert_eq!(common_multiple(4.0, 6.0), Some(12.0));
+        assert_eq!(common_multiple(0.1, 0.25), Some(0.5));
+        assert_eq!(common_multiple(0.01, 0.01), Some(0.01));
+    }
+}
