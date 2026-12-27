@@ -108,6 +108,15 @@ fn has_no_item(item: &SchemaNode, cycles: &Cycles<'_>) -> bool {
     conflict_in(item, cycles).is_some()
 }
 
+pub fn is_array(schema: &SchemaNode, schemas: &SchemaMap) -> bool {
+    read(schema, schemas, &mut Vec::new()).is_some_and(|combined| {
+        combined
+            .shapes()
+            .iter()
+            .all(|shape| matches!(shape, Shape::Array { .. }))
+    })
+}
+
 pub fn may_be_never(schema: &SchemaNode, schemas: &SchemaMap, mapping: TypeMapping) -> bool {
     match schema {
         SchemaNode::OneOf { items, .. } | SchemaNode::AnyOf { items, .. } => items.is_empty(),
@@ -417,6 +426,18 @@ impl<'a> Shape<'a> {
     }
 
     fn clash(&self, other: &Self) -> String {
+        if let (
+            Self::Primitive { constraints, .. },
+            Self::Primitive {
+                constraints: others,
+                ..
+            },
+        ) = (self, other)
+            && let (Some(own), Some(other)) = (&constraints.pattern, &others.pattern)
+            && own != other
+        {
+            return format!("the patterns `{own}` and `{other}`");
+        }
         let (own, other) = (self.words(), other.words());
         if own == other {
             format!("{own} with limits that exclude each other")

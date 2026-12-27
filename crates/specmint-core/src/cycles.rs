@@ -194,14 +194,6 @@ fn property_cycle_kind(
     }
 }
 
-pub fn schema_is_array(schema: &SchemaNode) -> bool {
-    match schema {
-        SchemaNode::Array { .. } => true,
-        SchemaNode::AllOf { items, .. } => items.len() == 1 && schema_is_array(&items[0]),
-        _ => false,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,4 +1,4 @@
-use crate::all_of::{Combined, Shape, items_of, needs_empty_list};
+use crate::all_of::{Combined, Shape, is_array, items_of, needs_empty_list};
 use crate::helpers::{Helper, Helpers};
 use crate::names;
 use crate::patterns::{faker_gap, faker_throws};
@@ -9,7 +9,7 @@ use specmint::adapter::{
     SchemaNode, fixed_values,
 };
 use specmint::config::Mapped;
-use specmint::cycles::{CycleKind, Cycles, resolve_ref_name, schema_is_array};
+use specmint::cycles::{CycleKind, Cycles, resolve_ref_name};
 use specmint::naming::{Naming, object_key, property_key, quote, regex_literal};
 use specmint_plugin_ts::{SchemaTypeNames, TagType};
 
@@ -251,12 +251,7 @@ fn object_property_entry(
 
     match kind {
         CycleKind::SelfRef => {
-            let expr: String = if schema_is_array(prop_schema)
-                || matches!(
-                    prop_schema,
-                    SchemaNode::Ref { name }
-                        if matches!(schemas.get(name.as_str()), Some(SchemaNode::Array { .. }))
-                ) {
+            let expr: String = if is_array(prop_schema, schemas) {
                 "[]".into()
             } else {
                 "undefined as never".into()

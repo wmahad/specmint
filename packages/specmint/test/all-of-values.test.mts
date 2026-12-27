@@ -37,6 +37,9 @@ const components = `
     Grove: { type: array, items: ${ref("Tree")} }
     Forest: { type: array, items: ${ref("Woods")} }
     Woods: { type: array, items: ${ref("Forest")} }
+    Person: { type: object, required: [friends], properties: { friends: { allOf: [ ${ref("People")}, ${ref("Members")} ] } } }
+    People: { type: array, items: ${ref("Person")} }
+    Members: { type: array, items: ${ref("Person")} }
     TextOrPet: { oneOf: [ ${ref("Text")}, ${ref("Pet")} ] }
     IdOrInt: { oneOf: [ ${ref("Id")}, ${ref("Int32")} ] }
     Alias: ${ref("Int64")}
@@ -94,6 +97,7 @@ const satisfiable: Case[] = [
 
 const contradictory: Case[] = [
   ["IdMail", [ref("Id"), ref("Mail")], text],
+  ["TwoPatterns", ['{ type: string, pattern: "^a" }', '{ type: string, pattern: "b$" }'], (value) => String(value).startsWith("a")],
   ["TextInteger", [ref("Text"), ref("Int32")], text],
   ["NoLevel", [ref("Level"), "{ type: integer, minimum: 9 }"], (value) => [1, 2, 3].includes(Number(value))],
   ["NoRange", ["{ type: integer, minimum: 9 }", "{ type: integer, maximum: 3 }"], whole],
@@ -173,10 +177,11 @@ for (const [mode, config] of Object.entries(setups)) {
     }
     assert.deepEqual([...new Set(failures)], []);
     if (mode !== "mapped") {
-      const { createForest, createIntegers, createNullableIntegers, createLists, createTree, createWoods } = await import(
+      const { createForest, createIntegers, createNullableIntegers, createLists, createPerson, createTree, createWoods } = await import(
         pathToFileURL(path.join(root, "gen", "factories.ts")).href
       );
       assert.deepEqual([createTree(), createForest(), createWoods()], [[], [], []]);
+      assert.deepEqual(createPerson(), { friends: [] });
       assert.equal(createIntegers(5), 5);
       assert.equal(createNullableIntegers(null), null);
       assert.deepEqual(createLists(["a"]), ["a"]);
