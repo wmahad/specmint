@@ -251,13 +251,14 @@ impl Types<'_> {
                 seen.pop();
                 return fits;
             }
-            TsType::Intersection(parts)
-                if matches!(target, TsType::Nullable(_) | TsType::Union(_))
-                    && parts
-                        .iter()
-                        .any(|(ty, _)| self.assignable(ty, target, nested, seen)) =>
-            {
-                return true;
+            TsType::Intersection(parts) => {
+                let mut known = parts
+                    .iter()
+                    .map(|(ty, _)| ty)
+                    .filter(|ty| !matches!(ty, TsType::Keyword("unknown")));
+                if let (Some(only), None) = (known.next(), known.next()) {
+                    return self.assignable(only, target, nested, seen);
+                }
             }
             _ => {}
         }

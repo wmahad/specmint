@@ -1122,6 +1122,10 @@ const WRAPPED: &str = r##"
     NullableLevel: { type: string, nullable: true, enum: [a, b, null] }
     NullableUnion: { nullable: true, oneOf: [{ type: string }, { type: integer }] }
     NullableTree: { nullable: true, oneOf: [{ type: string }, { type: array, items: { $ref: "#/components/schemas/NullableTree" } }] }
+    Key: { type: object, properties: { k: { type: string } } }
+    LooseKey: { type: object, properties: { k: { type: string, nullable: true } } }
+    Extra: { type: object, properties: { j: { type: integer } } }
+    Filter: { type: object, nullable: true, properties: { k: { type: string } } }
     Cat: { type: object, required: [t], properties: { t: { type: string } } }
     Dog: { type: object, required: [t], properties: { t: { type: string } } }
     NullablePet:
@@ -1215,6 +1219,29 @@ fn a_next_value_behind_an_all_of_that_does_not_fit_is_still_skipped() {
     let (files, warnings) = paged(&yaml, &json!(true), &json!({}), &infinite);
     assert_eq!(infinite_ids(&files), Vec::<&str>::new());
     assert_eq!(warnings.len(), 3, "{warnings:?}");
+}
+
+#[test]
+fn a_next_value_with_a_part_that_conflicts_with_the_page_parameter_is_skipped() {
+    let part = |name: &str| format!("{{ $ref: '#/components/schemas/{name}' }}");
+    for (first, second) in [("LooseKey", "Extra"), ("Extra", "LooseKey")] {
+        let page = format!(
+            "{{ type: object, properties: {{ next: {{ allOf: [{}, {}] }} }} }}",
+            part(first),
+            part(second)
+        );
+        let filter = format!("schema: {}", part("Filter"));
+        let either = format!(
+            "schema: {{ oneOf: [{}, {{ type: integer }}] }}",
+            part("Key")
+        );
+        let yaml = wrapped_spec(&[("filter", &filter, &page), ("either", &either, &page)]);
+        let infinite =
+            json!({ "queryParam": "cursor", "initialPageParam": null, "nextParam": "next" });
+        let (files, warnings) = paged(&yaml, &json!(true), &json!({}), &infinite);
+        assert_eq!(infinite_ids(&files), Vec::<&str>::new(), "{page}");
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+    }
 }
 
 #[test]
