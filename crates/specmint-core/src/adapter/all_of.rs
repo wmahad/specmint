@@ -726,8 +726,17 @@ impl<'a> Fold<'a> {
             }
             Kept::Values(values) => values.write(),
         });
-        let kept = kept.collect();
-        written.insert("allOf".into(), kept);
+        let kept: Vec<Value> = kept.collect();
+        if kept.is_empty() {
+            written.shift_remove("allOf");
+            if let Some(description) = description {
+                written
+                    .entry("description")
+                    .or_insert_with(|| description.clone());
+            }
+        } else {
+            written.insert("allOf".into(), kept.into());
+        }
     }
 
     fn copy(&mut self, items: &'a Value) -> Value {
@@ -855,8 +864,16 @@ impl<'a> Fold<'a> {
         self.step();
         self.plans.insert(map, None);
         let mut members: Vec<Member> = written.iter().map(|schema| self.member(schema)).collect();
-        members.extend(beside(map));
-        let mut plan = plan_members(written, &members);
+        let is_object = map.get("type").is_some_and(|kind| kind == "object");
+        let says_no_type = members
+            .iter()
+            .all(|member| matches!(member, Member::Untyped(_)));
+        let mut plan = if is_object && says_no_type {
+            plan_own_object()
+        } else {
+            members.extend(beside(map));
+            plan_members(written, &members)
+        };
         if is_nullable(map) {
             match &mut plan.class {
                 Member::Typed(typed) => typed.nullable = true,
@@ -1018,6 +1035,16 @@ fn constrain(groups: &mut [Group], limits: &Limits) -> Vec<&'static str> {
     }
     left.retain(|name| refused.contains(name));
     left
+}
+
+fn plan_own_object<'a>() -> Plan<'a> {
+    Plan {
+        class: Member::Unlimited,
+        kept: Vec::new(),
+        unwritten: Vec::new(),
+        untyped: Vec::new(),
+        absorbs_beside: false,
+    }
 }
 
 fn plan_members<'a>(written: &[Value], members: &[Member<'a>]) -> Plan<'a> {

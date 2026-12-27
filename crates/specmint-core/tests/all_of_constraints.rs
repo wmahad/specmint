@@ -152,6 +152,39 @@ fn a_type_or_constraint_beside_the_all_of_counts_as_a_member() {
 }
 
 #[test]
+fn an_object_beside_an_all_of_without_types_is_kept_as_it_is() {
+    for (folded, plain) in [
+        (
+            "{ type: object, allOf: [ { description: d } ] }",
+            "{ type: object, description: d }",
+        ),
+        (
+            "{ type: object, description: own, allOf: [ { description: d }, {} ] }",
+            "{ type: object, description: own }",
+        ),
+        (
+            "{ type: object, nullable: true, additionalProperties: { type: string }, allOf: [ { title: t } ] }",
+            "{ type: object, nullable: true, additionalProperties: { type: string } }",
+        ),
+        (
+            "{ type: object, required: [a], properties: { a: { type: string } }, allOf: [ { minLength: 2 } ] }",
+            "{ type: object, required: [a], properties: { a: { type: string } } }",
+        ),
+        (
+            "{ allOf: [ { type: object, allOf: [ { minLength: 2 } ] }, { $ref: '#/components/schemas/Pet' } ] }",
+            "{ allOf: [ { type: object }, { $ref: '#/components/schemas/Pet' } ] }",
+        ),
+    ] {
+        assert_same(folded, plain);
+        assert_eq!(
+            notes(&format!("Pet: {{ type: object }}\nA: {folded}")),
+            [],
+            "{folded}"
+        );
+    }
+}
+
+#[test]
 fn an_enum_keeps_the_values_the_other_members_allow() {
     for (folded, plain) in [
         (
