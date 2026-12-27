@@ -37,9 +37,7 @@ const components = `
     Grove: { type: array, items: ${ref("Tree")} }
     Forest: { type: array, items: ${ref("Woods")} }
     Woods: { type: array, items: ${ref("Forest")} }
-    Person: { type: object, required: [friends], properties: { friends: { allOf: [ ${ref("People")}, ${ref("Members")} ] } } }
-    People: { type: array, items: ${ref("Person")} }
-    Members: { type: array, items: ${ref("Person")} }
+    Person: { type: object, required: [friends], properties: { friends: { allOf: [ { type: array, items: ${ref("Person")} }, { type: array, items: ${ref("Person")} } ] } } }
     TextOrPet: { oneOf: [ ${ref("Text")}, ${ref("Pet")} ] }
     IdOrInt: { oneOf: [ ${ref("Id")}, ${ref("Int32")} ] }
     Alias: ${ref("Int64")}
