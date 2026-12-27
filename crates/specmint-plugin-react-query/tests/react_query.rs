@@ -1004,7 +1004,7 @@ fn inline_operation_types_are_declared_in_each_hook_file() {
         "{file}"
     );
     assert!(
-        file.contains("import type { PetPage } from '../types';"),
+        file.contains("import type * as types from '../types';"),
         "{file}"
     );
     assert!(!file.contains("import type { ListPets"), "{file}");

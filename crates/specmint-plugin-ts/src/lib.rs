@@ -583,6 +583,7 @@ pub struct SchemaTypeNames<'a> {
     pub naming: &'a Naming,
     styles: &'a TypeStyles,
     schemas: &'a IndexMap<String, SchemaNode>,
+    namespace: Option<&'a str>,
     ref_renderer: Option<&'a dyn Fn(&str) -> String>,
     binary_as_blob: bool,
     expanding: Option<&'a Expanding<'a>>,
@@ -601,6 +602,7 @@ impl<'a> SchemaTypeNames<'a> {
             naming,
             styles,
             schemas,
+            namespace: None,
             ref_renderer: None,
             binary_as_blob: false,
             expanding: None,
@@ -608,6 +610,15 @@ impl<'a> SchemaTypeNames<'a> {
             used_refs: None,
             local_enum: None,
         }
+    }
+
+    pub fn in_namespace(mut self, namespace: Option<&'a str>) -> Self {
+        self.namespace = namespace;
+        self
+    }
+
+    fn qualified(&self, type_name: String) -> String {
+        qualified(self.namespace, type_name)
     }
 
     fn is_expanding(&self, name: &str) -> bool {
@@ -659,7 +670,12 @@ impl<'a> SchemaTypeNames<'a> {
                 let members =
                     self.styles
                         .enum_members(self.naming, schema_name, &type_name, values);
-                enum_union(&type_name, Some(schema_name), values, &members)
+                enum_union(
+                    &self.qualified(type_name),
+                    Some(schema_name),
+                    values,
+                    &members,
+                )
             }
             (SchemaNode::Enum { values, .. }, Some(EnumShape::AsConstObject)) => {
                 literal_union(values)
@@ -702,11 +718,13 @@ impl<'a> SchemaTypeNames<'a> {
 
     pub fn reference_type_name(&self, schema_name: &str) -> String {
         let declared = self.naming.schema_type_name(schema_name);
-        if self.enum_shape(schema_name) == Some(EnumShape::AsConstObject) {
-            self.styles.enum_key_type_name(&declared)
-        } else {
-            declared
-        }
+        self.qualified(
+            if self.enum_shape(schema_name) == Some(EnumShape::AsConstObject) {
+                self.styles.enum_key_type_name(&declared)
+            } else {
+                declared
+            },
+        )
     }
 
     pub fn tag_member(&self, member: &SchemaNode, property: &str, value: &EnumValue) -> TagType {
@@ -742,7 +760,7 @@ impl<'a> SchemaTypeNames<'a> {
             .styles
             .enum_members(self.naming, schema_name, &type_name, values)
             .swap_remove(position);
-        Some(member_expression(&type_name, &member))
+        Some(member_expression(&self.qualified(type_name), &member))
     }
 
     pub fn reference_adds_null(&self, schema_name: &str) -> bool {
@@ -838,8 +856,34 @@ impl TsOptions {
     }
 }
 
+const TYPES_NAMESPACE: &str = "types";
+
+impl TsOptions {
+    pub fn type_namespace(
+        &self,
+        declared: impl FnOnce() -> Result<Vec<Declaration>>,
+    ) -> Result<Option<String>> {
+        if self.operations == OperationsMode::Export {
+            return Ok(None);
+        }
+        let taken: HashSet<String> = declared()?.into_iter().map(|found| found.name).collect();
+        let numbered = (2..).map(|number| format!("{TYPES_NAMESPACE}_{number}"));
+        Ok(std::iter::once(TYPES_NAMESPACE.to_string())
+            .chain(numbered)
+            .find(|name| !taken.contains(name)))
+    }
+}
+
+fn qualified(namespace: Option<&str>, type_name: String) -> String {
+    match namespace {
+        Some(namespace) => format!("{namespace}.{type_name}"),
+        None => type_name,
+    }
+}
+
 pub struct OperationTypes<'a> {
     operations: Vec<OperationTypeNames<'a>>,
+    namespace: Option<String>,
 }
 
 impl<'a> OperationTypes<'a> {
@@ -852,7 +896,22 @@ impl<'a> OperationTypes<'a> {
                 OperationTypeNames::allocate(naming, index, operation, &spec.schemas)
             })
             .collect();
-        Self { operations }
+        Self {
+            operations,
+            namespace: None,
+        }
+    }
+
+    pub fn in_namespace(mut self, namespace: Option<String>) -> Self {
+        for operation in &mut self.operations {
+            operation.qualify_components(namespace.as_deref());
+        }
+        self.namespace = namespace;
+        self
+    }
+
+    pub fn namespace(&self) -> Option<&str> {
+        self.namespace.as_deref()
     }
 
     pub fn iter(&self) -> std::slice::Iter<'_, OperationTypeNames<'a>> {
@@ -1337,6 +1396,30 @@ impl<'a> OperationTypeNames<'a> {
             .filter(|headers| headers.group.name == name)
             .filter_map(|headers| headers.alias_of.as_deref())
             .collect()
+    }
+
+    fn qualify_components(&mut self, namespace: Option<&str>) {
+        let qualify = |type_name: &mut TypeName| {
+            if type_name.reused_component().is_some() {
+                type_name.name = qualified(namespace, std::mem::take(&mut type_name.name));
+            }
+        };
+        for status in &mut self.statuses {
+            qualify(&mut status.type_name);
+            status.name.clone_from(&status.type_name.name);
+        }
+        for variant in self
+            .statuses
+            .iter_mut()
+            .flat_map(|status| &mut status.variants)
+            .chain(&mut self.body_variants)
+        {
+            qualify(&mut variant.type_name);
+            variant.name.clone_from(&variant.type_name.name);
+        }
+        if let Some(body) = &mut self.body {
+            qualify(body);
+        }
     }
 
     fn reused(&self) -> impl Iterator<Item = &TypeName> {
@@ -2369,6 +2452,7 @@ pub struct LocalOperationTypes {
     pub source: String,
     pub declared: Vec<TypeName>,
     schema_imports: Vec<(String, Slot)>,
+    namespace: Option<String>,
 }
 
 impl LocalOperationTypes {
@@ -2376,13 +2460,30 @@ impl LocalOperationTypes {
         &'s self,
         used: impl IntoIterator<Item = (&'s str, Slot)>,
     ) -> impl Iterator<Item = (String, Slot)> {
-        let imports: IndexSet<(String, Slot)> = used
-            .into_iter()
+        let imports = match self.namespace {
+            Some(_) => IndexSet::new(),
+            None => self.used_from_types(used),
+        };
+        imports.into_iter()
+    }
+
+    pub fn namespace<'s>(
+        &'s self,
+        used: impl IntoIterator<Item = (&'s str, Slot)>,
+    ) -> Option<&'s str> {
+        let namespace = self.namespace.as_deref()?;
+        (!self.used_from_types(used).is_empty()).then_some(namespace)
+    }
+
+    fn used_from_types<'s>(
+        &'s self,
+        used: impl IntoIterator<Item = (&'s str, Slot)>,
+    ) -> IndexSet<(String, Slot)> {
+        used.into_iter()
             .filter(|(name, _)| !self.declares(name))
             .map(|(name, slot)| (name.to_string(), slot))
             .chain(self.schema_imports.iter().cloned())
-            .collect();
-        imports.into_iter()
+            .collect()
     }
 
     fn declares(&self, name: &str) -> bool {
@@ -2402,6 +2503,7 @@ impl TsOptions {
             source: String::new(),
             declared: Vec::new(),
             schema_imports: Vec::new(),
+            namespace: operation_types.namespace.clone(),
         };
         if self.operations == OperationsMode::Export {
             return Ok(local);
@@ -2412,6 +2514,7 @@ impl TsOptions {
         let schema_types = SchemaTypeNames {
             used_refs: Some(refs.clone()),
             ..SchemaTypeNames::new(naming, &styles, &spec.schemas)
+                .in_namespace(operation_types.namespace())
         };
         for op_names in operation_types.iter() {
             let keep = op_names.closure(&wanted);
