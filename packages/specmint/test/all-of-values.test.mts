@@ -189,3 +189,55 @@ for (const [mode, config] of Object.entries(setups)) {
     }
   });
 }
+
+test("a member without a type or properties neither warns nor changes the kind of value", async () => {
+  const typed: [name: string, schema: string, fits: (value: unknown) => boolean][] = [
+    ["Text", ref("Text"), text],
+    ["Integer", "{ type: integer }", whole],
+    ["List", "{ type: array, items: { type: string } }", list(text)],
+    ["Kind", ref("Kind"), text],
+    ["Union", "{ oneOf: [ { type: string }, { type: integer } ] }", (value) => text(value) || whole(value)],
+  ];
+  const untyped = [
+    "{}",
+    "{ description: d }",
+    "{ title: t }",
+    "{ minimum: 3 }",
+    "{ minLength: 2 }",
+    "{ maxItems: 2 }",
+    "{ required: [a] }",
+    "{ format: email }",
+    "{ readOnly: true }",
+    "{ additionalProperties: false }",
+    "{ minProperties: 1 }",
+  ];
+  const members = typed.flatMap(([name, schema, fits]) =>
+    untyped.map((other, index) => ({ name: `${name}Beside${index}`, schema: `{ allOf: [ ${schema}, ${other} ] }`, fits })),
+  );
+  const root = path.join(dir, "untyped");
+  mkdirSync(root);
+  writeFileSync(
+    path.join(root, "spec.yaml"),
+    `
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:${components}${members.map(({ name, schema }) => `    ${name}: ${schema}`).join("\n")}
+    IdMail: { allOf: [ ${ref("Id")}, ${ref("Mail")}, { description: d } ] }
+`,
+  );
+  writeFileSync(
+    path.join(root, "specmint.config.json"),
+    JSON.stringify({ input: "spec.yaml", output: { path: "gen", extension: { ".ts": ".ts" } }, plugins: { ts: true, faker: true } }),
+  );
+  const generated = spawnSync(process.execPath, [cli, "--force"], { cwd: root, encoding: "utf8" });
+  assert.equal(generated.status, 0, generated.stderr);
+  const reported = [...generated.stderr.matchAll(/components\.schemas\.(\S+) has allOf members that no generated value fits/g)];
+  assert.deepEqual(reported.map(([, name]) => name), ["IdMail"]);
+  const factories = await import(pathToFileURL(path.join(root, "gen", "factories.ts")).href);
+  for (const { name, schema, fits } of members) {
+    const value = attempt(factories[`create${name}`]);
+    assert.ok(fits(value), `${schema}: ${shown(value)}`);
+  }
+});

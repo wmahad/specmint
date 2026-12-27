@@ -65,6 +65,25 @@ impl<'a> Combined<'a> {
             .any(|shape| matches!(shape, Shape::Object(_)))
     }
 
+    fn reached_through(mut self, name: &'a str, reference: &'a SchemaNode) -> Self {
+        if let [
+            Alternative {
+                shape: Shape::Object(nodes),
+                ..
+            },
+        ] = self.alternatives.as_mut_slice()
+        {
+            *nodes = vec![reference];
+            self.all_objects = true;
+        }
+        for alternative in &mut self.alternatives {
+            if let Shape::Array { components, .. } = &mut alternative.shape {
+                components.push(name);
+            }
+        }
+        self
+    }
+
     pub fn is_only_objects(&self) -> bool {
         self.conflict.is_none() && self.all_objects && self.has_objects()
     }
@@ -175,19 +194,7 @@ fn read<'a>(
                 .get(name)
                 .and_then(|target| read(target, schemas, open));
             open.pop();
-            let mut target = target?;
-            let whole = target.alternatives.len() == 1;
-            for alternative in &mut target.alternatives {
-                match &mut alternative.shape {
-                    Shape::Array { components, .. } => components.push(name),
-                    Shape::Object(nodes) if whole => {
-                        *nodes = vec![schema];
-                        target.all_objects = true;
-                    }
-                    _ => {}
-                }
-            }
-            Some(target)
+            Some(target?.reached_through(name, schema))
         }
         SchemaNode::Primitive {
             primitive: PrimitiveKind::Null,
@@ -243,9 +250,15 @@ fn read<'a>(
         }
         SchemaNode::Object {
             properties,
-            additional_properties: None,
+            additional_properties,
             ..
-        } if properties.is_empty() => None,
+        } if properties.is_empty()
+            && additional_properties
+                .as_deref()
+                .is_none_or(|extra| matches!(extra, SchemaNode::Unknown { .. })) =>
+        {
+            None
+        }
         SchemaNode::Object { nullable, .. } => one(Shape::Object(vec![schema]), *nullable),
         SchemaNode::AllOf { items, nullable } => combine(items, *nullable, schemas, open),
         SchemaNode::OneOf {
@@ -515,7 +528,7 @@ fn both_kinds(own: PrimitiveKind, other: PrimitiveKind) -> Option<PrimitiveKind>
     }
 }
 
-const STRING_FORMATS: [&[&str]; 18] = [
+const STRING_FORMATS: [&[&str]; 17] = [
     &["uuidv4", "uuid"],
     &["date-time-utc", "date-time"],
     &["date"],
@@ -533,7 +546,6 @@ const STRING_FORMATS: [&[&str]; 18] = [
     &["base64url"],
     &["int32", "uint64", "int64", "decimal", "float", "double"],
     &["binary"],
-    &["password"],
 ];
 
 const NUMBER_FORMATS: [&str; 6] = ["int32", "uint64", "int64", "float", "double", "decimal"];
@@ -560,7 +572,6 @@ fn both_formats(
         STRING_FORMATS
             .iter()
             .position(|formats| formats.contains(&format))
-            .filter(|_| format != "password")
     };
     match (group(own), group(other)) {
         (Some(group), Some(same)) if group == same => Some(narrower(STRING_FORMATS[group])),
