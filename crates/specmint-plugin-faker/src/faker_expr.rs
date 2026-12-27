@@ -1,3 +1,4 @@
+use crate::all_of::{Combined, Shape, items_of, needs_empty_list};
 use crate::helpers::{Helper, Helpers};
 use crate::names;
 use crate::patterns::{faker_gap, faker_throws};
@@ -210,16 +211,15 @@ pub fn faker_expr(
             let body = parts.join(",\n");
             format!("{{\n{body},\n  }}")
         }
-        SchemaNode::AllOf { items, .. } => {
-            let merged = merge_allof_for_faker(items, naming, schemas, ctx);
-            if merged.is_empty() {
-                "{}".into()
-            } else if merged.len() == 1 {
-                merged.into_iter().next().unwrap()
-            } else {
-                format!("Object.assign({{}}, {})", merged.join(", "))
+        SchemaNode::AllOf { items, nullable } => match Combined::of(items, *nullable, schemas) {
+            Some(combined) if !keeps_member_exprs(&combined, items, schemas, ctx) => {
+                combined_expr(&combined, items, naming, schemas, ctx)
             }
-        }
+            _ => {
+                let members: Vec<&SchemaNode> = items.iter().collect();
+                object_expr(&members, naming, schemas, ctx)
+            }
+        },
         SchemaNode::OneOf {
             items,
             discriminator,
@@ -430,14 +430,136 @@ fn union_branches(
         .collect()
 }
 
-fn merge_allof_for_faker(
+fn keeps_member_exprs(
+    combined: &Combined<'_>,
     items: &[SchemaNode],
+    schemas: &SchemaMap,
+    ctx: FakerCtx<'_>,
+) -> bool {
+    let refers_to_root = |item: &SchemaNode| {
+        matches!(item, SchemaNode::Ref { name }
+            if ctx.root_schema == Some(resolve_ref_name(name, schemas)))
+    };
+    combined.is_only_objects()
+        || (combined.has_one_member()
+            && combined.shapes() != [&Shape::Null]
+            && !items.iter().any(refers_to_root))
+}
+
+fn combined_expr(
+    combined: &Combined<'_>,
+    items: &[SchemaNode],
+    naming: &Naming,
+    schemas: &SchemaMap,
+    ctx: FakerCtx<'_>,
+) -> String {
+    let shapes = combined.shapes();
+    let own_factory = items.iter().find(|item| {
+        matches!(item, SchemaNode::Ref { name }
+            if ctx.root_schema != Some(resolve_ref_name(name, schemas)))
+            && combined.is_written_by(item, schemas)
+    });
+    let expr = match (own_factory, shapes.as_slice()) {
+        (Some(member), _) => faker_expr(member, naming, schemas, ctx),
+        (None, [only]) => shape_expr(only, naming, schemas, ctx),
+        (None, several) => {
+            let branches: Vec<String> = several
+                .iter()
+                .map(|shape| format!("() => ({})", shape_expr(shape, naming, schemas, ctx)))
+                .collect();
+            format!("faker.helpers.arrayElement([{}])()", branches.join(", "))
+        }
+    };
+    let typed_apart = combined.conflict.is_some()
+        || shapes.iter().any(|shape| match shape {
+            Shape::Enum(_) => true,
+            Shape::Primitive { .. } => {
+                ctx.schema_types.mapping().revives() || ctx.schema_types.binary_as_blob()
+            }
+            _ => false,
+        });
+    match ctx.type_path {
+        Some(path) if typed_apart => format!("{expr} as NonNullable<{}>", path.as_str()),
+        _ => expr,
+    }
+}
+
+fn shape_expr(
+    shape: &Shape<'_>,
+    naming: &Naming,
+    schemas: &SchemaMap,
+    ctx: FakerCtx<'_>,
+) -> String {
+    match shape {
+        Shape::Null => "null".into(),
+        Shape::Primitive {
+            primitive,
+            format,
+            constraints,
+        } => faker_expr(
+            &SchemaNode::Primitive {
+                primitive: *primitive,
+                format: format.clone(),
+                constraints: constraints.clone(),
+                nullable: false,
+                description: None,
+            },
+            naming,
+            schemas,
+            ctx,
+        ),
+        Shape::Enum(values) => {
+            format!(
+                "faker.helpers.arrayElement([{}])",
+                enum_literal_list(values)
+            )
+        }
+        Shape::Array {
+            items,
+            length,
+            components,
+        } => {
+            if needs_empty_list(items, components, ctx.cycles) {
+                return "[]".into();
+            }
+            faker_expr(
+                &SchemaNode::Array {
+                    items: Box::new(items_of(items)),
+                    length: *length,
+                    nullable: false,
+                    description: None,
+                },
+                naming,
+                schemas,
+                ctx,
+            )
+        }
+        Shape::Object(members) => object_expr(members, naming, schemas, ctx),
+    }
+}
+
+fn object_expr(
+    members: &[&SchemaNode],
+    naming: &Naming,
+    schemas: &SchemaMap,
+    ctx: FakerCtx<'_>,
+) -> String {
+    let merged = merge_allof_for_faker(members, naming, schemas, ctx);
+    match merged.as_slice() {
+        [] => "{}".into(),
+        [only] => only.clone(),
+        several => format!("Object.assign({{}}, {})", several.join(", ")),
+    }
+}
+
+fn merge_allof_for_faker(
+    items: &[&SchemaNode],
     naming: &Naming,
     schemas: &SchemaMap,
     ctx: FakerCtx<'_>,
 ) -> Vec<String> {
     let mut out = Vec::new();
-    let mut ordered: Vec<&SchemaNode> = items.iter().collect();
+    let mut ordered: Vec<&SchemaNode> = items.to_vec();
     ordered.sort_by_key(|item| matches!(item, SchemaNode::OneOf { .. } | SchemaNode::AnyOf { .. }));
     for item in ordered {
         if matches!(
@@ -555,6 +677,45 @@ fn upper_edge(inclusive: Option<f64>, exclusive: Option<f64>) -> Option<Edge> {
     }
 }
 
+pub(crate) fn tightest_bounds(bounds: &NumberBounds) -> NumberBounds {
+    let split = |edge: Option<Edge>| match edge {
+        Some(edge) if edge.exclusive => (None, Some(edge.value)),
+        Some(edge) => (Some(edge.value), None),
+        None => (None, None),
+    };
+    let (minimum, exclusive_minimum) = split(lower_edge(bounds.minimum, bounds.exclusive_minimum));
+    let (maximum, exclusive_maximum) = split(upper_edge(bounds.maximum, bounds.exclusive_maximum));
+    NumberBounds {
+        minimum,
+        maximum,
+        exclusive_minimum,
+        exclusive_maximum,
+        multiple_of: bounds.multiple_of,
+    }
+}
+
+fn step_of(whole: bool, bounds: &NumberBounds) -> Option<f64> {
+    bounds
+        .multiple_of
+        .filter(|step| step.is_finite() && *step > 0.0)
+        .and_then(|step| if whole { whole_step(step) } else { Some(step) })
+}
+
+pub(crate) fn has_number(primitive: PrimitiveKind, bounds: &NumberBounds) -> bool {
+    let whole = primitive == PrimitiveKind::Integer;
+    let (Some(lower), Some(upper)) = (
+        lower_edge(bounds.minimum, bounds.exclusive_minimum),
+        upper_edge(bounds.maximum, bounds.exclusive_maximum),
+    ) else {
+        return true;
+    };
+    match step_of(whole, bounds).or(whole.then_some(1.0)) {
+        Some(step) => first_multiple(lower, step) <= last_multiple(upper, step),
+        None if lower.exclusive || upper.exclusive => lower.value < upper.value,
+        None => lower.value <= upper.value,
+    }
+}
+
 fn first_multiple(edge: Edge, step: f64) -> f64 {
     let quotient = edge.value / step;
     if edge.exclusive {
@@ -607,10 +768,7 @@ fn number_faker(primitive: PrimitiveKind, format: Option<&str>, bounds: &NumberB
         Some("double") | Some("decimal") => 4,
         _ => 2,
     };
-    let user_step = bounds
-        .multiple_of
-        .filter(|step| step.is_finite() && *step > 0.0)
-        .and_then(|step| if whole { whole_step(step) } else { Some(step) });
+    let user_step = step_of(whole, bounds);
     let lower = lower_edge(bounds.minimum, bounds.exclusive_minimum);
     let upper = upper_edge(bounds.maximum, bounds.exclusive_maximum);
 
