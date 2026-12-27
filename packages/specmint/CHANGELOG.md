@@ -1,5 +1,12 @@
 # specmint
 
+## 0.4.1
+
+### Patch Changes
+
+- 1f0f86e: reactQuery writes the infinite query when `nextParam` or `previousParam` reads a value of the page query parameter's own type and that type is an `allOf` around a nullable enum or union, or a list, map or object holding an `allOf` around a nullable schema. Before, it skipped the query and warned that the parameter does not accept the value.
+- 1b908fc: A `oneOf` or `anyOf` with another keyword beside it, such as `type: object`, is no longer nullable unless the spec says so. `{ type: object, oneOf: [Cat, Dog] }` was typed `Cat | Dog | null`, its zod schema accepted `null`, and it is now `Cat | Dog`, as without the `type`.
+
 ## 0.4.0
 
 ### Minor Changes
