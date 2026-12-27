@@ -1117,6 +1117,106 @@ fn a_required_page_param_behind_an_all_of_holds_null_only_if_every_part_does() {
     assert!(warnings.is_empty(), "{warnings:?}");
 }
 
+const WRAPPED: &str = r##"
+    NullableText: { type: string, nullable: true }
+    NullableLevel: { type: string, nullable: true, enum: [a, b, null] }
+    NullableUnion: { nullable: true, oneOf: [{ type: string }, { type: integer }] }
+    NullableTree: { nullable: true, oneOf: [{ type: string }, { type: array, items: { $ref: "#/components/schemas/NullableTree" } }] }
+    Cat: { type: object, required: [t], properties: { t: { type: string } } }
+    Dog: { type: object, required: [t], properties: { t: { type: string } } }
+    NullablePet:
+      nullable: true
+      oneOf: [{ $ref: "#/components/schemas/Cat" }, { $ref: "#/components/schemas/Dog" }]
+      discriminator: { propertyName: t }
+"##;
+
+fn wrapped_spec(operations: &[(&str, &str, &str)]) -> String {
+    paged_spec(operations).replacen("\npaths:\n", &format!("{WRAPPED}paths:\n"), 1)
+}
+
+#[test]
+fn a_next_value_of_the_same_type_as_the_page_parameter_fits_it() {
+    let described = |name: &str| {
+        format!("{{ allOf: [{{ $ref: '#/components/schemas/{name}' }}, {{ description: page }}] }}")
+    };
+    let shapes = [
+        ("nullableEnum", described("NullableLevel")),
+        ("nullableUnion", described("NullableUnion")),
+        ("nullablePet", described("NullablePet")),
+        ("nullableTree", described("NullableTree")),
+        (
+            "list",
+            format!("{{ type: array, items: {} }}", described("NullableText")),
+        ),
+        (
+            "map",
+            format!(
+                "{{ type: object, additionalProperties: {} }}",
+                described("NullableText")
+            ),
+        ),
+        (
+            "field",
+            format!(
+                "{{ type: object, properties: {{ k: {} }} }}",
+                described("NullableText")
+            ),
+        ),
+        (
+            "merged",
+            "{ allOf: [{ $ref: '#/components/schemas/Cat' }, { type: object, required: [k], properties: { k: { type: string } } }, { description: page }] }".to_string(),
+        ),
+    ];
+    let same: Vec<(&str, String, String)> = shapes
+        .iter()
+        .map(|(id, schema)| {
+            (
+                *id,
+                format!("schema: {schema}"),
+                format!("{{ type: object, properties: {{ next: {schema} }} }}"),
+            )
+        })
+        .collect();
+    let operations: Vec<(&str, &str, &str)> = same
+        .iter()
+        .map(|(id, parameter, page)| (*id, parameter.as_str(), page.as_str()))
+        .collect();
+    let yaml = wrapped_spec(&operations);
+    let infinite = json!({ "queryParam": "cursor", "initialPageParam": null, "nextParam": "next" });
+    let (files, warnings) = paged(&yaml, &json!(true), &json!({}), &infinite);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(infinite_ids(&files).len(), shapes.len());
+}
+
+#[test]
+fn a_next_value_behind_an_all_of_that_does_not_fit_is_still_skipped() {
+    let described = |name: &str| {
+        format!("{{ allOf: [{{ $ref: '#/components/schemas/{name}' }}, {{ description: page }}] }}")
+    };
+    let page = |schema: &str| format!("{{ type: object, properties: {{ next: {schema} }} }}");
+    let list = |schema: &str| format!("{{ type: array, items: {schema} }}");
+    let nullable_items = page(&list(&described("NullableText")));
+    let union = page(&described("NullableUnion"));
+    let cat = page("{ allOf: [{ $ref: '#/components/schemas/Cat' }, { description: page }] }");
+    let yaml = wrapped_spec(&[
+        (
+            "nullItems",
+            "schema: { type: array, items: { type: string } }",
+            &nullable_items,
+        ),
+        ("wideUnion", "schema: { type: string }", &union),
+        (
+            "missingField",
+            "schema: { type: object, required: [t, k], properties: { t: { type: string }, k: { type: string } } }",
+            &cat,
+        ),
+    ]);
+    let infinite = json!({ "queryParam": "cursor", "initialPageParam": null, "nextParam": "next" });
+    let (files, warnings) = paged(&yaml, &json!(true), &json!({}), &infinite);
+    assert_eq!(infinite_ids(&files), Vec::<&str>::new());
+    assert_eq!(warnings.len(), 3, "{warnings:?}");
+}
+
 #[test]
 fn an_all_of_that_only_adds_constraints_is_paged_as_its_type() {
     let yaml = paged_spec(&[

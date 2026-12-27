@@ -251,6 +251,14 @@ impl Types<'_> {
                 seen.pop();
                 return fits;
             }
+            TsType::Intersection(parts)
+                if matches!(target, TsType::Nullable(_) | TsType::Union(_))
+                    && parts
+                        .iter()
+                        .any(|(ty, _)| self.assignable(ty, target, nested, seen)) =>
+            {
+                return true;
+            }
             _ => {}
         }
         match target {
