@@ -40,11 +40,9 @@ const exactBigints = (() => {
   return source === "1";
 })();
 
-const readme = readFileSync(path.join(packageDir, "..", "..", "README.md"), "utf8");
+const customClientPage = readFileSync(path.join(packageDir, "..", "..", "docs", "custom-client.md"), "utf8");
 const documentedClient =
-  readme
-    .split("### Axios and your own client")[1]
-    .split("\n### ")[0]
+  customClientPage
     .split("```ts\n")
     .map((block) => block.split("```")[0])
     .find((block) => block.includes("export type Options<")) ?? "";
@@ -287,7 +285,7 @@ before(() => {
 
 for (const returnType of ["full", "data", "plain"]) {
   for (const mapped of [false, true]) {
-    test(`the client the README documents compiles and runs with functions and hooks (returnType ${returnType}, mapped types ${mapped})`, async () => {
+    test(`the client docs/custom-client.md documents compiles and runs with functions and hooks (returnType ${returnType}, mapped types ${mapped})`, async () => {
       assert.notEqual(documentedClient, "");
       const name = `documented-${returnType}-${mapped}`;
       writeFileSync(path.join(dir, `${name}-client.ts`), documentedClient);

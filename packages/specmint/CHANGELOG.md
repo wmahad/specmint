@@ -1,5 +1,18 @@
 # specmint
 
+## 0.5.1
+
+### Patch Changes
+
+- ff4a3cf: The reactQuery plugin takes kubb v5's `customOptions: { importPath, name }`: every generated hook passes its options through your own hook, typed by a generated `HookOptions` map. The first run writes a starter file, which later runs never overwrite; when the config no longer names it, `output.clean` keeps an edited one with a warning, unless the cache of earlier runs is gone. Existing output is unchanged.
+- 0058dde: The reactQuery plugin takes `queryKey` and `mutationKey`, each `{ preset, prefix, template }`, to change the keys it writes: `preset: "operationId"` keys by operation id instead of by url, `prefix` adds entries in front, and `template` places the default entries with `"{default}"`. The default keys are unchanged.
+- 85310ee: The React Query plugin no longer writes infinite queries with an object page param, or with `optionalType: "undefined"` an object `initialPageParam`, that do not type-check. It now writes the ones it skipped although both types are the same.
+- 6b8aa1b: Properties become required in types, zod schemas and factories when `required` names them from another part of an `allOf`: `{ allOf: [Pet], required: [name] }` and `{ allOf: [Pet, { type: object, required: [name] }] }` are now `Pet & { name: string }`.
+  
+  In a `oneOf`, zod now rejects unknown keys in such a member, as it does for the other members.
+  
+  Schemas, parameters and other components that are only `$ref`s to each other are a spec problem instead of a crash.
+
 ## 0.5.0
 
 ### Minor Changes
