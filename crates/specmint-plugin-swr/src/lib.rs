@@ -255,10 +255,9 @@ export function {}(
         names.hook,
     );
     let custom = file.custom_options(&mut out, operation, &names.hook);
-    let _ = write!(
+    let _ = writeln!(
         out,
-        "  return useSWR<{data}, {error}, {} | null>(shouldFetch ? {} : null, {{
-",
+        "  return useSWR<{data}, {error}, {} | null>(shouldFetch ? {} : null, {{",
         names.key_type,
         operation.query_key_call(QueryVariant::Query, "options"),
     );
