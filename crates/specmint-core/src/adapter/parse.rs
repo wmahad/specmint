@@ -620,7 +620,7 @@ fn rewrite_type_list(schema: &mut Map<String, Value>) {
     schema.insert(TYPE_LIST_MARK.into(), Value::Bool(true));
 }
 
-fn keyword_types(keyword: &str, value: &Value) -> &'static [&'static str] {
+pub(super) fn keyword_types(keyword: &str, value: &Value) -> &'static [&'static str] {
     match keyword {
         "pattern" | "minLength" | "maxLength" | "contentMediaType" | "contentEncoding" => {
             &["string"]
