@@ -5,6 +5,7 @@ use std::rc::Rc;
 use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
 
+use super::model::common_multiple;
 use super::scope::Scope;
 use super::validate::{SpecNote, index, key, resolve_pointer};
 
@@ -510,21 +511,6 @@ fn tighter_counts(
         _ => a.or(b),
     };
     (a.0.max(b.0), least(a.1, b.1))
-}
-
-fn common_multiple(a: f64, b: f64) -> Option<f64> {
-    if (a / b).fract() == 0.0 {
-        return Some(a);
-    }
-    if (b / a).fract() == 0.0 {
-        return Some(b);
-    }
-    let small_whole = |step: f64| step.fract() == 0.0 && step < u32::MAX as f64;
-    if !small_whole(a) || !small_whole(b) {
-        return None;
-    }
-    let divisor = greatest_divisor(a as u64, b as u64);
-    Some((a as u64 / divisor * b as u64) as f64)
 }
 
 fn is_numbered(pattern: &str) -> bool {

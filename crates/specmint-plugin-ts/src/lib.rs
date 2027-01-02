@@ -2974,6 +2974,7 @@ fn rewrite_error_code_refs(schema: &SchemaNode, error_code_name: &str) -> Schema
             nullable,
             description,
             untyped,
+            typeless,
         } => {
             let mut properties = properties.clone();
             if let Some(code_schema) = properties.get("error_code")
@@ -3008,6 +3009,7 @@ fn rewrite_error_code_refs(schema: &SchemaNode, error_code_name: &str) -> Schema
                 nullable: *nullable,
                 description: description.clone(),
                 untyped: *untyped,
+                typeless: *typeless,
             }
         }
         SchemaNode::OneOf {
@@ -3565,6 +3567,7 @@ fn merge_adjacent_allof_objects(items: &[SchemaNode]) -> Vec<SchemaNode> {
                     nullable: left_null,
                     description: left_desc,
                     untyped: left_untyped,
+                    typeless: left_typeless,
                 }),
                 SchemaNode::Object {
                     properties: right_props,
@@ -3575,9 +3578,11 @@ fn merge_adjacent_allof_objects(items: &[SchemaNode]) -> Vec<SchemaNode> {
                     nullable: right_null,
                     description: right_desc,
                     untyped: right_untyped,
+                    typeless: right_typeless,
                 },
             ) => {
                 *left_untyped &= right_untyped;
+                *left_typeless &= right_typeless;
                 for (k, v) in right_props {
                     left_props.insert(k.clone(), v.clone());
                 }
