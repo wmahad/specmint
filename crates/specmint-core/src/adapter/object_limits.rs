@@ -192,15 +192,20 @@ impl<'a> Fold<'a> {
                 }
             }
             Some(Shape::Mixed) => {
-                let members_placed: Vec<&'a Value> = limits.iter().map(|i| &members[*i]).collect();
+                let narrowing: Vec<(String, &'a Value)> = limits
+                    .iter()
+                    .map(|i| (index(&key(at, "allOf"), *i), &members[*i]))
+                    .collect();
+                let notes = self.notes.len();
                 let mut left = MOST_SPLIT;
                 for (i, shape) in others.iter().zip(&shapes) {
                     if *shape != Shape::Mixed {
                         continue;
                     }
                     let Some(branches) =
-                        self.in_object_branches(&members[*i], &members_placed, &mut left)
+                        self.in_object_branches(&members[*i], &narrowing, &mut left)
                     else {
+                        self.notes.truncate(notes);
                         return;
                     };
                     placed[*i] = branches;
@@ -220,7 +225,7 @@ impl<'a> Fold<'a> {
     fn in_object_branches(
         &mut self,
         schema: &'a Value,
-        limits: &[&'a Value],
+        limits: &[(String, &'a Value)],
         left: &mut usize,
     ) -> Option<Value> {
         *left = left.checked_sub(1)?;
@@ -228,7 +233,7 @@ impl<'a> Fold<'a> {
             Shape::Values => Some(self.placed_copy(schema)),
             Shape::Objects => {
                 let mut members = vec![self.placed_copy(schema)];
-                for limit in limits {
+                for (location, limit) in limits {
                     let mut missing = Vec::new();
                     for name in self.names_required_by(limit) {
                         if !require_inline(&mut Map::new(), &mut members, &[0], &name) {
@@ -236,7 +241,12 @@ impl<'a> Fold<'a> {
                         }
                     }
                     let inline = self.placed_copy(limit);
-                    let (rest, added, _) = self.required_member(limit, inline, &[schema], &missing);
+                    let (rest, added, unplaced) =
+                        self.required_member(limit, inline, &[schema], &missing);
+                    let note = unwritten("required", location.clone());
+                    if !unplaced.is_empty() && !self.notes.contains(&note) {
+                        self.notes.push(note);
+                    }
                     members.extend(limits_more(&rest).then_some(rest));
                     members.extend(added);
                 }

@@ -145,11 +145,14 @@ paths: {}
 components:
   schemas:
     Either: { allOf: [ { oneOf: [ ${objectA}, { type: object, properties: { b: { type: string } } } ] }, { required: [a] } ] }
+    Nested: { allOf: [ { oneOf: [ { type: string }, { type: object, allOf: [ { oneOf: [ { properties: { a: { type: string } } }, { type: object } ] } ] } ] }, { required: [a] } ] }
 `,
   );
   writeFileSync(path.join(root, "specmint.config.json"), JSON.stringify({ input: "spec.yaml", output: { path: "gen" }, plugins: { ts: true } }));
   const generated = spawnSync(process.execPath, [cli, "--force"], { cwd: root, encoding: "utf8" });
-  assert.match(generated.stderr, /`required` narrows an allOf member .* \(at components\.schemas\.Either\.allOf\[1\]\)/);
+  for (const name of ["Either", "Nested"]) {
+    assert.match(generated.stderr, new RegExp(`\`required\` narrows an allOf member .* \\(at components\\.schemas\\.${name}\\.allOf\\[1\\]\\)`));
+  }
 });
 
 test("a 3.1 type list with null keeps null through a member without a type", async () => {
