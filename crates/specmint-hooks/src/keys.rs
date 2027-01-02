@@ -1,5 +1,5 @@
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use serde_json::Number;
 
 use specmint::error::{Error, Result};
@@ -40,10 +40,18 @@ pub enum KeyPrefix {
 pub struct KeyOptions {
     #[serde(default)]
     pub preset: KeyPreset,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "not_null")]
     pub prefix: Option<KeyPrefix>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "not_null")]
     pub template: Option<Vec<KeyEntry>>,
+}
+
+pub(crate) fn not_null<'de, D, T>(deserializer: D) -> std::result::Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,6 +88,10 @@ impl KeyFormat {
             preset: options.preset,
             parts,
         })
+    }
+
+    pub fn holds_operation_id(&self) -> bool {
+        self.preset == KeyPreset::OperationId || self.parts.contains(&KeyPart::OperationId)
     }
 
     pub fn source(&self, url: &str, operation_id: &str) -> String {
@@ -145,7 +157,7 @@ fn template_parts(at: &str, template: &[KeyEntry]) -> Result<Vec<KeyPart>> {
         .count();
     if defaults != 1 {
         return Err(Error::config(format!(
-            "{at}.template must hold `{DEFAULT_PLACEHOLDER}` exactly once, since it stands for what tells one call from another, but it holds it {defaults} times"
+            "{at}.template must hold `{DEFAULT_PLACEHOLDER}` exactly once, since it stands for the entries that tell operations apart, but it holds it {defaults} times"
         )));
     }
     Ok(parts)
