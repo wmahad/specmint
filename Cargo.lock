@@ -1707,6 +1707,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "specmint-plugin-vue-query"
+version = "0.1.0"
+dependencies = [
+ "schemars",
+ "serde",
+ "serde_json",
+ "specmint",
+ "specmint-hooks",
+ "specmint-plugin-client",
+ "specmint-plugin-ts",
+]
+
+[[package]]
 name = "specmint-plugin-zod"
 version = "0.1.0"
 dependencies = [
@@ -1732,6 +1745,7 @@ dependencies = [
  "specmint-plugin-msw",
  "specmint-plugin-react-query",
  "specmint-plugin-ts",
+ "specmint-plugin-vue-query",
  "specmint-plugin-zod",
  "tempfile",
 ]

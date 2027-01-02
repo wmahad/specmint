@@ -258,6 +258,24 @@ impl PluginRegistry {
         self.plugins.iter().map(|p| p.name())
     }
 
+    pub(crate) fn config_with_every_plugin(&self) -> Result<Config> {
+        let mut plugins: serde_json::Map<String, serde_json::Value> = self
+            .names()
+            .map(|name| (name.to_string(), serde_json::Value::Bool(true)))
+            .collect();
+        let defaults = Config::for_plugins(serde_json::json!({ "plugins": plugins }))?;
+        let mut folders = HashSet::new();
+        for plugin in &self.plugins {
+            let Some(folder) = plugin.barrel_folder(&defaults)? else {
+                continue;
+            };
+            if !folders.insert(folder.path) {
+                plugins[plugin.name()] = serde_json::json!({ "output": { "path": plugin.name() } });
+            }
+        }
+        Config::for_plugins(serde_json::json!({ "plugins": plugins }))
+    }
+
     pub fn naming(
         &self,
         config: &Config,

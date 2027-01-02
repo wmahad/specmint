@@ -67,5 +67,20 @@ export default defineConfig({
       customOptions: { importPath: "./useCustomHookOptions", name: "useCustomHookOptions" },
       returnType: "data",
     },
+    vueQuery: {
+      output: { path: "vue-hooks", barrel: false },
+      hooks: true,
+      query: { methods: ["GET"] },
+      mutation: { methods: ["POST", "PUT", "PATCH", "DELETE"] },
+      queryKey: { preset: "url" },
+      mutationKey: { preset: "url" },
+      infinite: {
+        queryParam: "tags",
+        initialPageParam: ["dog"],
+        getNextPageParam: "(_lastPage, _allPages, tags) => (tags.includes('dog') ? ['cat'] : undefined)",
+      },
+      customOptions: { importPath: "./useCustomHookOptions", name: "useCustomHookOptions" },
+      returnType: "data",
+    },
   },
 });

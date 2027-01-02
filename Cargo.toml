@@ -9,6 +9,7 @@ members = [
     "crates/specmint-plugin-client",
     "crates/specmint-hooks",
     "crates/specmint-plugin-react-query",
+    "crates/specmint-plugin-vue-query",
     "crates/specmint-plugins",
     "crates/specmint-cli",
     "crates/specmint-napi",
@@ -34,6 +35,7 @@ specmint-plugin-faker = { path = "crates/specmint-plugin-faker" }
 specmint-plugin-msw = { path = "crates/specmint-plugin-msw" }
 specmint-plugin-react-query = { path = "crates/specmint-plugin-react-query" }
 specmint-plugin-ts = { path = "crates/specmint-plugin-ts" }
+specmint-plugin-vue-query = { path = "crates/specmint-plugin-vue-query" }
 specmint-plugin-zod = { path = "crates/specmint-plugin-zod" }
 specmint-plugins = { path = "crates/specmint-plugins" }
 tempfile = "3"

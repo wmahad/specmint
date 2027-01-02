@@ -1,4 +1,5 @@
 mod custom_options;
+mod file;
 mod infinite;
 mod keys;
 mod page_type;
@@ -23,6 +24,7 @@ use specmint_plugin_ts::{
 
 use custom_options::CUSTOM_OPTIONS;
 pub use custom_options::{CustomHook, CustomOptions, HOOK_OPTIONS};
+pub use file::{CLIENT_CONFIG, HookFile, HookOptionsTypes, TANSTACK_HOOK_OPTIONS};
 use infinite::PagingInput;
 pub use infinite::{Infinite, InfiniteOptions, InfiniteSetting, Paging, ParamPath};
 pub use keys::{KeyEntry, KeyFormat, KeyOptions, KeyPrefix, KeyPreset, not_null};
@@ -90,6 +92,22 @@ pub enum MethodGroupSetting {
 impl Default for MethodGroupSetting {
     fn default() -> Self {
         Self::Switch(true)
+    }
+}
+
+impl MethodGroupSetting {
+    pub fn or_import_path(&self, import_path: &str) -> Self {
+        let options = match self {
+            Self::Switch(false) => return self.clone(),
+            Self::Switch(true) => MethodGroupOptions::default(),
+            Self::Options(options) => options.clone(),
+        };
+        Self::Options(MethodGroupOptions {
+            import_path: options
+                .import_path
+                .or_else(|| Some(import_path.to_string())),
+            ..options
+        })
     }
 }
 
@@ -195,6 +213,7 @@ pub struct HookSettings {
     pub query_key: KeyFormat,
     pub mutation_key: KeyFormat,
     pub custom_options: Option<CustomHook>,
+    pub bigint_keys: bool,
 }
 
 impl HookSettings {
@@ -227,6 +246,7 @@ impl HookSettings {
             query_key: KeyFormat::default(),
             mutation_key: KeyFormat::default(),
             custom_options: None,
+            bigint_keys: false,
         })
     }
 
@@ -261,6 +281,11 @@ impl HookSettings {
             .map(|options| CustomHook::from_options(self.plugin, options, &reserved))
             .transpose()?;
         Ok(self)
+    }
+
+    pub fn with_bigint_keys(mut self) -> Self {
+        self.bigint_keys = true;
+        self
     }
 
     pub fn starter_files(&self, output: &OutputConfig, hooks: bool) -> Vec<StarterFile> {
@@ -360,6 +385,8 @@ pub struct QueryNames {
 pub struct MutationNames {
     pub hook: String,
     pub key: String,
+    pub key_type: String,
+    pub arg_type: String,
     pub options: String,
 }
 
@@ -398,6 +425,8 @@ impl HookNames {
             mutation: MutationNames {
                 hook: name(CaseStyle::PascalCase, "use", ""),
                 key: name(CaseStyle::CamelCase, "", "MutationKey"),
+                key_type: name(CaseStyle::PascalCase, "", "MutationKey"),
+                arg_type: name(CaseStyle::PascalCase, "", "MutationArg"),
                 options: name(CaseStyle::CamelCase, "", "MutationOptions"),
             },
         }
@@ -512,6 +541,31 @@ impl HookOperation<'_, '_> {
             .collect()
     }
 
+    pub fn returns_blob(&self) -> bool {
+        let contents = &self.operation().response_content;
+        success_codes(contents)
+            .into_iter()
+            .flat_map(|code| &contents[code])
+            .any(|content| content.media_type().is_binary())
+    }
+
+    pub fn response_schemas(&self) -> impl Iterator<Item = &SchemaNode> {
+        let contents = &self.operation().response_content;
+        success_codes(contents)
+            .into_iter()
+            .flat_map(|code| &contents[code])
+            .filter_map(|content| content.schema.as_ref())
+    }
+
+    pub fn body_schemas(&self) -> impl Iterator<Item = &SchemaNode> {
+        let operation = self.operation();
+        operation
+            .request_content
+            .iter()
+            .filter(|_| sends_body(operation))
+            .filter_map(|content| content.schema.as_ref())
+    }
+
     pub fn client_types(&self) -> [&'static str; 3] {
         let data = match self.return_type {
             HookReturnType::Data => "UnwrappedResult",
@@ -593,6 +647,14 @@ impl HookOperation<'_, '_> {
         key_url(&self.operation().code_path())
     }
 
+    pub fn variables_type(&self) -> String {
+        if self.options_required {
+            self.options_type().to_string()
+        } else {
+            format!("{} | void", self.options_type())
+        }
+    }
+
     fn has_parameters(&self, location: ParameterLocation) -> bool {
         self.operation()
             .parameters
@@ -667,16 +729,16 @@ impl HookOperation<'_, '_> {
         }
     }
 
-    pub fn query_fn(&self, variant: QueryVariant) -> String {
+    pub fn query_fn(&self, variant: QueryVariant, options: &str) -> String {
         let Some(paging) = self.paging.as_ref().filter(|_| variant.infinite()) else {
             return format!(
                 "{}({{ signal }}) => {}",
                 self.async_keyword(),
-                self.client_call("{ ...options, signal, throwOnError: true }")
+                self.client_call(&format!("{{ ...{options}, signal, throwOnError: true }}"))
             );
         };
         let arguments = format!(
-            "{{ ...options, query: {{ ...options.query, {} }} as NonNullable<{}['query']>, signal, throwOnError: true }}",
+            "{{ ...{options}, query: {{ ...{options}.query, {} }} as NonNullable<{}['query']>, signal, throwOnError: true }}",
             paging.page_value(),
             self.options_type()
         );
@@ -707,7 +769,7 @@ impl HookOperation<'_, '_> {
         self.return_type == HookReturnType::Data && self.client_return_type.client_call_is_async()
     }
 
-    fn async_keyword(&self) -> &'static str {
+    pub fn async_keyword(&self) -> &'static str {
         if self.reads_data() { "async " } else { "" }
     }
 
@@ -871,7 +933,9 @@ impl<'a> HookCore<'a> {
                 import_path: group.import_path.clone(),
                 client_function: functions.declared(self.naming, index, &operation.operation_id),
                 options_required: options_required(operation),
-                key_holds_bigint: kind == HookKind::Query && self.key_holds_bigint(operation),
+                key_holds_bigint: kind == HookKind::Query
+                    && !self.settings.bigint_keys
+                    && self.key_holds_bigint(operation),
                 key_format: self.settings.key_format(kind).clone(),
                 names: HookNames::new(
                     &operation.operation_id,
@@ -1068,6 +1132,21 @@ impl<'a> HookCore<'a> {
     }
 
     pub fn declarations(&self, reserved: &[&str], hooks: bool) -> Result<Vec<Declaration>> {
+        self.declarations_of(reserved, hooks, |operation| {
+            operation
+                .values(hooks)
+                .into_iter()
+                .chain(operation.types(hooks))
+                .collect()
+        })
+    }
+
+    pub fn declarations_of(
+        &self,
+        reserved: &[&str],
+        hooks: bool,
+        exports: impl for<'o> Fn(&'o HookOperation<'_, '_>) -> Vec<&'o str>,
+    ) -> Result<Vec<Declaration>> {
         let barrel = Scope::File(self.settings.barrel());
         let file_names = Scope::FileNames(self.settings.file(""));
         let mut declarations = vec![Declaration::new(
@@ -1126,11 +1205,7 @@ impl<'a> HookCore<'a> {
             {
                 declarations.push(Declaration::new(file.clone(), name, type_slot));
             }
-            for name in operation
-                .values(hooks)
-                .into_iter()
-                .chain(operation.types(hooks))
-            {
+            for name in exports(&operation) {
                 declarations.push(Declaration::new(file.clone(), name, slot.clone()));
                 declarations.push(Declaration::new(barrel.clone(), name, slot.clone()));
             }

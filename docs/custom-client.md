@@ -8,7 +8,7 @@ client: { importPath: "../../client" }
 
 A relative path is read from the client's folder and written as given, so add an extension if your imports need one. `transport` and `baseURL` cannot be set beside it, and barrels do not re-export your module.
 
-To start from a full client, generate once without `importPath` and copy `.specmint/`. This smaller one works with every `returnType` and with the React Query hooks:
+To start from a full client, generate once without `importPath` and copy `.specmint/`. This smaller one works with every `returnType` and with the React Query and Vue Query hooks:
 
 ```ts
 type Body<T> = T extends { contentType: string; data: infer TData } ? TData : T;
@@ -108,7 +108,7 @@ Leave out the exports your config doesn't use:
 | `UnwrappedResult`, `unwrapResult` | `returnType: "data"` |
 | `RequestResult` | `returnType: "plain"` |
 | `ValidationError` | `validator` checking responses |
-| `ResponseErrorOf`, `UnwrappedResult` | reactQuery |
+| `ResponseErrorOf`, `UnwrappedResult` | reactQuery, vueQuery |
 
 `client` receives everything in `Options`, plus `method`, `url` with its `{param}` placeholders and `serverURL`. Applying them is up to you: the example ignores `security`, `styles`, `validators`, cookies, and anything that isn't JSON.
 

@@ -5,6 +5,7 @@ pub use specmint_plugin_faker::FakerPlugin;
 pub use specmint_plugin_msw::MswPlugin;
 pub use specmint_plugin_react_query::ReactQueryPlugin;
 pub use specmint_plugin_ts::TsPlugin;
+pub use specmint_plugin_vue_query::VueQueryPlugin;
 pub use specmint_plugin_zod::ZodPlugin;
 
 pub fn builtin() -> Vec<Box<dyn Plugin>> {
@@ -15,6 +16,7 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(ZodPlugin),
         Box::new(ClientPlugin),
         Box::new(ReactQueryPlugin),
+        Box::new(VueQueryPlugin),
     ]
 }
 

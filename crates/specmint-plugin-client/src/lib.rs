@@ -47,7 +47,7 @@ fn msw_takes_the_server(config: &Config) -> Result<bool> {
         .is_none_or(|url| url == "*"))
 }
 
-const RUNTIME_DIR: &str = ".specmint";
+pub const RUNTIME_DIR: &str = ".specmint";
 
 const RUNTIME: [(&str, &str); 5] = [
     ("auth.ts", include_str!("../templates/auth.ts")),
@@ -496,7 +496,7 @@ fn is_relative(specifier: &str) -> bool {
     matches!(specifier, "." | "..") || specifier.starts_with("./") || specifier.starts_with("../")
 }
 
-fn runtime_file(name: &str) -> String {
+pub fn runtime_file(name: &str) -> String {
     format!("{RUNTIME_DIR}/{name}")
 }
 

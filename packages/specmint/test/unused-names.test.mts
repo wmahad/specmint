@@ -55,6 +55,8 @@ for (const [{ label, write }, parser] of cases.flatMap((spec) => ["data", "faker
     parser === "data"
       ? { hooks: true, suspense: true, returnType: "full", infinite: { queryParam: "limit" } }
       : { hooks: false, infinite: { queryParam: "limit" } };
+  const { suspense: _suspense, ...vueOptions } = { suspense: false, ...reactQuery };
+  const vueQuery = { ...vueOptions, output: { path: "vue-hooks", ...(label === "findings" && { banner: "// @ts-nocheck" }) } };
   test(`${name} with every plugin, msw parser ${parser}${parser === "faker" ? ", client validation" : ""}, React Query ${JSON.stringify(reactQuery)} and no banner passes tsc --strict --noUnusedLocals --noUnusedParameters`, () => {
     const project = path.join(dir, name);
     mkdirSync(project);
@@ -64,7 +66,7 @@ for (const [{ label, write }, parser] of cases.flatMap((spec) => ["data", "faker
       JSON.stringify({
         input: "spec.yaml",
         output: { path: "gen", defaultBanner: false },
-        plugins: { ts: true, faker: true, msw: { parser }, zod: true, client, reactQuery },
+        plugins: { ts: true, faker: true, msw: { parser }, zod: true, client, reactQuery, vueQuery },
       }),
     );
     const generated = spawnSync(process.execPath, [cli, "--force"], { cwd: project, encoding: "utf8" });
