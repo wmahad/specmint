@@ -3,12 +3,10 @@
   "additionalProperties": false,
   "properties": {
     "name": {
-      "type": "string",
-      "default": null
+      "type": "string"
     },
     "root": {
-      "type": "string",
-      "default": null
+      "type": "string"
     },
     "input": {
       "$ref": "#/$defs/Input"
@@ -152,12 +150,10 @@
           "default": false
         },
         "banner": {
-          "type": "string",
-          "default": null
+          "type": "string"
         },
         "footer": {
-          "type": "string",
-          "default": null
+          "type": "string"
         },
         "defaultBanner": {
           "$ref": "#/$defs/DefaultBanner"
@@ -247,8 +243,7 @@
       "additionalProperties": false,
       "properties": {
         "name": {
-          "type": "string",
-          "default": null
+          "type": "string"
         },
         "command": {
           "type": "string"
@@ -311,8 +306,7 @@
           "$ref": "#/$defs/UnknownType"
         },
         "contentType": {
-          "type": "string",
-          "default": null
+          "type": "string"
         },
         "server": {
           "$ref": "#/$defs/ServerSelection"
@@ -486,8 +480,7 @@
           "$ref": "#/$defs/OverrideMatch"
         },
         "rename": {
-          "type": "string",
-          "default": null
+          "type": "string"
         },
         "schema": {
           "$ref": "#/$defs/IdentNamingPatch"
@@ -638,12 +631,10 @@
           "type": "string"
         },
         "banner": {
-          "type": "string",
-          "default": null
+          "type": "string"
         },
         "footer": {
-          "type": "string",
-          "default": null
+          "type": "string"
         },
         "barrel": {
           "$ref": "#/$defs/PluginBarrel"
@@ -694,8 +685,7 @@
           "$ref": "#/$defs/ConstCasing"
         },
         "typeSuffix": {
-          "type": "string",
-          "default": null
+          "type": "string"
         },
         "keyCasing": {
           "$ref": "#/$defs/KeyCasing"
@@ -1017,8 +1007,11 @@
           "$ref": "#/$defs/PluginOutput"
         },
         "importPath": {
-          "type": "string",
-          "default": "zod"
+          "type": "string"
+        },
+        "mini": {
+          "type": "boolean",
+          "default": false
         },
         "inferred": {
           "type": "boolean",
@@ -1038,6 +1031,12 @@
         },
         "oneOfType": {
           "$ref": "#/$defs/OneOfType"
+        },
+        "compile": {
+          "$ref": "#/$defs/Compile"
+        },
+        "typeGuards": {
+          "$ref": "#/$defs/TypeGuards"
         }
       }
     },
@@ -1090,6 +1089,50 @@
         "xor"
       ]
     },
+    "Compile": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "$ref": "#/$defs/CompileOptions"
+        }
+      ]
+    },
+    "CompileOptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "strict": {
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "TypeGuards": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "$ref": "#/$defs/TypeGuardsPick"
+        }
+      ]
+    },
+    "TypeGuardsPick": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "is": {
+          "type": "boolean",
+          "default": true
+        },
+        "assert": {
+          "type": "boolean",
+          "default": true
+        }
+      }
+    },
     "ClientOptions": {
       "type": "object",
       "additionalProperties": false,
@@ -1098,8 +1141,7 @@
           "$ref": "#/$defs/PluginOutput"
         },
         "baseURL": {
-          "type": "string",
-          "default": null
+          "type": "string"
         },
         "throwOnErrorDefault": {
           "type": "boolean",
@@ -1115,8 +1157,7 @@
           "$ref": "#/$defs/ClientTransport"
         },
         "importPath": {
-          "type": "string",
-          "default": null
+          "type": "string"
         },
         "naming": {
           "$ref": "#/$defs/AffixNamingPatch"
@@ -1225,12 +1266,10 @@
           "type": "array",
           "items": {
             "type": "string"
-          },
-          "default": null
+          }
         },
         "importPath": {
-          "type": "string",
-          "default": null
+          "type": "string"
         }
       }
     },
@@ -1263,8 +1302,7 @@
       "additionalProperties": false,
       "properties": {
         "queryParam": {
-          "type": "string",
-          "default": null
+          "type": "string"
         },
         "initialPageParam": {
           "anyOf": [
@@ -1296,12 +1334,10 @@
           "$ref": "#/$defs/ParamPath"
         },
         "getNextPageParam": {
-          "type": "string",
-          "default": null
+          "type": "string"
         },
         "getPreviousPageParam": {
-          "type": "string",
-          "default": null
+          "type": "string"
         }
       }
     },

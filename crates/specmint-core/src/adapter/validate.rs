@@ -956,7 +956,7 @@ fn kind_name(kind: Option<PrimitiveKind>) -> &'static str {
     }
 }
 
-fn resolve_pointer<'a>(doc: &'a Value, pointer: &str) -> Option<&'a Value> {
+pub(crate) fn resolve_pointer<'a>(doc: &'a Value, pointer: &str) -> Option<&'a Value> {
     if pointer.is_empty() {
         return Some(doc);
     }
