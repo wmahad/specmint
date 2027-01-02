@@ -649,3 +649,37 @@ fn steps_combine_to_their_least_common_multiple() {
         assert_eq!(common_multiple(other, own), both, "{other} and {own}");
     }
 }
+
+#[test]
+fn schemas_that_only_refer_to_each_other_are_a_problem() {
+    let (spec, findings) = parse_and_validate(
+        yaml(
+            "
+    A: { $ref: '#/components/schemas/B' }
+    B: { $ref: '#/components/schemas/A' }
+    Self: { required: [a], allOf: [ { $ref: '#/components/schemas/Self' } ] }
+    User: { $ref: '#/components/schemas/A' }
+    Text: { type: string }
+    Alias: { $ref: '#/components/schemas/Text' }",
+        )
+        .replace(
+            "paths: {}",
+            "paths: { /g: { get: { parameters: [ { name: c, in: query, schema: { $ref: '#/components/schemas/A' } } ], responses: { '200': { description: ok } } } } }",
+        )
+        .as_bytes(),
+        Validation::Warn,
+    )
+    .unwrap();
+    let said: Vec<String> = findings.problems.iter().map(ToString::to_string).collect();
+    assert_eq!(
+        said,
+        [
+            "schemas `A` and `B` are $refs to each other, so they have no type (at components.schemas.A)",
+            "schema `Self` is a $ref to itself, so it has no type (at components.schemas.Self)",
+        ]
+    );
+    let unknown = SchemaNode::Unknown { description: None };
+    assert_eq!([&spec.schemas["A"], &spec.schemas["B"]], [&unknown; 2]);
+    assert!(matches!(&spec.schemas["User"], SchemaNode::Ref { name } if name == "A"));
+    assert!(matches!(&spec.schemas["Alias"], SchemaNode::Ref { name } if name == "Text"));
+}
