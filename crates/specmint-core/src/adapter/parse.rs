@@ -1484,9 +1484,8 @@ fn convert_any_schema(
         untyped, typeless, ..
     } = &mut object
     {
-        *typeless = any_schema.typ.is_none();
+        *typeless = any_schema.typ.is_none() && any_schema.properties.is_empty();
         *untyped = *typeless
-            && any_schema.properties.is_empty()
             && any_schema.required.is_empty()
             && any_schema.additional_properties.is_none();
     }
