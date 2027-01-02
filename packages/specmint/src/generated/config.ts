@@ -123,6 +123,9 @@ export type ClientValidator =
     };
 export type ClientTransport = "fetch" | "axios";
 export type MethodGroupSetting = boolean | MethodGroupOptions;
+export type KeyPreset = "url" | "operationId";
+export type KeyPrefix = KeyEntry | KeyEntry[];
+export type KeyEntry = string | number | boolean;
 export type SuspenseSetting = boolean | SuspenseOptions;
 export type InfiniteSetting = boolean | InfiniteOptions;
 export type ParamPath = string | string[];
@@ -343,6 +346,8 @@ export interface ReactQueryOptions {
   hooks?: boolean;
   query?: MethodGroupSetting;
   mutation?: MethodGroupSetting;
+  queryKey?: KeyOptions;
+  mutationKey?: KeyOptions;
   suspense?: SuspenseSetting;
   infinite?: InfiniteSetting;
   returnType?: HookReturnType;
@@ -350,6 +355,11 @@ export interface ReactQueryOptions {
 export interface MethodGroupOptions {
   methods?: string[];
   importPath?: string;
+}
+export interface KeyOptions {
+  preset?: KeyPreset;
+  prefix?: KeyPrefix;
+  template?: KeyEntry[];
 }
 export interface SuspenseOptions {}
 export interface InfiniteOptions {

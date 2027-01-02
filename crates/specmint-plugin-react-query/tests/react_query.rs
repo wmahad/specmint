@@ -331,7 +331,7 @@ fn queries_whose_keys_look_the_same_are_reported_and_mutations_are_not() {
             json!({ "query": { "methods": ["GET", "POST"] } })
         ),
         [
-            "readA and searchA have the same reactQuery query key for '/a', since keys carry no method, so they can share one cache entry",
+            "readA and searchA have the same reactQuery query key for '/a', since keys carry no method, so they can share one cache entry; set plugins.reactQuery.queryKey.preset to `operationId` to keep them apart",
         ]
     );
     assert!(
@@ -342,6 +342,225 @@ fn queries_whose_keys_look_the_same_are_reported_and_mutations_are_not() {
         .iter()
         .all(|warning| !warning.contains("same reactQuery"))
     );
+}
+
+fn keys(files: &BTreeMap<String, String>, file: &str) -> Vec<String> {
+    files[file]
+        .lines()
+        .filter(|line| line.starts_with("export const"))
+        .map(|line| line.split_once("=> ").unwrap().1.to_string())
+        .collect()
+}
+
+#[test]
+fn a_prefix_goes_before_the_default_query_and_mutation_keys() {
+    let files = generate(
+        PETSTORE,
+        json!({
+            "queryKey": { "prefix": ["it's", 2, true] },
+            "mutationKey": { "prefix": "pets" }
+        }),
+    );
+    assert_eq!(
+        keys(&files, "hooks/getPetById.ts"),
+        ["['it\\'s', 2, true, { url: '/pet/:petId', params: options.path }] as const;"]
+    );
+    assert_eq!(
+        keys(&files, "hooks/findPetsByTags.ts"),
+        [
+            "['it\\'s', 2, true, { url: '/pet/findByTags' }, ...(options.query ? [options.query] : [])] as const;"
+        ]
+    );
+    assert_eq!(
+        keys(&files, "hooks/addPet.ts"),
+        ["['pets', { url: '/pet' }] as const;"]
+    );
+}
+
+#[test]
+fn the_operation_id_preset_puts_the_operation_id_in_place_of_the_url() {
+    let files = generate(
+        PETSTORE,
+        json!({
+            "queryKey": { "preset": "operationId" },
+            "mutationKey": { "preset": "operationId" }
+        }),
+    );
+    assert_eq!(
+        keys(&files, "hooks/getPetById.ts"),
+        ["[{ operationId: 'getPetById', params: options.path }] as const;"]
+    );
+    assert_eq!(
+        keys(&files, "hooks/addPet.ts"),
+        ["[{ operationId: 'addPet' }] as const;"]
+    );
+}
+
+#[test]
+fn the_url_preset_and_a_template_of_the_default_alone_change_nothing() {
+    let by_default = generate(PETSTORE, json!({ "hooks": true }));
+    for key in [
+        json!({}),
+        json!({ "preset": "url" }),
+        json!({ "template": ["{default}"] }),
+    ] {
+        assert_eq!(
+            generate(
+                PETSTORE,
+                json!({ "hooks": true, "queryKey": key, "mutationKey": key })
+            ),
+            by_default
+        );
+    }
+}
+
+#[test]
+fn a_template_places_the_default_entries_and_the_operation_id() {
+    let files = generate(
+        PAGES,
+        json!({
+            "hooks": true,
+            "suspense": true,
+            "infinite": cursor_paging(),
+            "queryKey": { "prefix": "app", "template": ["{operationId}", "{default}", "v2"] }
+        }),
+    );
+    let plain = "['app', 'listPets', { url: '/pets' }, ...(options.query ? [options.query] : []), 'v2'] as const;";
+    let infinite = "['app', 'listPets', { url: '/pets', infinite: true }, ...(options.query ? [options.query] : []), 'v2'] as const;";
+    assert_eq!(
+        keys(&files, "hooks/listPets.ts"),
+        [plain, plain, infinite, infinite]
+    );
+}
+
+#[test]
+fn infinite_keys_by_operation_id_still_differ_from_plain_ones() {
+    let files = generate(
+        PAGES,
+        json!({ "infinite": cursor_paging(), "queryKey": { "preset": "operationId" } }),
+    );
+    assert_eq!(
+        keys(&files, "hooks/listPets.ts"),
+        [
+            "[{ operationId: 'listPets' }, ...(options.query ? [options.query] : [])] as const;",
+            "[{ operationId: 'listPets', infinite: true }, ...(options.query ? [options.query] : [])] as const;",
+        ]
+    );
+}
+
+#[test]
+fn keys_that_hold_the_operation_id_are_not_reported_as_shared() {
+    for key in [
+        json!({ "preset": "operationId" }),
+        json!({ "template": ["{operationId}", "{default}"] }),
+    ] {
+        assert_eq!(
+            warnings(
+                SHARED_KEYS,
+                json!({ "query": { "methods": ["GET", "POST"] }, "queryKey": key })
+            ),
+            Vec::<String>::new()
+        );
+    }
+    assert_eq!(
+        warnings(
+            SHARED_KEYS,
+            json!({ "query": { "methods": ["GET", "POST"] }, "queryKey": { "prefix": "app" } })
+        )
+        .len(),
+        1
+    );
+}
+
+#[test]
+fn operations_that_repeat_an_operation_id_keep_keys_of_their_own() {
+    let repeated = SHARED_KEYS.replace("searchA", "readA");
+    let files = generate(
+        &repeated,
+        json!({
+            "query": { "methods": ["GET", "POST"] },
+            "queryKey": { "preset": "operationId" }
+        }),
+    );
+    assert_eq!(
+        keys(&files, "hooks/readA.ts"),
+        ["[{ operationId: 'readA' }] as const;"]
+    );
+    assert_eq!(
+        keys(&files, "hooks/readA_2.ts"),
+        ["[{ operationId: 'readA_2' }] as const;"]
+    );
+}
+
+#[test]
+fn a_key_format_for_a_group_that_is_off_is_reported() {
+    assert_eq!(
+        warnings(
+            PETSTORE,
+            json!({ "mutation": false, "mutationKey": { "prefix": "app" } })
+        )
+        .into_iter()
+        .filter(|warning| warning.contains("mutationKey"))
+        .collect::<Vec<_>>(),
+        ["plugins.reactQuery.mutationKey is ignored, since plugins.reactQuery.mutation is `false`"]
+    );
+}
+
+#[test]
+fn a_bad_key_format_is_a_config_error_naming_the_option() {
+    let check = |options: serde_json::Value| {
+        let cfg =
+            config(json!({ "plugins": { "ts": true, "client": true, "reactQuery": options } }));
+        ReactQueryPlugin
+            .check_options(&cfg)
+            .unwrap_err()
+            .to_string()
+    };
+    let cases = [
+        (
+            json!({ "queryKey": { "preset": "path" } }),
+            "plugins.reactQuery.queryKey.preset: unknown variant `path`, expected `url` or `operationId`",
+        ),
+        (
+            json!({ "queryKey": { "prefix": "" } }),
+            "plugins.reactQuery.queryKey.prefix is empty",
+        ),
+        (
+            json!({ "queryKey": { "prefix": [] } }),
+            "plugins.reactQuery.queryKey.prefix is an empty list, but it holds the entries every key starts with",
+        ),
+        (
+            json!({ "queryKey": { "prefix": ["a", { "b": 1 }] } }),
+            "plugins.reactQuery.queryKey.prefix: a key prefix is a string, a number or a boolean, or a list of them",
+        ),
+        (
+            json!({ "queryKey": { "prefix": ["a", "{operationId}"] } }),
+            "plugins.reactQuery.queryKey.prefix[1] is a placeholder, which only plugins.reactQuery.queryKey.template can hold",
+        ),
+        (
+            json!({ "mutationKey": { "template": ["v2"] } }),
+            "plugins.reactQuery.mutationKey.template must hold `{default}` exactly once, since it stands for what tells one call from another, but it holds it 0 times",
+        ),
+        (
+            json!({ "queryKey": { "template": ["{default}", "{default}"] } }),
+            "plugins.reactQuery.queryKey.template must hold `{default}` exactly once, since it stands for what tells one call from another, but it holds it 2 times",
+        ),
+        (
+            json!({ "queryKey": { "template": ["{default}", "{tag}"] } }),
+            "plugins.reactQuery.queryKey.template[1]: `{tag}` is not a key placeholder (`{default}`, `{operationId}`)",
+        ),
+        (
+            json!({ "queryKey": { "template": ["{default}", "v2-{operationId}"] } }),
+            "plugins.reactQuery.queryKey.template[1] is `v2-{operationId}`, but `{operationId}` is replaced only when it is a whole entry",
+        ),
+        (
+            json!({ "queryKey": { "template": ["{default}", null] } }),
+            "plugins.reactQuery.queryKey.template[1]: a key entry is a string, a number or a boolean",
+        ),
+    ];
+    for (options, message) in cases {
+        assert_eq!(check(options), format!("config: {message}"));
+    }
 }
 
 #[test]

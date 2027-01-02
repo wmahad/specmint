@@ -1,4 +1,5 @@
 mod infinite;
+mod keys;
 mod page_type;
 
 use indexmap::IndexMap;
@@ -21,6 +22,7 @@ use specmint_plugin_ts::{
 
 use infinite::PagingInput;
 pub use infinite::{Infinite, InfiniteOptions, InfiniteSetting, Paging, ParamPath};
+pub use keys::{KeyEntry, KeyFormat, KeyOptions, KeyPrefix, KeyPreset};
 use page_type::Types;
 
 const DEFAULT_QUERY_METHODS: [&str; 1] = ["GET"];
@@ -187,6 +189,8 @@ pub struct HookSettings {
     pub suspense: bool,
     pub infinite: Option<Infinite>,
     pub return_type: HookReturnType,
+    pub query_key: KeyFormat,
+    pub mutation_key: KeyFormat,
 }
 
 impl HookSettings {
@@ -216,6 +220,8 @@ impl HookSettings {
             suspense: false,
             infinite: None,
             return_type: HookReturnType::Data,
+            query_key: KeyFormat::default(),
+            mutation_key: KeyFormat::default(),
         })
     }
 
@@ -227,6 +233,19 @@ impl HookSettings {
         self.suspense = suspense.is_on();
         self.infinite = Infinite::from_setting(self.plugin, infinite)?;
         Ok(self)
+    }
+
+    pub fn with_keys(mut self, query: &KeyOptions, mutation: &KeyOptions) -> Result<Self> {
+        self.query_key = KeyFormat::from_options(self.plugin, "queryKey", query)?;
+        self.mutation_key = KeyFormat::from_options(self.plugin, "mutationKey", mutation)?;
+        Ok(self)
+    }
+
+    fn key_format(&self, kind: HookKind) -> &KeyFormat {
+        match kind {
+            HookKind::Query => &self.query_key,
+            HookKind::Mutation => &self.mutation_key,
+        }
     }
 
     pub fn with_return_type(mut self, return_type: HookReturnType) -> Self {
@@ -382,6 +401,8 @@ pub struct HookOperation<'t, 'a> {
     pub local_types: LocalOperationTypes,
     types_namespace: Option<String>,
     key_holds_bigint: bool,
+    key_format: KeyFormat,
+    key_id: String,
 }
 
 impl HookOperation<'_, '_> {
@@ -575,7 +596,7 @@ impl HookOperation<'_, '_> {
                 part.to_string()
             }
         };
-        let mut first = vec![format!("url: {}", quote(&self.key_url()))];
+        let mut first = vec![self.key_format.source(&self.key_url(), &self.key_id)];
         if self.has_parameters(ParameterLocation::Path) {
             first.push(format!("params: {}", keyed("options.path")));
         }
@@ -601,9 +622,9 @@ impl HookOperation<'_, '_> {
             String::new()
         };
         format!(
-            "export const {} = ({parameters}) => [{}] as const;\n\nexport type {} = ReturnType<typeof {}>;\n",
+            "export const {} = ({parameters}) => {} as const;\n\nexport type {} = ReturnType<typeof {}>;\n",
             names.key,
-            entries.join(", "),
+            self.key_format.array(&self.key_id, &entries),
             names.key_type,
             names.key
         )
@@ -648,9 +669,9 @@ impl HookOperation<'_, '_> {
 
     pub fn mutation_key_helper(&self) -> String {
         format!(
-            "export const {} = () => [{{ url: {} }}] as const;\n",
+            "export const {} = () => {} as const;\n",
             self.names.mutation.key,
-            quote(&self.key_url())
+            key_base(&self.key_format, &self.key_url(), &self.key_id)
         )
     }
 
@@ -670,6 +691,11 @@ impl HookOperation<'_, '_> {
             call
         }
     }
+}
+
+fn key_base(format: &KeyFormat, url: &str, operation_id: &str) -> String {
+    let first = format!("{{ {} }}", format.source(url, operation_id));
+    format.array(operation_id, &[first])
 }
 
 fn key_url(path: &str) -> String {
@@ -818,6 +844,8 @@ impl<'a> HookCore<'a> {
                 client_function: functions.declared(self.naming, index, &operation.operation_id),
                 options_required: options_required(operation),
                 key_holds_bigint: kind == HookKind::Query && self.key_holds_bigint(operation),
+                key_format: self.settings.key_format(kind).clone(),
+                key_id: self.key_id(index, operation),
                 names: HookNames::new(
                     &operation.operation_id,
                     &self.naming.dedupe(&self.settings.slot(index)),
@@ -843,6 +871,11 @@ impl<'a> HookCore<'a> {
             out.push(operation);
         }
         Ok(out)
+    }
+
+    fn key_id(&self, index: usize, operation: &OperationNode) -> String {
+        let dedupe = self.naming.dedupe(&self.settings.slot(index));
+        format!("{}{dedupe}", operation.operation_id)
     }
 
     fn key_holds_bigint(&self, operation: &OperationNode) -> bool {
@@ -894,6 +927,7 @@ impl<'a> HookCore<'a> {
             })
             .collect();
         warnings.extend(self.shared_keys());
+        warnings.extend(self.unused_keys());
         if self.settings.suspense && !hooks {
             warnings.push(format!(
                 "plugins.{plugin}.suspense needs plugins.{plugin}.hooks, since suspense queries are read through hooks, so {plugin} writes no suspense hooks; switch on hooks"
@@ -953,30 +987,71 @@ impl<'a> HookCore<'a> {
         warnings
     }
 
-    fn shared_keys(&self) -> Vec<String> {
+    fn unused_keys(&self) -> Vec<String> {
         let plugin = self.settings.plugin;
-        let mut keys: Vec<(String, Vec<&str>)> = Vec::new();
-        for operation in self.operations {
+        let settings = &self.settings;
+        [
+            ("query", settings.query.is_none(), &settings.query_key),
+            (
+                "mutation",
+                settings.mutation.is_none(),
+                &settings.mutation_key,
+            ),
+        ]
+        .into_iter()
+        .filter(|(_, off, format)| *off && **format != KeyFormat::default())
+        .map(|(group, _, _)| {
+            format!(
+                "plugins.{plugin}.{group}Key is ignored, since plugins.{plugin}.{group} is `false`"
+            )
+        })
+        .collect()
+    }
+
+    fn shared_keys(&self) -> Vec<String> {
+        struct Shared<'o> {
+            key: String,
+            url: String,
+            operation_id: String,
+            ids: Vec<&'o str>,
+        }
+        let plugin = self.settings.plugin;
+        let format = &self.settings.query_key;
+        let mut keys: Vec<Shared<'_>> = Vec::new();
+        for (index, operation) in self.operations.iter().enumerate() {
             let Ok((HookKind::Query, _)) = classify(&self.settings, operation) else {
                 continue;
             };
             let url = key_url(&operation.code_path());
-            match keys.iter_mut().find(|(seen, _)| *seen == url) {
-                Some((_, ids)) => ids.push(&operation.operation_id),
-                None => keys.push((url, vec![&operation.operation_id])),
+            let operation_id = self.key_id(index, operation);
+            let key = key_base(format, &url, &operation_id);
+            match keys.iter_mut().find(|seen| seen.key == key) {
+                Some(seen) => seen.ids.push(&operation.operation_id),
+                None => keys.push(Shared {
+                    key,
+                    url,
+                    operation_id,
+                    ids: vec![&operation.operation_id],
+                }),
             }
         }
         keys.into_iter()
-            .filter_map(|(url, mut ids)| {
-                let last = ids.pop()?;
-                if ids.is_empty() {
+            .filter_map(|mut shared| {
+                let last = shared.ids.pop()?;
+                if shared.ids.is_empty() {
                     return None;
                 }
-                Some(format!(
-                    "{} and {last} have the same {plugin} query key for {}, since keys carry no method, so they can share one cache entry",
-                    ids.join(", "),
-                    quote(&url)
-                ))
+                let ids = shared.ids.join(", ");
+                Some(match format.preset {
+                    KeyPreset::Url => format!(
+                        "{ids} and {last} have the same {plugin} query key for {}, since keys carry no method, so they can share one cache entry; set plugins.{plugin}.queryKey.preset to `operationId` to keep them apart",
+                        quote(&shared.url)
+                    ),
+                    KeyPreset::OperationId => format!(
+                        "{ids} and {last} have the same {plugin} query key for the operation id {}, so they can share one cache entry; give each operation an operationId of its own",
+                        quote(&shared.operation_id)
+                    ),
+                })
             })
             .collect()
     }

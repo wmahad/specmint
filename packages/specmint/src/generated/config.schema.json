@@ -1237,6 +1237,12 @@
         "mutation": {
           "$ref": "#/$defs/MethodGroupSetting"
         },
+        "queryKey": {
+          "$ref": "#/$defs/KeyOptions"
+        },
+        "mutationKey": {
+          "$ref": "#/$defs/KeyOptions"
+        },
         "suspense": {
           "$ref": "#/$defs/SuspenseSetting"
         },
@@ -1272,6 +1278,57 @@
           "type": "string"
         }
       }
+    },
+    "KeyOptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "preset": {
+          "$ref": "#/$defs/KeyPreset"
+        },
+        "prefix": {
+          "$ref": "#/$defs/KeyPrefix"
+        },
+        "template": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/KeyEntry"
+          }
+        }
+      }
+    },
+    "KeyPreset": {
+      "type": "string",
+      "enum": [
+        "url",
+        "operationId"
+      ]
+    },
+    "KeyPrefix": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/KeyEntry"
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/KeyEntry"
+          }
+        }
+      ]
+    },
+    "KeyEntry": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "boolean"
+        }
+      ]
     },
     "SuspenseSetting": {
       "anyOf": [
