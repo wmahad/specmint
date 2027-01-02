@@ -7,3 +7,5 @@ A plugin's `output.path` can be absolute: imports and barrels are now the ones t
 A `ts`, `zod`, `faker` or `msw` `output.path` that does not end in `.ts` or `.mts` is now a config error naming the option and the value. A path without an extension, such as `a/types`, wrote a file its importers could not find.
 
 Imports of an `.mts` file resolve with every `output.extension`: with `.ts` they are written `./types.mts` instead of `./types.mts.ts`, and with `.js` `./types.mjs` instead of `./types.mts.js`. With the default extension they stay `./types.mts`. A relative zod `importPath` ending in `.mts` or `.mjs` follows the same rule.
+
+A root barrel (`output.barrel`) now re-exports `.mts` files like `.ts` ones. Before, it left them out without a warning.

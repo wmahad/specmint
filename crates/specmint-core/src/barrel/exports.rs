@@ -343,6 +343,12 @@ impl Resolver {
             }
         }
         let joined = parts.join("/");
+        if let Some(bare) = joined
+            .strip_suffix(".mts")
+            .or_else(|| joined.strip_suffix(".mjs"))
+        {
+            return Some(format!("{bare}.mts")).filter(|path| self.files.contains_key(path));
+        }
         let bare = joined
             .strip_suffix(".ts")
             .or_else(|| joined.strip_suffix(".js"))
@@ -602,13 +608,18 @@ mod tests {
         let files = [
             (
                 "index.ts",
-                "export * from './a.ts';\nexport * from './sub/index.js';\nexport * as Sub from './sub';\n",
+                "export * from './a.ts';\nexport * from './sub/index.js';\nexport * as Sub from './sub';\nexport * from './c.mts';\nexport * from './d.mjs';\n",
             ),
+            ("c.mts", "export const c = 1;\n"),
+            ("d.mts", "export const d = 1;\n"),
             ("a.ts", "export const a = 1;\n"),
             ("sub/index.ts", "export * from './b';\n"),
             ("sub/b.ts", "export type B = 1;\nexport default 1;\n"),
         ];
-        assert_eq!(names(&files, "index.ts"), [v("Sub"), v("a"), t("B")]);
+        assert_eq!(
+            names(&files, "index.ts"),
+            [v("Sub"), v("a"), t("B"), v("c"), v("d")]
+        );
     }
 
     #[test]

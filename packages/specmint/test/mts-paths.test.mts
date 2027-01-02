@@ -51,6 +51,14 @@ const cases: { name: string; moved: string[]; imported: string[]; options?: Reco
   { name: "every plugin, with inline operations and Zod Mini,", moved: everything, imported: everyImport, options: { ...inline, ...mini } },
 ];
 
+function typeCheck(root: string, resolution: string, files: string[]) {
+  return spawnSync(
+    tsc,
+    ["--noEmit", "--strict", "--module", resolution === "bundler" ? "esnext" : resolution, "--moduleResolution", resolution, "--target", "es2023", "--lib", "es2023,dom,dom.iterable", "--allowImportingTsExtensions", "--verbatimModuleSyntax", "--skipLibCheck", "--types", "", "--pretty", "false", ...files],
+    { cwd: root, encoding: "utf8" },
+  );
+}
+
 for (const [index, { extension, ending, resolutions }] of settings.entries()) {
   for (const [number, { name, moved, imported, options, contains }] of cases.entries()) {
     test(`${name} at .mts with the import extension ${extension ?? "unset"} writes imports that resolve`, () => {
@@ -87,11 +95,62 @@ for (const [index, { extension, ending, resolutions }] of settings.entries()) {
       );
       assert.deepEqual([...new Set(specifiers)].sort(), imported.map((file) => `${file}${ending}`));
       for (const resolution of resolutions) {
-        const checked = spawnSync(
-          tsc,
-          ["--noEmit", "--strict", "--module", resolution === "bundler" ? "esnext" : resolution, "--moduleResolution", resolution, "--target", "es2023", "--lib", "es2023,dom,dom.iterable", "--allowImportingTsExtensions", "--verbatimModuleSyntax", "--skipLibCheck", "--types", "", "--pretty", "false", ...files],
-          { cwd: root, encoding: "utf8" },
-        );
+        const checked = typeCheck(root, resolution, files);
+        assert.equal(checked.stdout + checked.stderr, "", resolution);
+      }
+    });
+  }
+}
+
+const barrels: { name: string; type: string; client?: object; lists: RegExp }[] = [
+  { name: "a named root barrel", type: "named", lists: /export type \{ .*Tree.* \} from '\.\/types\.m/ },
+  { name: "an all root barrel", type: "all", lists: /export \* from '\.\/types\.m/ },
+  { name: "a root barrel over nested client barrels", type: "named", client: { type: "all", nested: true }, lists: /export \{ .*getTree.* \} from '\.\/api\/clients\/index/ },
+  { name: "a root barrel over client namespaces", type: "all", client: { type: "named", namespace: true }, lists: /export \* from '\.\/api\/clients\/index/ },
+];
+
+for (const [index, { extension, ending, resolutions }] of settings.entries()) {
+  for (const [number, { name, type, client, lists }] of barrels.entries()) {
+    test(`${name} exports .mts files with the import extension ${extension ?? "unset"}`, () => {
+      const root = path.join(dir, `barrel-${index}-${number}`);
+      mkdirSync(root);
+      writeFileSync(
+        path.join(root, "specmint.config.json"),
+        JSON.stringify({
+          input: "../spec.yaml",
+          output: { path: "gen", defaultBanner: false, barrel: { type }, ...(extension && { extension: { ".ts": extension } }) },
+          plugins: {
+            ts: { output: { path: "types.mts" } },
+            zod: { output: { path: "zod.mts" } },
+            faker: { output: { path: "factories.mts" } },
+            msw: { output: { path: "handlers.mts" }, parser: "faker" },
+            client: client ? { output: { path: "api/clients", barrel: client } } : true,
+          },
+        }),
+      );
+      const generated = spawnSync(process.execPath, [cli, "--force"], { cwd: root, encoding: "utf8" });
+      assert.equal(generated.status, 0, generated.stderr);
+      const barrel = readFileSync(path.join(root, "gen", "index.ts"), "utf8");
+      assert.match(barrel, lists);
+      for (const file of ["types", "zod", "factories", "handlers"]) {
+        assert.ok(barrel.includes(`'./${file}${ending}'`), `${file}: ${barrel}`);
+      }
+      const app = path.join(root, "app.ts");
+      writeFileSync(
+        app,
+        [
+          `import { createTree, getTree, getTreeHandler, treeSchema, type Tree } from './gen/index${extension ?? ""}';`,
+          "export const tree: Tree = createTree();",
+          "export const parsed: Tree = treeSchema.parse(tree);",
+          "export const handler = getTreeHandler();",
+          "export const answer = async (): Promise<Tree> => (await getTree()).data;",
+          "// @ts-expect-error",
+          "export const wrong: Tree = 1;",
+          "",
+        ].join("\n"),
+      );
+      for (const resolution of resolutions) {
+        const checked = typeCheck(root, resolution, [app]);
         assert.equal(checked.stdout + checked.stderr, "", resolution);
       }
     });

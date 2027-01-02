@@ -535,7 +535,9 @@ pub fn namespace_name(folder: &str) -> String {
 }
 
 fn is_module(path: &str) -> bool {
-    path.ends_with(".ts") && !path.ends_with(".d.ts")
+    [(".ts", ".d.ts"), (".mts", ".d.mts")]
+        .iter()
+        .any(|(module, declaration)| path.ends_with(module) && !path.ends_with(declaration))
 }
 
 fn placed(config: &Config, path: &std::path::Path) -> String {
