@@ -203,11 +203,10 @@ const quiet = [
   "{ anyOf: [ { description: d } ] }",
   "{ anyOf: [ { minimum: 3 } ] }",
   "{ oneOf: [ { minimum: 3 }, { maximum: 1 } ] }",
-];
-const quietButWrittenAsAnObject = [
   "{ required: [a] }",
   "{ additionalProperties: true }",
   "{ additionalProperties: false }",
+  "{ additionalProperties: { type: string } }",
   "{ anyOf: [ { required: [a] }, { required: [b] } ] }",
 ];
 const clashing = [
@@ -215,11 +214,10 @@ const clashing = [
   "{ type: object, required: [a] }",
   "{ type: object, additionalProperties: true }",
   "{ properties: { a: { type: string } } }",
-  "{ additionalProperties: { type: string } }",
 ];
 
 test("only a member that names a type or a shape can clash with the value of the others", async () => {
-  const others = [...quiet, ...quietButWrittenAsAnObject, ...clashing];
+  const others = [...quiet, ...clashing];
   const members = kinds.flatMap(([kind, schema, fits]) =>
     others.flatMap((other, index) => {
       const named = { kind: ref(`${kind}Kind`), other: ref(`Other${index}`) };
