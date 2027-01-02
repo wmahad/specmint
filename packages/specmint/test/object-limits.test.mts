@@ -24,7 +24,7 @@ const cases: [name: string, schema: string, type: string, accepted: unknown[], r
   ["FullTree", `{ allOf: [ ${ref("Tree")}, { required: [kids] } ] }`, "Tree & { kids: Tree[]; }", [{ kids: [{}] }], [{}]],
   ["ExtraReq", `{ allOf: [ ${objectA}, { required: [a], additionalProperties: { type: string } } ] }`, "{ a: string; [key: string]: string; }", [{ a: "x", b: "y" }], [{}, { a: "x", b: 1 }]],
   ["RefExtra", `{ allOf: [ ${ref("Cat")}, ${ref("Texts")} ] }`, "Cat & Texts", [{ b: "x" }], [{ b: 1 }]],
-  ["NestedReq", `{ allOf: [ ${ref("Pet")}, { allOf: [ { required: [name] }, { description: d } ] } ] }`, "Pet & { name: string; }", [named], [pet]],
+  ["NestedReq", `{ allOf: [ ${ref("Pet")}, { allOf: [ { required: [name] }, { description: d } ] } ] }`, "Pet & { name: string; [key: string]: unknown; }", [named], [pet]],
   ["TextReq", "{ allOf: [ { type: string, minLength: 2 }, { required: [a] } ] }", "string", ["xx"], ["x", {}]],
   ["TextRefReq", `{ allOf: [ { type: string }, ${ref("Req")} ] }`, "string", ["x"], [{}]],
   ["IntegerExtra", "{ allOf: [ { additionalProperties: { type: string } }, { type: integer } ] }", "number", [1], [{}]],
