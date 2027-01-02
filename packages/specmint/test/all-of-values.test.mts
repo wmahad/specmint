@@ -296,6 +296,8 @@ components:
   }
   const steps = Array.from({ length: 20 }, () => factories.createSteps() / 0.6);
   assert.ok(steps.every((count) => Math.abs(count - Math.round(count)) < 1e-6), `${steps}`);
+  for (const value of [0, 0.6, 1.2, 1.8, 6]) assert.ok(schemas.stepsSchema.safeParse(value).success, `${value}`);
+  for (const value of [0.1, 0.2, 0.3, 0.4, 0.9, 1]) assert.ok(!schemas.stepsSchema.safeParse(value).success, `${value}`);
   assert.deepEqual(failures, []);
 });
 
