@@ -227,6 +227,15 @@ pub fn faker_expr(
                 .iter()
                 .filter(|item| combined.is_none() || adds_to_an_object(item, schemas))
                 .filter(|item| !typed_extras || !is_reference_to_any_object(item, schemas))
+                .filter(|item| {
+                    map_value(item, schemas).is_none_or(|value| {
+                        items
+                            .iter()
+                            .filter(|other| !matches!(other, SchemaNode::Ref { .. }))
+                            .filter_map(|other| map_value(other, schemas))
+                            .all(|other| other == value)
+                    })
+                })
                 .collect();
             object_expr(&members, naming, schemas, ctx)
         }
@@ -241,6 +250,21 @@ pub fn faker_expr(
             ..
         } => faker_union_expr(items, discriminator.as_ref(), naming, schemas, ctx),
         SchemaNode::Unknown { .. } => ctx.values.unknown_value().into(),
+    }
+}
+
+fn map_value<'a>(schema: &'a SchemaNode, schemas: &'a SchemaMap) -> Option<&'a SchemaNode> {
+    let schema = match schema {
+        SchemaNode::Ref { name } => schemas.get(resolve_ref_name(name, schemas))?,
+        schema => schema,
+    };
+    match schema {
+        SchemaNode::Object {
+            properties,
+            additional_properties: Some(value),
+            ..
+        } if properties.is_empty() => Some(value),
+        _ => None,
     }
 }
 

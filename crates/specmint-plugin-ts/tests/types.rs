@@ -943,3 +943,84 @@ components:
         "{types}"
     );
 }
+
+const RECURSIVE_MAPS: &str = r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths:
+  /map:
+    get:
+      operationId: getMap
+      responses:
+        "200":
+          description: ok
+          content: { application/json: { schema: { type: object, additionalProperties: { $ref: "#/components/schemas/Map" } } } }
+components:
+  schemas:
+    Map: { type: object, additionalProperties: { $ref: "#/components/schemas/Map" } }
+    A: { type: object, additionalProperties: { $ref: "#/components/schemas/Alias" } }
+    Alias: { $ref: "#/components/schemas/B" }
+    B: { type: object, nullable: true, additionalProperties: { $ref: "#/components/schemas/A" } }
+    Union:
+      oneOf:
+        - { type: object, additionalProperties: { type: string } }
+        - { type: object, additionalProperties: { $ref: "#/components/schemas/Union" } }
+    All:
+      allOf:
+        - { $ref: "#/components/schemas/Texts" }
+        - { type: object, additionalProperties: { $ref: "#/components/schemas/All" } }
+    Nested: { type: object, additionalProperties: { type: object, additionalProperties: { $ref: "#/components/schemas/Nested" } } }
+    Texts: { type: object, additionalProperties: { type: string } }
+    Maps: { type: object, additionalProperties: { $ref: "#/components/schemas/Map" } }
+    Lists: { type: object, additionalProperties: { type: array, items: { $ref: "#/components/schemas/Lists" } } }
+    Tree: { type: object, properties: { kids: { type: object, additionalProperties: { $ref: "#/components/schemas/Tree" } } } }
+    Merged:
+      allOf:
+        - { type: object, properties: { a: { type: string } } }
+        - { type: object, additionalProperties: { $ref: "#/components/schemas/MergedMap" } }
+    MergedMap: { type: object, additionalProperties: { $ref: "#/components/schemas/Merged" } }
+"##;
+
+#[test]
+fn a_map_that_closes_a_cycle_is_an_index_signature_and_every_other_map_a_record() {
+    let types = one_file(
+        &TsPlugin,
+        &spec(RECURSIVE_MAPS),
+        &config(json!({ "plugins": { "ts": true } })),
+    );
+    for line in [
+        "export type Map = { [key: string]: Map };",
+        "export type A = { [key: string]: Alias };",
+        "export type B = { [key: string]: A } | null;",
+        "export type Union = Record<string, string> | { [key: string]: Union };",
+        "export type All = Texts & { [key: string]: All };",
+        "export type Nested = { [key: string]: { [key: string]: Nested } };",
+        "export type Texts = Record<string, string>;",
+        "export type Maps = Record<string, Map>;",
+        "export type Lists = Record<string, Lists[]>;",
+        "  kids?: Record<string, Tree>;",
+        "export type MergedMap = Record<string, Merged>;",
+        "export type GetMapStatus200 = Record<string, Map>;",
+    ] {
+        assert!(types.contains(line), "{line}\n{types}");
+    }
+}
+
+#[test]
+fn a_map_written_as_an_interface_breaks_the_cycle_for_the_others() {
+    let types = one_file(
+        &TsPlugin,
+        &spec(RECURSIVE_MAPS),
+        &config(
+            json!({ "plugins": { "ts": { "syntaxType": "interface", "arrayType": "generic" } } }),
+        ),
+    );
+    for line in [
+        "export interface Map {\n  [key: string]: Map;\n}",
+        "export type B = Record<string, A> | null;",
+        "export type Union = Record<string, string> | { [key: string]: Union };",
+        "  [key: string]: Array<Lists>;",
+    ] {
+        assert!(types.contains(line), "{line}\n{types}");
+    }
+}

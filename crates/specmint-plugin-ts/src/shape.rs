@@ -9,11 +9,23 @@ pub enum TsType {
     Keyword(&'static str),
     Literal(EnumValue),
     Member(Box<EnumMember>),
-    Reference { printed: String, target: String },
-    Declared { printed: String, ty: Box<TsType> },
+    Reference {
+        printed: String,
+        target: String,
+    },
+    Declared {
+        printed: String,
+        ty: Box<TsType>,
+    },
     Nullable(Box<TsType>),
-    Array { items: Box<TsType>, form: ArrayForm },
-    Record(Box<TsType>),
+    Array {
+        items: Box<TsType>,
+        form: ArrayForm,
+    },
+    Record {
+        value: Box<TsType>,
+        form: RecordForm,
+    },
     Object(Box<ObjectType>),
     Union(Vec<TsType>),
     Intersection(Vec<(TsType, bool)>),
@@ -25,6 +37,12 @@ pub enum ArrayForm {
     Generic,
     Suffix,
     Grouped,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordForm {
+    Generic,
+    IndexSignature,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -83,7 +101,13 @@ impl TsType {
                     ArrayForm::Grouped => format!("({items})[]"),
                 }
             }
-            Self::Record(value) => format!("Record<string, {}>", value.print(optional)),
+            Self::Record { value, form } => {
+                let value = value.print(optional);
+                match form {
+                    RecordForm::Generic => format!("Record<string, {value}>"),
+                    RecordForm::IndexSignature => format!("{{ [key: string]: {value} }}"),
+                }
+            }
             Self::Object(object) => object.print(optional),
             Self::Union(types) => types
                 .iter()

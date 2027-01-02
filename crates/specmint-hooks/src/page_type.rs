@@ -308,7 +308,7 @@ impl<'s> Types<'s> {
             TsType::Keyword(_) => "of an unknown type",
             TsType::Literal(_) | TsType::Member(_) => "an enum",
             TsType::Array { .. } => "an array",
-            TsType::Record(_) | TsType::Object(_) | TsType::Tagged(_) => "an object",
+            TsType::Record { .. } | TsType::Object(_) | TsType::Tagged(_) => "an object",
             TsType::Nullable(inner) | TsType::Declared { ty: inner, .. } => {
                 self.describe_at(inner, described)
             }
@@ -445,14 +445,14 @@ impl<'s> Types<'s> {
         match (source, target) {
             (TsType::Intersection(parts), _) => {
                 let indexed = match target {
-                    TsType::Record(_) => true,
+                    TsType::Record { .. } => true,
                     TsType::Object(wanted) => wanted.index.is_some(),
                     _ => false,
                 };
                 let merged = self.merged(parts);
                 let whole = merged.as_ref().is_some_and(|merged| match target {
                     TsType::Object(wanted) => self.objects(merged, wanted, differ),
-                    TsType::Record(value) => self.object_to_record(merged, value, differ),
+                    TsType::Record { value, .. } => self.object_to_record(merged, value, differ),
                     _ => false,
                 });
                 if whole {
@@ -463,7 +463,7 @@ impl<'s> Types<'s> {
                 }
                 let holds_map = || {
                     self.any_of(source, &mut HashSet::new(), &|ty| {
-                        matches!(ty, TsType::Record(_))
+                        matches!(ty, TsType::Record { .. })
                     })
                 };
                 if !indexed
@@ -512,10 +512,10 @@ impl<'s> Types<'s> {
             (TsType::Array { items: left, .. }, TsType::Array { items: right, .. }) => {
                 self.assignable(left, right, NESTED, differ)
             }
-            (TsType::Record(left), TsType::Record(right)) => {
+            (TsType::Record { value: left, .. }, TsType::Record { value: right, .. }) => {
                 self.assignable(left, right, NESTED, differ)
             }
-            (TsType::Record(value), TsType::Object(object)) => {
+            (TsType::Record { value, .. }, TsType::Object(object)) => {
                 let absent = Site {
                     weak: false,
                     ..NESTED
@@ -528,7 +528,7 @@ impl<'s> Types<'s> {
                     .as_ref()
                     .is_none_or(|index| self.assignable(value, index, NESTED, differ))
             }
-            (TsType::Object(object), TsType::Record(value)) => {
+            (TsType::Object(object), TsType::Record { value, .. }) => {
                 self.object_to_record(object, value, differ)
             }
             (TsType::Object(own), TsType::Object(wanted)) => self.objects(own, wanted, differ),
@@ -626,7 +626,7 @@ impl<'s> Types<'s> {
             }
             TsType::Declared { ty, .. } => self.object_of(ty),
             TsType::Intersection(parts) => self.merged(parts),
-            TsType::Record(value) => Some(ObjectType {
+            TsType::Record { value, .. } => Some(ObjectType {
                 fields: Vec::new(),
                 index: Some(value.as_ref().clone()),
                 interface: false,
@@ -752,7 +752,7 @@ impl<'s> Types<'s> {
                     .iter()
                     .all(|value| self.accepts_at(value, items, settled))
             }),
-            TsType::Record(item) => value.as_object().is_some_and(|entries| {
+            TsType::Record { value: item, .. } => value.as_object().is_some_and(|entries| {
                 entries
                     .values()
                     .all(|value| self.accepts_at(value, item, settled))
@@ -830,7 +830,7 @@ impl<'s> Types<'s> {
                 found.insert(key, leaf.clone());
                 leaf
             }
-            TsType::Record(value) => self.walk(value, rest, found),
+            TsType::Record { value, .. } => self.walk(value, rest, found),
             TsType::Object(object) => {
                 match object.fields.iter().find(|field| &field.name == first) {
                     Some(field) => self.walk(&field.ty, rest, found),
