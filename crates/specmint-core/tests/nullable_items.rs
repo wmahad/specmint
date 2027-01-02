@@ -44,7 +44,7 @@ fn enum_note(location: &str) -> String {
 
 fn all_of_note(location: &str) -> String {
     format!(
-        "array items allow `null` through every `allOf` member, so the array can hold `null` entries; if the array itself can be null, make the array nullable instead (at {location})"
+        "array items allow `null` through their `allOf`, so the array can hold `null` entries; if the array itself can be null, make the array nullable instead (at {location})"
     )
 }
 
