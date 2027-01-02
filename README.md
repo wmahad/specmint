@@ -18,7 +18,7 @@ Create `specmint.config.ts`:
 import { defineConfig } from "specmint/config";
 
 export default defineConfig({
-  input: "./openapi.yaml",
+  input: "https://example.com/openapi.json",
   output: { path: "./src/gen" },
   plugins: {
     ts: true,
@@ -29,11 +29,13 @@ export default defineConfig({
 });
 ```
 
+`input` is a URL, a file path, a file in a git repository, or the spec itself ([all forms](https://github.com/wmahad/specmint/blob/main/docs/config.md#input)).
+
 Then run:
 
 ```bash
 pnpm specmint          # or npx specmint, yarn specmint
-pnpm specmint --watch  # generate again when the config or spec changes
+pnpm specmint --watch  # generate again when the config or a local spec changes
 ```
 
 And call your API:
