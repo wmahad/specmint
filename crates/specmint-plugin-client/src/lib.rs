@@ -1,4 +1,5 @@
 mod revive;
+mod sdk;
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -9,8 +10,8 @@ use serde::Deserialize;
 
 use specmint::adapter::{
     ApiKeyLocation, BodyEncoding, EnumValue, MediaContent, MediaType, OperationNode,
-    ParameterLocation, ParameterNode, PrimitiveKind, SchemaMap, SchemaNode, SecurityScheme,
-    SecuritySchemes, operation_location,
+    ParameterLocation, ParameterNode, ParsedSpec, PrimitiveKind, SchemaMap, SchemaNode,
+    SecurityScheme, SecuritySchemes, operation_location,
 };
 use specmint::barrel::BarrelFolder;
 use specmint::config::{
@@ -25,6 +26,8 @@ use specmint::plugin::{ActiveDependency, OutputFile, Plugin, PluginContext};
 use specmint::write::{file_in, import_between, import_specifier, path_between};
 
 use revive::{OperationReviver, REVIVERS_FILE, REVIVERS_IMPORT, Revivers};
+use sdk::{RootMember, SdkClass, TagGroup, render_class, render_root, tag_groups};
+pub use sdk::{SdkMode, SdkNaming, SdkOptions};
 use specmint_plugin_ts::{
     LocalOperationTypes, OperationTypeNames, OperationTypes, TsOptions, blob_schema_names,
     recursive_read_only_types, shared_binary_types,
@@ -169,12 +172,11 @@ fn reserved_names(options: &ClientOptions) -> Vec<&'static str> {
     match options.runtime() {
         ClientRuntime::Bundled(transport) => barrel_runtime_exports(transport).collect(),
         ClientRuntime::Custom(_) => {
-            let imports = options.return_type.runtime_imports();
+            let imports = options.runtime_imports();
             imports
                 .types
-                .iter()
+                .into_iter()
                 .chain(imports.values)
-                .copied()
                 .chain(options.validator.response.then_some(VALIDATION_ERROR))
                 .collect()
         }
@@ -203,8 +205,8 @@ fn exported_names(declaration: &'static str) -> Vec<&'static str> {
 }
 
 struct RuntimeImports {
-    types: &'static [&'static str],
-    values: &'static [&'static str],
+    types: Vec<&'static str>,
+    values: Vec<&'static str>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, JsonSchema)]
@@ -222,19 +224,23 @@ impl ClientReturnType {
     }
 
     fn runtime_imports(self) -> RuntimeImports {
-        match self {
-            Self::Full => RuntimeImports {
-                types: &["Options", "RequestResult", "Unwrappable"],
-                values: &["client", "resolveThrowOnError", "withUnwrap"],
-            },
-            Self::Data => RuntimeImports {
-                types: &["Options", "UnwrappedResult"],
-                values: &["client", "resolveThrowOnError", "unwrapResult"],
-            },
-            Self::Plain => RuntimeImports {
-                types: &["Options", "RequestResult"],
-                values: &["client", "resolveThrowOnError"],
-            },
+        let (types, values): (&[&str], &[&str]) = match self {
+            Self::Full => (
+                &["Options", "RequestResult", "Unwrappable"],
+                &["client", "resolveThrowOnError", "withUnwrap"],
+            ),
+            Self::Data => (
+                &["Options", "UnwrappedResult"],
+                &["client", "resolveThrowOnError", "unwrapResult"],
+            ),
+            Self::Plain => (
+                &["Options", "RequestResult"],
+                &["client", "resolveThrowOnError"],
+            ),
+        };
+        RuntimeImports {
+            types: types.to_vec(),
+            values: values.to_vec(),
         }
     }
 }
@@ -260,6 +266,8 @@ pub struct ClientOptions {
     pub naming: AffixNamingPatch,
     #[serde(default)]
     pub overrides: Vec<AffixOverride>,
+    #[serde(default)]
+    pub sdk: Option<SdkOptions>,
 }
 
 impl Default for ClientOptions {
@@ -274,6 +282,7 @@ impl Default for ClientOptions {
             import_path: None,
             naming: AffixNamingPatch::default(),
             overrides: Vec::new(),
+            sdk: None,
         }
     }
 }
@@ -426,9 +435,16 @@ fn file_types<'t>(types: &'t OperationTypeNames<'_>) -> Vec<(&'t str, Slot)> {
 impl ClientOptions {
     pub fn from_config(config: &Config) -> Result<Self> {
         let options: Self = config.plugins.section_or_default(ClientPlugin.name())?;
-        if options.output.path.ends_with(".ts") {
+        if options.output.path.ends_with(".ts") && !options.writes_one_file() {
+            let (holds, fix) = match &options.sdk {
+                Some(_) => (
+                    "class",
+                    "; set plugins.client.sdk.mode to \"flat\" for one file",
+                ),
+                None => ("operation", ""),
+            };
             return Err(Error::config(format!(
-                "plugins.client.output.path is a directory, one file per operation goes in it, but it is `{}`",
+                "plugins.client.output.path is a directory, one file per {holds} goes in it, but it is `{}`{fix}",
                 options.output.path
             )));
         }
@@ -449,7 +465,31 @@ impl ClientOptions {
                 ));
             }
         }
+        if let Some(sdk) = &options.sdk {
+            let taken: Vec<&str> = reserved_names(&options)
+                .into_iter()
+                .chain(sdk::GLOBALS)
+                .collect();
+            sdk.check(&taken, !options.writes_one_file())?;
+        }
         Ok(options)
+    }
+
+    fn writes_one_file(&self) -> bool {
+        self.output.path.ends_with(".ts")
+            && self
+                .sdk
+                .as_ref()
+                .is_some_and(|sdk| sdk.mode == SdkMode::Flat)
+    }
+
+    fn runtime_imports(&self) -> RuntimeImports {
+        let mut imports = self.return_type.runtime_imports();
+        if self.sdk.is_some() {
+            imports.types.splice(0..0, sdk::CLASS_TYPES);
+            imports.values[0] = sdk::CREATE_CLIENT;
+        }
+        imports
     }
 
     pub fn runtime(&self) -> ClientRuntime<'_> {
@@ -457,6 +497,11 @@ impl ClientOptions {
             Some(import_path) => ClientRuntime::Custom(import_path),
             None => ClientRuntime::Bundled(self.transport()),
         }
+    }
+
+    fn has_default_config(&self, spec: &ParsedSpec) -> bool {
+        matches!(self.runtime(), ClientRuntime::Bundled(_))
+            && (self.base_url.is_some() || spec.base_url.is_some())
     }
 
     fn transport(&self) -> ClientTransport {
@@ -488,8 +533,136 @@ impl ClientOptions {
     }
 
     pub fn file(&self, name: &str) -> String {
+        if self.writes_one_file() {
+            let folder = self.output.path.rsplit_once('/');
+            return file_in(folder.map_or("", |(folder, _)| folder), name);
+        }
         file_in(&self.output.path, name)
     }
+
+    fn class_file(&self, class: &SdkClass) -> String {
+        if self.writes_one_file() {
+            self.output.path.clone()
+        } else {
+            self.file(&format!("{}.ts", class.stem))
+        }
+    }
+
+    fn files<'t, 'a>(
+        &self,
+        naming: &Naming,
+        operation_types: &'t OperationTypes<'a>,
+    ) -> Result<Vec<ClientFile<'t, 'a>>> {
+        let names = self.function_names()?;
+        let operations =
+            generated_operations(operation_types).map(|(index, types)| FileOperation {
+                index,
+                types,
+                name: names.declared(naming, index, &types.operation().operation_id),
+            });
+        let Some(sdk) = &self.sdk else {
+            return Ok(operations
+                .map(|operation| ClientFile {
+                    path: self.file(&format!("{}.ts", operation.name)),
+                    class: None,
+                    operations: vec![operation],
+                })
+                .collect());
+        };
+        if let (SdkMode::Flat, Some(root)) = (sdk.mode, sdk.root()) {
+            return Ok(vec![ClientFile {
+                path: self.class_file(&root),
+                class: Some(root),
+                operations: operations.collect(),
+            }]);
+        }
+        let tagged = operations.map(|operation| {
+            let tag = operation.types.operation().tags.first();
+            (operation, tag.map(String::as_str))
+        });
+        Ok(tag_groups(sdk, tagged)
+            .into_iter()
+            .map(|(group, operations)| {
+                let class = group.class(sdk, naming);
+                ClientFile {
+                    path: self.class_file(&class),
+                    class: Some(class),
+                    operations,
+                }
+            })
+            .collect())
+    }
+
+    fn sdk_root(&self, naming: &Naming, spec: &ParsedSpec) -> Option<SdkRoot> {
+        let sdk = self.sdk.as_ref()?;
+        if sdk.mode == SdkMode::Flat {
+            return None;
+        }
+        let class = sdk.root()?;
+        let members = sdk_groups(sdk, spec)
+            .into_iter()
+            .map(|(group, _)| {
+                let slot = group.property_slot();
+                SdkMember {
+                    property: sdk.property(group.tag(), &naming.dedupe(&slot)),
+                    slot,
+                    class: group.class(sdk, naming),
+                }
+            })
+            .collect();
+        Some(SdkRoot {
+            path: self.class_file(&class),
+            class,
+            members,
+        })
+    }
+}
+
+struct ClientFile<'t, 'a> {
+    path: String,
+    class: Option<SdkClass>,
+    operations: Vec<FileOperation<'t, 'a>>,
+}
+
+struct FileOperation<'t, 'a> {
+    index: usize,
+    types: &'t OperationTypeNames<'a>,
+    name: String,
+}
+
+impl ClientFile<'_, '_> {
+    fn types(&self) -> Vec<(&str, Slot)> {
+        self.operations
+            .iter()
+            .flat_map(|operation| file_types(operation.types))
+            .collect()
+    }
+}
+
+struct SdkRoot {
+    path: String,
+    class: SdkClass,
+    members: Vec<SdkMember>,
+}
+
+struct SdkMember {
+    property: String,
+    slot: Slot,
+    class: SdkClass,
+}
+
+fn sdk_groups<'a>(
+    sdk: &SdkOptions,
+    spec: &'a ParsedSpec,
+) -> Vec<(TagGroup<'a>, Vec<&'a OperationNode>)> {
+    let operations = spec
+        .operations
+        .iter()
+        .filter(|operation| !cannot_be_fetched(operation));
+    tag_groups(
+        sdk,
+        operations.map(|operation| (operation, operation.tags.first().map(String::as_str))),
+    )
 }
 
 fn is_relative(specifier: &str) -> bool {
@@ -585,7 +758,7 @@ fn has_encoder(content: &MediaContent, schemas: &SchemaMap) -> bool {
     }
 }
 
-fn form_media_types(spec: &specmint::adapter::ParsedSpec) -> Vec<&'static FormMediaType> {
+fn form_media_types(spec: &ParsedSpec) -> Vec<&'static FormMediaType> {
     FORM_MEDIA_TYPES
         .iter()
         .filter(|form| {
@@ -644,6 +817,9 @@ impl Plugin for ClientPlugin {
         if config.adapter.type_mapping().revives() {
             files.push(PathBuf::from(runtime_file(REVIVERS_FILE)));
         }
+        if let Some(root) = options.sdk.as_ref().and_then(SdkOptions::root) {
+            files.push(PathBuf::from(options.class_file(&root)));
+        }
         Ok(files)
     }
 
@@ -655,20 +831,24 @@ impl Plugin for ClientPlugin {
                 ClientRuntime::Bundled(_) => vec![runtime_file("client.ts")],
                 ClientRuntime::Custom(_) => Vec::new(),
             },
+            single_file: options.writes_one_file(),
             ..BarrelFolder::new(options.file(""))
         }))
     }
 
     fn declared_names(&self, ctx: &PluginContext<'_>) -> Result<Vec<Declaration>> {
         let options = ClientOptions::from_config(ctx.config)?;
-        let names = options.function_names()?;
+        let in_folder = !options.writes_one_file();
         let barrel = Scope::File(options.file("index.ts"));
         let file_names = Scope::FileNames(options.file(""));
-        let mut declarations = vec![Declaration::new(
-            file_names.clone(),
-            BARREL_NAME,
-            Slot::Reserved,
-        )];
+        let mut declarations = Vec::new();
+        if in_folder {
+            declarations.push(Declaration::new(
+                file_names.clone(),
+                BARREL_NAME,
+                Slot::Reserved,
+            ));
+        }
         declarations.extend(
             reserved_names(&options)
                 .into_iter()
@@ -678,14 +858,73 @@ impl Plugin for ClientPlugin {
         let operation_types = OperationTypes::new(ctx.naming, ctx.spec)
             .in_namespace(ts.type_namespace(|| Ok(Vec::new()))?);
         let validation = Validation::new(ctx, &options, &operation_types)?;
-        for (index, types) in generated_operations(&operation_types) {
-            let name = names.declared(ctx.naming, index, &types.operation().operation_id);
-            let slot = function_slot(index);
-            let file = Scope::File(options.file(&format!("{name}.ts")));
-            declarations.push(Declaration::new(barrel.clone(), &name, slot.clone()));
-            declarations.push(Declaration::new(file_names.clone(), &name, slot.clone()));
-            declarations.push(Declaration::new(file.clone(), &name, slot));
-            let used = file_types(types);
+        let declare_class =
+            |declarations: &mut Vec<Declaration>, class: &SdkClass, file: &Scope| {
+                let slot = &class.slot;
+                declarations.push(Declaration::new(barrel.clone(), &class.name, slot.clone()));
+                declarations.push(Declaration::new(file.clone(), &class.name, slot.clone()));
+                if in_folder {
+                    declarations.push(Declaration::new(
+                        file_names.clone(),
+                        &class.stem,
+                        slot.clone(),
+                    ));
+                }
+            };
+        if let Some(root) = options.sdk_root(ctx.naming, ctx.spec) {
+            let file = Scope::File(root.path.clone());
+            let members = Scope::Members(root.path);
+            declare_class(&mut declarations, &root.class, &file);
+            declarations.push(Declaration::new(
+                members.clone(),
+                sdk::MEMBERS[0],
+                Slot::Reserved,
+            ));
+            for member in root.members {
+                declarations.push(Declaration::new(
+                    file.clone(),
+                    member.class.name,
+                    member.class.slot,
+                ));
+                declarations.push(Declaration::new(
+                    members.clone(),
+                    member.property,
+                    member.slot,
+                ));
+            }
+        }
+        for client_file in options.files(ctx.naming, &operation_types)? {
+            let file = Scope::File(client_file.path.clone());
+            if let Some(class) = &client_file.class {
+                declare_class(&mut declarations, class, &file);
+                let members = Scope::Members(client_file.path.clone());
+                let imports = options.runtime_imports();
+                let own = imports.types.into_iter().chain(imports.values);
+                declarations.extend(
+                    own.chain(sdk::GLOBALS)
+                        .chain([sdk::DEFAULT_CONFIG, VALIDATION_ERROR])
+                        .map(|name| Declaration::new(file.clone(), name, Slot::Reserved)),
+                );
+                declarations.extend(
+                    sdk::MEMBERS
+                        .map(|name| Declaration::new(members.clone(), name, Slot::Reserved)),
+                );
+                for operation in &client_file.operations {
+                    declarations.push(Declaration::new(
+                        members.clone(),
+                        &operation.name,
+                        function_slot(operation.index),
+                    ));
+                }
+            } else {
+                for FileOperation { index, name, .. } in &client_file.operations {
+                    let slot = function_slot(*index);
+                    declarations.push(Declaration::new(barrel.clone(), name, slot.clone()));
+                    declarations.push(Declaration::new(file_names.clone(), name, slot.clone()));
+                    declarations.push(Declaration::new(file.clone(), name, slot));
+                }
+            }
+            let used = client_file.types();
             let local = ts.local_operation_types(
                 ctx.naming,
                 ctx.spec,
@@ -700,9 +939,12 @@ impl Plugin for ClientPlugin {
                 declarations.push(Declaration::new(file.clone(), type_name, type_slot));
             }
             if let Some(validation) = &validation {
+                let mut imports: IndexSet<String> = IndexSet::new();
+                for operation in &client_file.operations {
+                    imports.extend(validation.imports(operation.index));
+                }
                 declarations.extend(
-                    validation
-                        .imports(index)
+                    imports
                         .into_iter()
                         .map(|name| Declaration::new(file.clone(), name, Slot::Reserved)),
                 );
@@ -728,6 +970,19 @@ impl Plugin for ClientPlugin {
             warnings.push(format!(
                 "adapter.server picks {server}, which nothing uses, because plugins.client.importPath replaces the runtime it is written into; set the base URL in {import_path} instead"
             ));
+        }
+        if let Some(sdk) = options.sdk.as_ref().filter(|sdk| sdk.mode == SdkMode::Tag) {
+            for (group, _) in sdk_groups(sdk, ctx.spec) {
+                if let [first, rest @ ..] = group.tags.as_slice()
+                    && !rest.is_empty()
+                {
+                    warnings.push(format!(
+                        "the tags {first} and {} both name the class {}, so the client puts their operations in that one class",
+                        rest.join(", "),
+                        group.class(sdk, ctx.naming).name
+                    ));
+                }
+            }
         }
         let mapping = ctx.config.adapter.type_mapping();
         if mapping.revives() {
@@ -817,46 +1072,79 @@ impl Plugin for ClientPlugin {
 
         let ts = TsOptions::from_config(ctx.config)?;
         let ts_file = ts.output.path.clone();
-        let names = options.function_names()?;
         let operation_types = OperationTypes::new(ctx.naming, ctx.spec)
             .in_namespace(ts.type_namespace(|| self.declared_names(ctx))?);
         let validation = Validation::new(ctx, &options, &operation_types)?;
-        for (position, types) in generated_operations(&operation_types) {
-            let name = names.declared(ctx.naming, position, &types.operation().operation_id);
-            let file = options.file(&format!("{name}.ts"));
-            let local = ts.local_operation_types(
-                ctx.naming,
-                ctx.spec,
-                &operation_types,
-                file_types(types).iter().map(|(name, _)| *name),
-            )?;
-            let contents = render_operation(
-                types,
-                &OperationRender {
-                    name: &name,
-                    runtime: &options.runtime_import(output, &file),
-                    ts_file: &import_between(output, &file, &ts_file),
-                    return_type: options.return_type,
-                    throw_on_error_default: options.throw_on_error_default,
-                    schemes: &ctx.spec.security_schemes,
-                    local: &local,
+        for client_file in options.files(ctx.naming, &operation_types)? {
+            let file = &client_file.path;
+            let used = client_file.types();
+            let render = FileRender {
+                runtime: options.runtime_import(output, file),
+                imports: options.runtime_imports(),
+                ts_file: import_between(output, file, &ts_file),
+                zod_file: validation
+                    .as_ref()
+                    .map(|validation| import_between(output, file, &validation.file)),
+                revivers_file: import_between(output, file, &runtime_file(REVIVERS_FILE)),
+                config_file: (client_file.class.is_some()
+                    && !client_file.operations.is_empty()
+                    && options.has_default_config(ctx.spec))
+                .then(|| import_between(output, file, &runtime_file("config.ts"))),
+                return_type: options.return_type,
+                throw_on_error_default: options.throw_on_error_default,
+                schemes: &ctx.spec.security_schemes,
+                local: ts.local_operation_types(
+                    ctx.naming,
+                    ctx.spec,
+                    &operation_types,
+                    used.iter().map(|(name, _)| *name),
+                )?,
+                used,
+            };
+            let operations: Vec<OperationRender<'_, '_>> = client_file
+                .operations
+                .iter()
+                .map(|operation| OperationRender {
+                    name: &operation.name,
+                    types: operation.types,
                     revive: revivers.as_ref().and_then(|revivers| {
-                        let revive = revivers
-                            .operation_reviver(types.operation(), &format!("{REVIVERS_IMPORT}."))?;
-                        Some(ReviveImport {
-                            module: import_between(output, &file, &runtime_file(REVIVERS_FILE)),
-                            revive,
-                        })
+                        revivers.operation_reviver(
+                            operation.types.operation(),
+                            &format!("{REVIVERS_IMPORT}."),
+                        )
                     }),
-                    validation: validation.as_ref().map(|validation| OperationValidation {
-                        file: import_between(output, &file, &validation.file),
-                        validators: validation.validators(position),
-                    }),
-                },
-            );
+                    validators: validation
+                        .as_ref()
+                        .map(|validation| validation.validators(operation.index))
+                        .filter(|validators| !validators.entries.is_empty()),
+                })
+                .collect();
+            let contents = match &client_file.class {
+                Some(class) => render.class(&class.name, &operations),
+                None => render.functions(&operations),
+            };
             files.push(OutputFile {
                 relative_path: PathBuf::from(file),
                 contents,
+            });
+        }
+        if let Some(root) = options.sdk_root(ctx.naming, ctx.spec) {
+            let members: Vec<RootMember> = root
+                .members
+                .into_iter()
+                .map(|member| RootMember {
+                    property: member.property,
+                    module: import_between(output, &root.path, &options.class_file(&member.class)),
+                    class: member.class.name,
+                })
+                .collect();
+            files.push(OutputFile {
+                contents: render_root(
+                    &root.class.name,
+                    &options.runtime_import(output, &root.path),
+                    &members,
+                ),
+                relative_path: PathBuf::from(root.path),
             });
         }
         if let Some(revivers) = &revivers {
@@ -873,7 +1161,7 @@ fn runtime_files(
     output: &OutputConfig,
     options: &ClientOptions,
     transport: ClientTransport,
-    spec: &specmint::adapter::ParsedSpec,
+    spec: &ParsedSpec,
 ) -> Vec<OutputFile> {
     let extension = output.extension.ts.as_str();
     let forms = form_media_types(spec);
@@ -1432,26 +1720,25 @@ struct Variant {
     closing: &'static str,
 }
 
-struct OperationRender<'a> {
-    name: &'a str,
-    runtime: &'a str,
-    ts_file: &'a str,
+struct FileRender<'a> {
+    runtime: String,
+    imports: RuntimeImports,
+    ts_file: String,
+    zod_file: Option<String>,
+    revivers_file: String,
+    config_file: Option<String>,
     return_type: ClientReturnType,
     throw_on_error_default: bool,
     schemes: &'a SecuritySchemes,
-    local: &'a LocalOperationTypes,
-    revive: Option<ReviveImport>,
-    validation: Option<OperationValidation>,
+    local: LocalOperationTypes,
+    used: Vec<(&'a str, Slot)>,
 }
 
-struct ReviveImport {
-    module: String,
-    revive: OperationReviver,
-}
-
-struct OperationValidation {
-    file: String,
-    validators: Validators,
+struct OperationRender<'r, 'a> {
+    name: &'r str,
+    types: &'r OperationTypeNames<'a>,
+    revive: Option<OperationReviver>,
+    validators: Option<Validators>,
 }
 
 #[derive(Default)]
@@ -1567,21 +1854,106 @@ impl<'a> Validation<'a> {
     }
 }
 
-fn render_operation(types: &OperationTypeNames<'_>, render: &OperationRender<'_>) -> String {
+impl FileRender<'_> {
+    fn functions(&self, operations: &[OperationRender<'_, '_>]) -> String {
+        let mut out = self.header(operations);
+        for operation in operations {
+            out.push_str("export function ");
+            out.push_str(&render_call(self, operation, "client"));
+        }
+        out
+    }
+
+    fn class(&self, name: &str, operations: &[OperationRender<'_, '_>]) -> String {
+        if operations.is_empty() {
+            return format!(
+                "import type {{ {} }} from {};\n\n{}",
+                sdk::CLASS_TYPES[0],
+                quote(&self.runtime),
+                render_class(name, false, &[])
+            );
+        }
+        let methods: Vec<String> = operations
+            .iter()
+            .map(|operation| render_call(self, operation, "this.client"))
+            .collect();
+        format!(
+            "{}{}",
+            self.header(operations),
+            render_class(name, self.config_file.is_some(), &methods)
+        )
+    }
+
+    fn header(&self, operations: &[OperationRender<'_, '_>]) -> String {
+        let mut out = String::new();
+        let validators = || operations.iter().filter_map(|op| op.validators.as_ref());
+        let mut runtime_types = self.imports.types.clone();
+        if validators().any(|validators| validators.responses) {
+            runtime_types.push(VALIDATION_ERROR);
+        }
+        let mut import = |names: &str, from: &str| {
+            let _ = writeln!(out, "import {names} from {};", quote(from));
+        };
+        import(
+            &format!("type {{ {} }}", runtime_types.join(", ")),
+            &self.runtime,
+        );
+        let type_imports: IndexSet<String> = self
+            .local
+            .imports(self.used.iter().cloned())
+            .map(|(name, _)| name)
+            .collect();
+        if !type_imports.is_empty() {
+            let names = Vec::from_iter(type_imports).join(", ");
+            import(&format!("type {{ {names} }}"), &self.ts_file);
+        }
+        if let Some(namespace) = self.local.namespace(self.used.iter().cloned()) {
+            import(&format!("type * as {namespace}"), &self.ts_file);
+        }
+        let mut schemas: Vec<&str> = validators()
+            .flat_map(|validators| &validators.imports)
+            .map(String::as_str)
+            .collect();
+        schemas.sort_unstable();
+        schemas.dedup();
+        if let (false, Some(zod_file)) = (schemas.is_empty(), &self.zod_file) {
+            import(&format!("{{ {} }}", schemas.join(", ")), zod_file);
+        }
+        import(
+            &format!("{{ {} }}", self.imports.values.join(", ")),
+            &self.runtime,
+        );
+        if let Some(config_file) = &self.config_file {
+            import(&format!("{{ {} }}", sdk::DEFAULT_CONFIG), config_file);
+        }
+        if operations
+            .iter()
+            .any(|operation| operation.revive.is_some())
+        {
+            import(&format!("* as {REVIVERS_IMPORT}"), &self.revivers_file);
+        }
+        out.push('\n');
+        out.push_str(&self.local.source);
+        out
+    }
+}
+
+fn render_call(
+    render: &FileRender<'_>,
+    rendered: &OperationRender<'_, '_>,
+    default_client: &str,
+) -> String {
+    let types = rendered.types;
     let operation = types.operation();
     let options_type = types.options();
-    let name = render.name;
+    let name = rendered.name;
     let fallback = render.throw_on_error_default;
     let default = if options_required(operation) {
         ""
     } else {
         " = {}"
     };
-    let validators = render
-        .validation
-        .as_ref()
-        .map(|validation| &validation.validators)
-        .filter(|validators| !validators.entries.is_empty());
+    let validators = rendered.validators.as_ref();
     let checks_responses = validators.is_some_and(|validators| validators.responses);
     let type_arguments = result_type_arguments(types, "ThrowOnError", checks_responses);
     let result = format!("RequestResult<{type_arguments}>");
@@ -1614,60 +1986,7 @@ fn render_operation(types: &OperationTypeNames<'_>, render: &OperationRender<'_>
     };
 
     let mut out = String::new();
-    let imports = render.return_type.runtime_imports();
-    let mut runtime_types = imports.types.to_vec();
-    if checks_responses {
-        runtime_types.push(VALIDATION_ERROR);
-    }
-    let _ = writeln!(
-        out,
-        "import type {{ {} }} from {};",
-        runtime_types.join(", "),
-        quote(render.runtime)
-    );
-    let type_imports: IndexSet<String> = render
-        .local
-        .imports(file_types(types))
-        .map(|(name, _)| name)
-        .collect();
-    if !type_imports.is_empty() {
-        let _ = writeln!(
-            out,
-            "import type {{ {} }} from {};",
-            Vec::from_iter(type_imports).join(", "),
-            quote(render.ts_file)
-        );
-    }
-    if let Some(namespace) = render.local.namespace(file_types(types)) {
-        let _ = writeln!(
-            out,
-            "import type * as {namespace} from {};",
-            quote(render.ts_file)
-        );
-    }
-    if let (Some(validators), Some(validation)) = (validators, &render.validation) {
-        let _ = writeln!(
-            out,
-            "import {{ {} }} from {};",
-            validators.imports.join(", "),
-            quote(&validation.file)
-        );
-    }
-    let _ = writeln!(
-        out,
-        "import {{ {} }} from {};",
-        imports.values.join(", "),
-        quote(render.runtime)
-    );
-    if let Some(ReviveImport { module, .. }) = &render.revive {
-        let _ = writeln!(out, "import * as {REVIVERS_IMPORT} from {};", quote(module));
-    }
-    out.push('\n');
-    out.push_str(&render.local.source);
-    let _ = writeln!(
-        out,
-        "export function {name}<ThrowOnError extends boolean = {fallback}>("
-    );
+    let _ = writeln!(out, "{name}<ThrowOnError extends boolean = {fallback}>(");
     let _ = writeln!(
         out,
         "  options: Options<{options_type}, ThrowOnError>{default},"
@@ -1675,7 +1994,7 @@ fn render_operation(types: &OperationTypeNames<'_>, render: &OperationRender<'_>
     let _ = writeln!(out, "): {} {{", variant.return_type);
     let _ = writeln!(
         out,
-        "  const {{ client: apiClient = client, ...config }} = options;"
+        "  const {{ client: apiClient = {default_client}, ...config }} = options;"
     );
     out.push_str(&variant.opening);
     let mut fields = vec![
@@ -1706,7 +2025,7 @@ fn render_operation(types: &OperationTypeNames<'_>, render: &OperationRender<'_>
     if let Some(styles) = styles(&operation.parameters, &encodings) {
         fields.push(format!("styles: {styles}"));
     }
-    if let Some(ReviveImport { revive, .. }) = &render.revive {
+    if let Some(revive) = &rendered.revive {
         fields.push(format!("revive: {}", revive.reviver));
         if revive.exact {
             fields.push(format!("parseJson: {REVIVERS_IMPORT}.parseExact"));

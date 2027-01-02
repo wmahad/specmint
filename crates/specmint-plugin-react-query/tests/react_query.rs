@@ -731,6 +731,21 @@ fn a_full_return_type_with_a_data_client_is_a_config_error() {
 }
 
 #[test]
+fn hooks_with_client_classes_are_a_config_error_that_names_the_fixes() {
+    let with = |hooks: bool| {
+        config(json!({ "plugins": { "ts": true, "client": { "sdk": {} }, "reactQuery": hooks } }))
+    };
+    assert_eq!(
+        ReactQueryPlugin
+            .check_options(&with(true))
+            .unwrap_err()
+            .to_string(),
+        "config: plugins.reactQuery calls the client's functions, which plugins.client.sdk replaces with classes. Remove plugins.client.sdk or switch reactQuery off; to have both, write them from two named configs."
+    );
+    ReactQueryPlugin.check_options(&with(false)).unwrap();
+}
+
+#[test]
 fn a_falsy_body_stays_in_the_query_key() {
     let files = generate(METHODS, json!({ "query": { "methods": ["GET", "POST"] } }));
     assert!(

@@ -1167,6 +1167,9 @@
           "items": {
             "$ref": "#/$defs/AffixOverride"
           }
+        },
+        "sdk": {
+          "$ref": "#/$defs/SdkOptions"
         }
       }
     },
@@ -1219,6 +1222,43 @@
         "fetch",
         "axios"
       ]
+    },
+    "SdkOptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/SdkMode"
+        },
+        "name": {
+          "type": "string"
+        },
+        "naming": {
+          "$ref": "#/$defs/SdkNaming"
+        }
+      }
+    },
+    "SdkMode": {
+      "type": "string",
+      "enum": [
+        "tag",
+        "flat"
+      ]
+    },
+    "SdkNaming": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "className": {
+          "$ref": "#/$defs/AffixNamingPatch"
+        },
+        "groupName": {
+          "$ref": "#/$defs/AffixNamingPatch"
+        },
+        "propertyName": {
+          "$ref": "#/$defs/AffixNamingPatch"
+        }
+      }
     },
     "ReactQueryOptions": {
       "type": "object",

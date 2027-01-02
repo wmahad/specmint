@@ -175,6 +175,25 @@ URL inputs use ETag caching under `.cache/openapi/`. Auth via
 the config and the specmint version are unchanged and every plugin's files are
 still there as the last run left them (`--force` overrides).
 
+### Client classes
+
+```ts
+client: { sdk: { name: "petStore" } }
+```
+
+```ts
+const api = new PetStore({ baseURL: "https://api.example.com", auth: token });
+const { data } = await api.pet.getPetById({ path: { petId: 1 } });
+```
+
+`sdk` replaces the client functions with classes, one per tag plus the root class `name` asks for. Every instance has its own config. reactQuery needs the functions, so the two together are a config error.
+
+| `sdk` option | |
+| --- | --- |
+| `mode` | `"tag"` (default) or `"flat"`, one class with every operation |
+| `name` | the root class in `tag` mode, the class itself in `flat` mode |
+| `naming` | `{ case, prefix, suffix }` for `className`, `groupName` (default suffix `Client`) and `propertyName` |
+
 ### Axios and your own client
 
 ```ts
@@ -290,6 +309,7 @@ Leave out the exports your config doesn't use:
 | `RequestResult` | `returnType: "plain"` |
 | `ValidationError` | `validator` checking responses |
 | `ResponseErrorOf`, `UnwrappedResult` | reactQuery |
+| `createClient(config)`, `ClientConfig`, `ClientInstance` | `sdk`, in place of `client` |
 
 - `Options<TData, ThrowOnError>` is what a caller passes. The functions read `client`, `throwOnError`, `security`, `contentType`, `styles` and `validators` from it, and reactQuery passes `signal`; `ThrowOnError` defaults to `true`. Any field you add reaches `client`.
 - `client` gets those fields with `method`, `url` (its `{param}` placeholders unfilled) and `serverURL`, and applying them is up to it. The example ignores `security`, `styles`, `validators`, cookies and bodies or responses that aren't JSON.

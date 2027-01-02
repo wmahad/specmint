@@ -93,6 +93,19 @@
   },
   {
     "plugins": {
+      "ts": true,
+      "client": {
+        "sdk": {
+          "mode": "flat",
+          "name": "petStore"
+        }
+      },
+      "reactQuery": false
+    },
+    "error": null
+  },
+  {
+    "plugins": {
       "faker": true
     },
     "error": "plugin[faker]: needs the `ts` plugin, which is off. Switch on `ts`."
@@ -238,5 +251,15 @@
       }
     },
     "error": "config: plugins.reactQuery.returnType `full` needs the client's whole result, but plugins.client.returnType is `data`, which resolves to the body alone. Set plugins.client.returnType to `full` or `plain`, or plugins.reactQuery.returnType to `data`."
+  },
+  {
+    "plugins": {
+      "ts": true,
+      "client": {
+        "sdk": {}
+      },
+      "reactQuery": true
+    },
+    "error": "config: plugins.reactQuery calls the client's functions, which plugins.client.sdk replaces with classes. Remove plugins.client.sdk or switch reactQuery off; to have both, write them from two named configs."
   }
 ]

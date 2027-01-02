@@ -49,8 +49,16 @@ A generated MSW request handler that answers one operation with the data a test 
 _Avoid_: mock, stub, route
 
 **Client**:
-The generated functions that call the API, one per operation, with typed parameters and typed results, plus the small runtime they send requests through, unless a custom client takes the runtime's place.
-_Avoid_: SDK, API wrapper, fetcher
+The generated functions that call the API, one per operation, with typed parameters and typed results, plus the small runtime they send requests through, unless a custom client takes the runtime's place. With the client's `sdk` option the functions are methods of SDK classes instead.
+_Avoid_: API wrapper, fetcher
+
+**SDK class**:
+A generated class whose methods call the API, written in place of the client functions: one per operation tag, or one with every operation. Each instance builds its own client from the config it is given.
+_Avoid_: service, controller, API class
+
+**Root class**:
+The SDK class that holds one instance of each tag's class as a property, all made from one config.
+_Avoid_: facade, entry point
 
 **Transport**:
 The part of the client's runtime that sends a request over the network and hands back the response, fetch by default or axios, set by `transport`.
@@ -91,6 +99,10 @@ _Avoid_: validator, predicate, checker
 **Filter**:
 An `include` or `exclude` entry, `{ type, pattern }`, that picks which operations and schemas every plugin generates.
 _Avoid_: rule, selector, match
+
+**Operation tag**:
+A name in an operation's `tags` list, which groups operations in the spec. Written "tag" where only operations are meant.
+_Avoid_: group, category
 
 **Tag**:
 The value of a union's discriminator property that picks one member, from the discriminator's mapping or the member's schema name.

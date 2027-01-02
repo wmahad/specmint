@@ -12,7 +12,7 @@ use specmint::plugin::{OutputFile, Plugin, PluginContext};
 use specmint::write::import_between;
 use specmint_hooks::{
     HookCore, HookKind, HookOperation, HookReturnType, HookSettings, InfiniteSetting,
-    MethodGroupSetting, QueryVariant, SuspenseSetting, check_return_type,
+    MethodGroupSetting, QueryVariant, SuspenseSetting, check_client_functions, check_return_type,
 };
 use specmint_plugin_client::ClientOptions;
 use specmint_plugin_ts::TsOptions;
@@ -151,11 +151,11 @@ impl Plugin for ReactQueryPlugin {
     fn check_options(&self, config: &Config) -> Result<()> {
         let options = ReactQueryOptions::from_config(config)?;
         options.settings()?;
-        check_return_type(
-            self.name(),
-            options.return_type,
-            ClientOptions::from_config(config)?.return_type,
-        )
+        let client = ClientOptions::from_config(config)?;
+        if config.plugins.is_on(self.name()) {
+            check_client_functions(self.name(), &client)?;
+        }
+        check_return_type(self.name(), options.return_type, client.return_type)
     }
 
     fn output_files(&self, config: &Config) -> Result<Vec<PathBuf>> {

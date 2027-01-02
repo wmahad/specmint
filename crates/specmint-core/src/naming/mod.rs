@@ -144,6 +144,7 @@ pub enum Slot {
     Reserved,
     Schema(String),
     Operation { index: usize, part: String },
+    OperationTag { tag: Option<String>, part: String },
 }
 
 impl Slot {
@@ -154,11 +155,18 @@ impl Slot {
         }
     }
 
+    pub fn operation_tag(tag: Option<&str>, part: impl Into<String>) -> Self {
+        Self::OperationTag {
+            tag: tag.map(str::to_string),
+            part: part.into(),
+        }
+    }
+
     fn rank(&self) -> u8 {
         match self {
             Self::Reserved => 0,
             Self::Schema(_) => 1,
-            Self::Operation { .. } => 2,
+            Self::Operation { .. } | Self::OperationTag { .. } => 2,
         }
     }
 }
@@ -168,13 +176,14 @@ pub enum Scope {
     SchemaIdentifiers,
     File(String),
     FileNames(String),
+    Members(String),
 }
 
 impl Scope {
     fn key(&self, name: &str) -> (Self, String) {
         let name = match self {
             Self::FileNames(_) => name.to_ascii_lowercase(),
-            Self::SchemaIdentifiers | Self::File(_) => name.to_string(),
+            Self::SchemaIdentifiers | Self::File(_) | Self::Members(_) => name.to_string(),
         };
         (self.clone(), name)
     }
@@ -369,6 +378,11 @@ impl Naming {
             Slot::Schema(name) => format!("components.schemas[{name:?}]"),
             Slot::Operation { index, .. } => operations
                 .get(*index)
+                .map(|op| operation_location(&op.path, &op.method))
+                .unwrap_or_default(),
+            Slot::OperationTag { tag, .. } => operations
+                .iter()
+                .find(|op| op.tags.first() == tag.as_ref())
                 .map(|op| operation_location(&op.path, &op.method))
                 .unwrap_or_default(),
             Slot::Reserved => String::new(),
@@ -579,6 +593,13 @@ fn origin(slot: &Slot, identifier: &str, operations: &[OperationNode]) -> String
                 .map(|op| op.operation_id.as_str())
                 .unwrap_or_default();
             format!("the {part} of operation `{id}`")
+        }
+        Slot::OperationTag {
+            tag: Some(tag),
+            part,
+        } => format!("the {part} of tag `{tag}`"),
+        Slot::OperationTag { tag: None, part } => {
+            format!("the {part} of the operations without a tag")
         }
     }
 }

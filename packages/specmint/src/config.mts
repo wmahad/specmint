@@ -72,6 +72,15 @@ type HookReturnTypeOf<P, Name extends string> = Name extends keyof P
 type FullNeedsClientResult<Plugin extends string> =
   `config: plugins.${Plugin}.returnType \`full\` needs the client's whole result, but plugins.client.returnType is \`data\`, which resolves to the body alone. Set plugins.client.returnType to \`full\` or \`plain\`, or plugins.${Plugin}.returnType to \`data\`.`;
 
+type ClientHasSdk<P> = "client" extends keyof P
+  ? P["client" & keyof P] extends { sdk: object }
+    ? true
+    : false
+  : false;
+
+type NeedsClientFunctions<Plugin extends string> =
+  `config: plugins.${Plugin} calls the client's functions, which plugins.client.sdk replaces with classes. Remove plugins.client.sdk or switch ${Plugin} off; to have both, write them from two named configs.`;
+
 type MswNeedsFaker =
   'plugin[msw]: needs the `faker` plugin, which is off. Switch on `faker`, or set plugins.msw.parser to "data".';
 
@@ -93,7 +102,9 @@ export type PluginDependencyError<C> =
                   ? NeedsClient<"reactQuery">
                   : [IsOn<P, "reactQuery">, HookReturnTypeOf<P, "reactQuery">, ClientReturnTypeOf<P>] extends [true, "full", "data"]
                     ? FullNeedsClientResult<"reactQuery">
-                  : never
+                    : [IsOn<P, "reactQuery">, ClientHasSdk<P>] extends [true, true]
+                      ? NeedsClientFunctions<"reactQuery">
+                      : never
     : never;
 
 type KnownPlugins = NonNullable<Config["plugins"]>;
