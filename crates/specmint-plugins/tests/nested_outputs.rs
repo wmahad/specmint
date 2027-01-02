@@ -218,8 +218,11 @@ fn a_file_in_another_plugins_folder_that_it_also_writes_is_an_error() {
 #[test]
 fn an_all_barrel_outside_the_output_folder_lists_the_client_runtime() {
     let all = specmint_plugins::builtin();
-    let all: Vec<&dyn specmint::plugin::Plugin> =
-        all.iter().map(|plugin| plugin.as_ref()).collect();
+    let on: Vec<&dyn specmint::plugin::Plugin> = all
+        .iter()
+        .map(|plugin| plugin.as_ref())
+        .filter(|plugin| ["ts", "client"].contains(&plugin.name()))
+        .collect();
     for path in ["../api", "/repo/api"] {
         let mut config = config(json!({ "plugins": {
             "ts": true,
@@ -227,7 +230,7 @@ fn an_all_barrel_outside_the_output_folder_lists_the_client_runtime() {
         } }));
         config.output.path = PathBuf::from(FOLDER);
         config.output.barrel = serde_json::from_value(json!({ "type": "named" })).unwrap();
-        let emitted = emitted(&all, &spec(RECURSIVE), &config, true).unwrap();
+        let emitted = emitted(&on, &spec(RECURSIVE), &config, true).unwrap();
         assert_eq!(emitted.warnings, Vec::<String>::new(), "{path}");
         let contents = |name: &str| {
             let file = emitted

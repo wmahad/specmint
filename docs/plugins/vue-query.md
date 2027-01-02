@@ -1,37 +1,38 @@
 # vueQuery
 
-Writes TanStack Query v5 key helpers, query and mutation factories and, with `hooks`, `useX` hooks for Vue. Needs the `ts` and `client` plugins, Vue 3.3 and `@tanstack/vue-query` 5.80 or later.
-
-| Option | Default | Note |
-| --- | --- | --- |
-| `output.path` | `"vue-hooks"` | A folder, one file per operation |
-| `hooks` | `false` | Adds `useGetPetById` and `useAddPet` |
-| `query` | `{ methods: ["GET"] }` | `false` writes no queries; `importPath` replaces `@tanstack/vue-query` |
-| `mutation` | `{ methods: ["POST", "PUT", "PATCH", "DELETE"] }` | As `query` |
-| `queryKey`, `mutationKey` | `{ preset: "url" }` | `preset`, `prefix` and `template` change the keys |
-| `infinite` | `false` | `{ queryParam, initialPageParam, nextParam, … }` adds infinite queries |
-| `customOptions` | none | `{ importPath, name }` of your hook for shared options |
-| `returnType` | `"data"` | `"full"` returns the client's whole result |
-
-There is no `suspense` option: await the `suspense()` function a query returns.
-
-## Reactive parameters
-
-Pass a ref or getter for `path`, `query`, `headers`, `cookies` or `body`, or one for all options. The query refetches when it changes.
+Writes TanStack Query keys and options for Vue into `vue-hooks/`, and hooks with `hooks: true`. Needs `ts`, `client`, and `vue` 3.3 and `@tanstack/vue-query` 5.80 or later in your project.
 
 ```ts
 const petId = ref(1);
-
-const { data, queryKey } = useGetPetById({ path: () => ({ petId: petId.value }) });
-const same = useQuery(getPetByIdQueryOptions(() => ({ path: { petId: petId.value } })));
+const { data } = useGetPetById({ path: () => ({ petId: petId.value }) });
 ```
 
-Key helpers take plain values:
+| Option | Default | |
+| --- | --- | --- |
+| `output` | `{ path: "vue-hooks" }` | |
+| `hooks` | `false` | Write `useGetPetById` and `useAddPet` |
+| `infinite` | `false` | See [Infinite queries](react-query.md#infinite-queries) |
+| `query`, `mutation` | `GET`; `POST`, `PUT`, `PATCH`, `DELETE` | `false`, or `{ methods, importPath }` |
+| `queryKey`, `mutationKey` | | See [Keys](react-query.md#keys) |
+| `customOptions` | | See [Shared options](react-query.md#shared-options) |
+| `returnType` | `"data"` | `"full"` resolves to `{ status, data, headers, ... }` |
+
+There is no `suspense`: await the `suspense()` function a query hook returns.
+
+## Reactive parameters
+
+`path`, `query`, `headers`, `cookies` and `body` each take a value, a ref or a getter, and so do the options as a whole. The query refetches when one changes.
 
 ```ts
-queryClient.invalidateQueries({ queryKey: getPetByIdQueryKey({ path: { petId: petId.value } }) });
+useQuery(getPetByIdQueryOptions(() => ({ path: { petId: petId.value } })));
 ```
+
+Key helpers take plain values: `getPetByIdQueryKey({ path: { petId: petId.value } })`. A hook's own `queryKey` is a computed ref.
 
 ## With reactQuery
 
-Both can be on. They export the same names, so leave one out of the root barrel with `output: { path: "vue-hooks", barrel: false }`.
+Both write the same names. If you use a root barrel, leave one out of it:
+
+```ts
+vueQuery: { output: { path: "vue-hooks", barrel: false } }
+```
