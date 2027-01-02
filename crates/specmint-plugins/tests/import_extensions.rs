@@ -117,6 +117,20 @@ fn a_ts_extension_replaces_the_extension_of_a_relative_zod_import_path() {
 }
 
 #[test]
+fn a_relative_zod_import_path_to_an_mts_file_follows_the_extension() {
+    for (output, import_path, written) in [
+        (json!({}), "./lib/zod.mts", "./lib/zod.mts"),
+        (ts(), "./lib/zod.mts", "./lib/zod.mts"),
+        (js(), "./lib/zod.mts", "./lib/zod.mjs"),
+        (ts(), "./lib/zod.mjs", "./lib/zod.mts"),
+        (json!({}), "./lib/zod.mjs", "./lib/zod.mjs"),
+    ] {
+        let files = generated_with_zod(output, json!({ "importPath": import_path }));
+        assert_eq!(relative_imports(&files, "zod.ts"), [written]);
+    }
+}
+
+#[test]
 fn an_empty_extension_writes_relative_imports_without_one() {
     let files = generated(json!({ "extension": { ".ts": "" } }));
 
