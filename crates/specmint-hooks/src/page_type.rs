@@ -2,7 +2,7 @@ use serde_json::Value;
 
 use specmint::adapter::EnumValue;
 use specmint_plugin_ts::{
-    EnumMember, ObjectField, ObjectType, SchemaTypeNames, TaggedType, TsType,
+    EnumMember, ObjectField, ObjectType, OptionalType, SchemaTypeNames, TaggedType, TsType,
 };
 
 const MAX_DEPTH: usize = 64;
@@ -73,6 +73,17 @@ fn tag_object(tagged: &TaggedType) -> TsType {
     }))
 }
 
+#[derive(Clone, Copy)]
+struct Site {
+    nested: bool,
+    weak: bool,
+}
+
+const NESTED: Site = Site {
+    nested: true,
+    weak: true,
+};
+
 pub(crate) struct Types<'s> {
     pub names: SchemaTypeNames<'s>,
 }
@@ -112,6 +123,20 @@ impl Types<'_> {
 
     pub fn holds_null(&self, ty: &TsType) -> bool {
         self.is_any(ty) || self.accepts_at(&Value::Null, ty, 0)
+    }
+
+    fn holds_undefined(&self, ty: &TsType) -> bool {
+        self.any_of(ty, 0, &|ty| {
+            matches!(ty, TsType::Keyword("undefined" | "unknown" | "any"))
+        })
+    }
+
+    fn has_question_token(&self, field: &ObjectField) -> bool {
+        field.optional && self.names.optional_type() != OptionalType::Undefined
+    }
+
+    fn admits_undefined(&self, field: &ObjectField) -> bool {
+        field.optional && self.names.optional_type() != OptionalType::QuestionToken
     }
 
     fn every(&self, ty: &TsType, depth: usize, test: &dyn Fn(&TsType) -> bool) -> bool {
@@ -210,14 +235,18 @@ impl Types<'_> {
     }
 
     pub fn fits(&self, source: &TsType, target: &TsType) -> bool {
-        self.assignable(source, target, false, &mut Vec::new())
+        let top = Site {
+            nested: false,
+            weak: true,
+        };
+        self.assignable(source, target, top, &mut Vec::new())
     }
 
     fn assignable(
         &self,
         source: &TsType,
         target: &TsType,
-        nested: bool,
+        site: Site,
         seen: &mut Vec<String>,
     ) -> bool {
         if seen.len() > MAX_DEPTH {
@@ -227,6 +256,7 @@ impl Types<'_> {
             || matches!(source, TsType::Keyword("never"))
             || self.is_any(source)
             || self.is_any(target)
+            || self.names.print(source) == self.names.print(target)
         {
             return true;
         }
@@ -234,20 +264,21 @@ impl Types<'_> {
             TsType::Union(types) => {
                 return types
                     .iter()
-                    .all(|ty| self.assignable(ty, target, nested, seen));
+                    .all(|ty| self.assignable(ty, target, site, seen));
             }
             TsType::Nullable(inner) => {
-                return (!nested || self.holds_null(target))
-                    && self.assignable(inner, target, nested, seen);
+                return (!site.nested || self.holds_null(target))
+                    && self.assignable(inner, target, site, seen);
             }
-            TsType::Keyword("null" | "undefined") => return !nested || self.holds_null(target),
-            TsType::Declared { ty, .. } => return self.assignable(ty, target, nested, seen),
+            TsType::Keyword("null") => return !site.nested || self.holds_null(target),
+            TsType::Keyword("undefined") => return !site.nested || self.holds_undefined(target),
+            TsType::Declared { ty, .. } => return self.assignable(ty, target, site, seen),
             TsType::Reference { target: name, .. } => {
                 if self.names_reference(target, name, 0) || seen.contains(name) {
                     return true;
                 }
                 seen.push(name.clone());
-                let fits = self.assignable(&self.declared(name), target, nested, seen);
+                let fits = self.assignable(&self.declared(name), target, site, seen);
                 seen.pop();
                 return fits;
             }
@@ -257,14 +288,14 @@ impl Types<'_> {
                     .map(|(ty, _)| ty)
                     .filter(|ty| !matches!(ty, TsType::Keyword("unknown")));
                 if let (Some(only), None) = (known.next(), known.next()) {
-                    return self.assignable(only, target, nested, seen);
+                    return self.assignable(only, target, site, seen);
                 }
             }
             _ => {}
         }
         match target {
             TsType::Nullable(inner) | TsType::Declared { ty: inner, .. } => {
-                self.assignable(source, inner, nested, seen)
+                self.assignable(source, inner, site, seen)
             }
             TsType::Reference { target: name, .. } => {
                 let key = format!("to {name}");
@@ -272,16 +303,23 @@ impl Types<'_> {
                     return true;
                 }
                 seen.push(key);
-                let fits = self.assignable(source, &self.declared(name), nested, seen);
+                let fits = self.assignable(source, &self.declared(name), site, seen);
                 seen.pop();
                 fits
             }
-            TsType::Intersection(parts) => parts
-                .iter()
-                .all(|(ty, _)| self.assignable(source, ty, nested, seen)),
+            TsType::Intersection(parts) => {
+                let part = Site {
+                    weak: false,
+                    ..site
+                };
+                !(site.weak && self.shares_no_property(source, target))
+                    && parts
+                        .iter()
+                        .all(|(ty, _)| self.assignable(source, ty, part, seen))
+            }
             TsType::Tagged(tagged) => {
-                self.assignable(source, &tagged.base, nested, seen)
-                    && self.assignable(source, &tag_object(tagged), nested, seen)
+                self.assignable(source, &tagged.base, site, seen)
+                    && self.assignable(source, &tag_object(tagged), site, seen)
             }
             TsType::Union(types) => {
                 let both = |value: bool| {
@@ -292,31 +330,60 @@ impl Types<'_> {
                 (matches!(source, TsType::Keyword("boolean")) && both(true) && both(false))
                     || types
                         .iter()
-                        .any(|ty| self.assignable(source, ty, nested, seen))
+                        .any(|ty| self.assignable(source, ty, site, seen))
             }
-            _ => self.plain(source, target, nested, seen),
+            _ => self.plain(source, target, site, seen),
         }
     }
 
-    fn plain(
-        &self,
-        source: &TsType,
-        target: &TsType,
-        nested: bool,
-        seen: &mut Vec<String>,
-    ) -> bool {
+    fn plain(&self, source: &TsType, target: &TsType, site: Site, seen: &mut Vec<String>) -> bool {
+        if site.weak && self.shares_no_property(source, target) {
+            return false;
+        }
         match (source, target) {
             (TsType::Intersection(parts), _) => {
-                if let (TsType::Object(wanted), Some(merged)) = (target, self.merged(parts)) {
-                    return self.objects(&merged, wanted, seen);
+                let indexed = match target {
+                    TsType::Record(_) => true,
+                    TsType::Object(wanted) => wanted.index.is_some(),
+                    _ => false,
+                };
+                let merged = self.merged(parts, 0);
+                let whole = merged.as_ref().is_some_and(|merged| match target {
+                    TsType::Object(wanted) => self.objects(merged, wanted, seen),
+                    TsType::Record(value) => self.object_to_record(merged, value, seen),
+                    _ => false,
+                });
+                if whole {
+                    return true;
                 }
+                if indexed && self.mixes_primitive(source) {
+                    return false;
+                }
+                let holds_map = || self.any_of(source, 0, &|ty| matches!(ty, TsType::Record(_)));
+                if !indexed
+                    && merged.is_some()
+                    && matches!(target, TsType::Object(_))
+                    && !holds_map()
+                {
+                    return false;
+                }
+                let part = Site {
+                    weak: false,
+                    ..site
+                };
                 parts
                     .iter()
-                    .any(|(ty, _)| self.assignable(ty, target, nested, seen))
+                    .filter(|(ty, _)| {
+                        !indexed
+                            || self
+                                .object_of(ty, 0)
+                                .is_none_or(|object| object.index.is_some())
+                    })
+                    .any(|(ty, _)| self.assignable(ty, target, part, seen))
             }
             (TsType::Tagged(tagged), _) => {
-                self.assignable(&tagged.base, target, nested, seen)
-                    || self.assignable(&tag_object(tagged), target, nested, seen)
+                self.assignable(&tagged.base, target, site, seen)
+                    || self.assignable(&tag_object(tagged), target, site, seen)
             }
             (TsType::Keyword(left), TsType::Keyword(right)) => left == right,
             (TsType::Keyword("number"), TsType::Member(member)) => {
@@ -337,81 +404,187 @@ impl Types<'_> {
                 keyword_of(&member.value) == *keyword
             }
             (TsType::Array { items: left, .. }, TsType::Array { items: right, .. }) => {
-                self.assignable(left, right, true, seen)
+                self.assignable(left, right, NESTED, seen)
             }
             (TsType::Record(left), TsType::Record(right)) => {
-                self.assignable(left, right, true, seen)
+                self.assignable(left, right, NESTED, seen)
             }
             (TsType::Record(value), TsType::Object(object)) => {
-                object
-                    .fields
-                    .iter()
-                    .all(|field| field.optional && self.assignable(value, &field.ty, true, seen))
-                    && object
-                        .index
-                        .as_ref()
-                        .is_none_or(|index| self.assignable(value, index, true, seen))
+                let absent = Site {
+                    weak: false,
+                    ..NESTED
+                };
+                object.fields.iter().all(|field| {
+                    self.has_question_token(field)
+                        && self.assignable(value, &field.ty, absent, seen)
+                }) && object
+                    .index
+                    .as_ref()
+                    .is_none_or(|index| self.assignable(value, index, NESTED, seen))
             }
             (TsType::Object(object), TsType::Record(value)) => {
-                !object.interface
-                    && object
-                        .fields
-                        .iter()
-                        .all(|field| self.assignable(&field.ty, value, true, seen))
-                    && object
-                        .index
-                        .as_ref()
-                        .is_none_or(|index| self.assignable(index, value, true, seen))
+                self.object_to_record(object, value, seen)
             }
             (TsType::Object(own), TsType::Object(wanted)) => self.objects(own, wanted, seen),
             _ => false,
         }
     }
 
+    fn mixes_primitive(&self, ty: &TsType) -> bool {
+        self.any_of(ty, 0, &|ty| {
+            matches!(
+                ty,
+                TsType::Keyword("string" | "number" | "boolean" | "bigint")
+                    | TsType::Literal(_)
+                    | TsType::Member(_)
+            )
+        })
+    }
+
+    fn field_to_index(&self, field: &ObjectField, index: &TsType, seen: &mut Vec<String>) -> bool {
+        (!self.admits_undefined(field) || self.holds_undefined(index))
+            && self.assignable(&field.ty, index, NESTED, seen)
+    }
+
+    fn object_to_record(&self, own: &ObjectType, value: &TsType, seen: &mut Vec<String>) -> bool {
+        (!own.interface || own.index.is_some())
+            && own
+                .fields
+                .iter()
+                .all(|field| self.field_to_index(field, value, seen))
+            && own
+                .index
+                .as_ref()
+                .is_none_or(|index| self.assignable(index, value, NESTED, seen))
+    }
+
     fn objects(&self, own: &ObjectType, wanted: &ObjectType, seen: &mut Vec<String>) -> bool {
         wanted.fields.iter().all(|field| {
             match own.fields.iter().find(|other| other.name == field.name) {
                 Some(other) => {
-                    (field.optional || !other.optional)
-                        && self.assignable(&other.ty, &field.ty, true, seen)
+                    (self.has_question_token(field) || !self.has_question_token(other))
+                        && (!self.admits_undefined(other)
+                            || self.admits_undefined(field)
+                            || self.holds_undefined(&field.ty))
+                        && self.assignable(&other.ty, &field.ty, NESTED, seen)
                 }
-                None => field.optional,
+                None => self.has_question_token(field),
             }
-        }) && wanted.index.as_ref().is_none_or(|index| {
-            !own.interface
-                && own
-                    .fields
-                    .iter()
-                    .all(|field| self.assignable(&field.ty, index, true, seen))
-                && own
-                    .index
-                    .as_ref()
-                    .is_none_or(|own| self.assignable(own, index, true, seen))
-        })
+        }) && wanted
+            .index
+            .as_ref()
+            .is_none_or(|index| self.object_to_record(own, index, seen))
     }
 
-    fn merged(&self, parts: &[(TsType, bool)]) -> Option<ObjectType> {
+    fn merged(&self, parts: &[(TsType, bool)], depth: usize) -> Option<ObjectType> {
         let mut merged = ObjectType {
             fields: Vec::new(),
             index: None,
             interface: false,
         };
         for (part, _) in parts {
-            let part = match part {
-                TsType::Reference { target, .. } => self.declared(target),
-                other => other.clone(),
-            };
-            let TsType::Object(object) = part else {
-                return None;
+            let object = self.object_of(part, depth)?;
+            merged.interface |= object.interface;
+            merged.index = match (merged.index.take(), object.index) {
+                (Some(left), Some(right)) => Some(self.both(left, right)),
+                (left, right) => left.or(right),
             };
             for field in object.fields {
                 match merged.fields.iter_mut().find(|own| own.name == field.name) {
-                    Some(own) => own.optional &= field.optional,
+                    Some(own) => {
+                        own.optional &= field.optional;
+                        own.ty = self.both(own.ty.clone(), field.ty);
+                    }
                     None => merged.fields.push(field),
                 }
             }
         }
         Some(merged)
+    }
+
+    fn object_of(&self, ty: &TsType, depth: usize) -> Option<ObjectType> {
+        if depth > MAX_DEPTH {
+            return None;
+        }
+        match ty {
+            TsType::Object(object) => Some(object.as_ref().clone()),
+            TsType::Reference { target, .. } => self.object_of(&self.declared(target), depth + 1),
+            TsType::Declared { ty, .. } => self.object_of(ty, depth + 1),
+            TsType::Intersection(parts) => self.merged(parts, depth + 1),
+            TsType::Record(value) => Some(ObjectType {
+                fields: Vec::new(),
+                index: Some(value.as_ref().clone()),
+                interface: false,
+            }),
+            _ => None,
+        }
+    }
+
+    fn both(&self, left: TsType, right: TsType) -> TsType {
+        if self.names.print(&left) == self.names.print(&right) {
+            left
+        } else {
+            TsType::Intersection(vec![(left, false), (right, false)])
+        }
+    }
+
+    fn shares_no_property(&self, source: &TsType, target: &TsType) -> bool {
+        if !self.is_weak(target, 0) {
+            return false;
+        }
+        let mut own = Vec::new();
+        self.property_names(source, 0, &mut own);
+        let mut wanted = Vec::new();
+        self.property_names(target, 0, &mut wanted);
+        !own.is_empty() && !own.iter().any(|name| wanted.contains(name))
+    }
+
+    fn is_weak(&self, ty: &TsType, depth: usize) -> bool {
+        if depth > MAX_DEPTH {
+            return false;
+        }
+        match ty {
+            TsType::Object(object) => {
+                object.index.is_none()
+                    && !object.fields.is_empty()
+                    && object
+                        .fields
+                        .iter()
+                        .all(|field| self.has_question_token(field))
+            }
+            TsType::Reference { target, .. } => self.is_weak(&self.declared(target), depth + 1),
+            TsType::Declared { ty, .. } => self.is_weak(ty, depth + 1),
+            TsType::Intersection(parts) => parts.iter().all(|(ty, _)| self.is_weak(ty, depth + 1)),
+            _ => false,
+        }
+    }
+
+    fn property_names(&self, ty: &TsType, depth: usize, names: &mut Vec<String>) {
+        if depth > MAX_DEPTH {
+            return;
+        }
+        let next = depth + 1;
+        match ty {
+            TsType::Object(object) => {
+                names.extend(object.fields.iter().map(|field| field.name.clone()));
+            }
+            TsType::Reference { target, .. } => {
+                self.property_names(&self.declared(target), next, names);
+            }
+            TsType::Nullable(inner) | TsType::Declared { ty: inner, .. } => {
+                self.property_names(inner, next, names);
+            }
+            TsType::Intersection(parts) => {
+                for (ty, _) in parts {
+                    self.property_names(ty, next, names);
+                }
+            }
+            TsType::Tagged(tagged) => {
+                names.push(tagged.property.clone());
+                self.property_names(&tagged.base, next, names);
+            }
+            _ => {}
+        }
     }
 
     fn names_reference(&self, ty: &TsType, name: &str, depth: usize) -> bool {
@@ -474,19 +647,17 @@ impl Types<'_> {
                     .all(|value| self.accepts_at(value, item, next))
             }),
             TsType::Object(object) => value.as_object().is_some_and(|entries| {
-                object
-                    .fields
-                    .iter()
-                    .all(|field| field.optional || entries.contains_key(&field.name))
-                    && entries.iter().all(|(name, value)| {
-                        match object.fields.iter().find(|field| &field.name == name) {
-                            Some(field) => self.accepts_at(value, &field.ty, next),
-                            None => object
-                                .index
-                                .as_ref()
-                                .is_some_and(|index| self.accepts_at(value, index, next)),
-                        }
-                    })
+                object.fields.iter().all(|field| {
+                    self.has_question_token(field) || entries.contains_key(&field.name)
+                }) && entries.iter().all(|(name, value)| {
+                    match object.fields.iter().find(|field| &field.name == name) {
+                        Some(field) => self.accepts_at(value, &field.ty, next),
+                        None => object
+                            .index
+                            .as_ref()
+                            .is_some_and(|index| self.accepts_at(value, index, next)),
+                    }
+                })
             }),
         }
     }

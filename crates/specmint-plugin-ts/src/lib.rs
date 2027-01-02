@@ -649,6 +649,10 @@ impl<'a> SchemaTypeNames<'a> {
         self.styles.mapping
     }
 
+    pub fn optional_type(&self) -> OptionalType {
+        self.styles.optional
+    }
+
     pub fn with_ref_renderer(mut self, renderer: &'a dyn Fn(&str) -> String) -> Self {
         self.ref_renderer = Some(renderer);
         self

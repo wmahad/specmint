@@ -1499,3 +1499,115 @@ fn hooks_outside_the_output_root_import_back_into_it() {
         }
     }
 }
+
+#[test]
+fn object_page_params_are_written_only_where_typescript_accepts_the_next_value() {
+    let object =
+        |name: &str| format!("{{ type: object, properties: {{ {name}: {{ type: string }} }} }}");
+    let map = "{ type: object, additionalProperties: { type: string } }".to_string();
+    let page = |next: &str| format!("{{ type: object, properties: {{ next: {next} }} }}");
+    let shapes = [
+        ("disjoint", object("k"), object("j")),
+        ("same", object("k"), object("k")),
+        ("objectNextForMap", map.clone(), object("k")),
+        ("mapNextForObject", object("k"), map.clone()),
+        (
+            "fewerKeys",
+            "{ type: object, properties: { k: { type: string }, j: { type: string } } }".to_string(),
+            object("k"),
+        ),
+        (
+            "unionWithObject",
+            map,
+            "{ allOf: [{ oneOf: [{ type: string }, { type: integer }] }, { type: object, properties: { k: { type: string } } }] }".to_string(),
+        ),
+    ];
+    let shapes: Vec<(&str, String, String)> = shapes
+        .iter()
+        .map(|(id, parameter, next)| (*id, format!("schema: {parameter}"), page(next)))
+        .collect();
+    let operations: Vec<(&str, &str, &str)> = shapes
+        .iter()
+        .map(|(id, parameter, body)| (*id, parameter.as_str(), body.as_str()))
+        .collect();
+    let yaml = paged_spec(&operations);
+    let infinite = json!({ "queryParam": "cursor", "initialPageParam": null, "nextParam": "next" });
+    for (optional_type, written) in [
+        (
+            "questionToken",
+            vec!["fewerKeys", "mapNextForObject", "objectNextForMap", "same"],
+        ),
+        ("undefined", vec!["same"]),
+        (
+            "questionTokenAndUndefined",
+            vec!["fewerKeys", "mapNextForObject", "same"],
+        ),
+    ] {
+        let (files, warnings) = paged(
+            &yaml,
+            &json!({ "optionalType": optional_type }),
+            &json!({}),
+            &infinite,
+        );
+        let mut ids = infinite_ids(&files);
+        ids.sort_unstable();
+        assert_eq!(ids, written, "{optional_type}");
+        assert_eq!(warnings.len(), shapes.len() - written.len(), "{warnings:?}");
+    }
+}
+
+#[test]
+fn a_next_value_behind_an_all_of_of_two_types_fits_the_same_page_parameter() {
+    let all_of = |first: &str, second: &str| {
+        format!(
+            "{{ allOf: [{{ $ref: '#/components/schemas/{first}' }}, {{ $ref: '#/components/schemas/{second}' }}] }}"
+        )
+    };
+    let shapes = [
+        ("textAndEnum", all_of("NullableText", "NullableLevel")),
+        ("unionAndObject", all_of("NullableUnion", "Key")),
+        ("unionTwice", all_of("NullableUnion", "NullableUnion")),
+    ];
+    let shapes: Vec<(&str, String, String)> = shapes
+        .iter()
+        .map(|(id, schema)| {
+            (
+                *id,
+                format!("schema: {schema}"),
+                format!("{{ type: object, properties: {{ next: {schema} }} }}"),
+            )
+        })
+        .collect();
+    let operations: Vec<(&str, &str, &str)> = shapes
+        .iter()
+        .map(|(id, parameter, body)| (*id, parameter.as_str(), body.as_str()))
+        .collect();
+    let infinite = json!({ "queryParam": "cursor", "initialPageParam": null, "nextParam": "next" });
+    let (files, warnings) = paged(
+        &wrapped_spec(&operations),
+        &json!(true),
+        &json!({}),
+        &infinite,
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(infinite_ids(&files).len(), shapes.len());
+}
+
+#[test]
+fn an_initial_page_param_object_names_every_key_that_may_not_be_left_out() {
+    let yaml = paged_spec(&[(
+        "filtered",
+        "schema: { type: object, properties: { k: { type: string } } }",
+        TEXT_PAGE,
+    )]);
+    let infinite = json!({ "queryParam": "cursor", "initialPageParam": {}, "getNextPageParam": "() => undefined" });
+    for (optional_type, written) in [("questionToken", 1), ("undefined", 0)] {
+        let (files, _) = paged(
+            &yaml,
+            &json!({ "optionalType": optional_type }),
+            &json!({}),
+            &infinite,
+        );
+        assert_eq!(infinite_ids(&files).len(), written, "{optional_type}");
+    }
+}
