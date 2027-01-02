@@ -1880,6 +1880,7 @@ fn bigint_checks(bounds: NumberBounds) -> Vec<Check> {
         ("max", "lte", bounds.maximum.map(f64::floor)),
         ("gt", "gt", bounds.exclusive_minimum.map(f64::floor)),
         ("lt", "lt", bounds.exclusive_maximum.map(f64::ceil)),
+        ("multipleOf", "multipleOf", bounds.multiple_of),
     ]
     .into_iter()
     .filter_map(|(method, mini, bound)| {
@@ -1898,6 +1899,7 @@ fn number_checks(bounds: NumberBounds) -> Vec<Check> {
         ("max", "lte", bounds.maximum),
         ("gt", "gt", bounds.exclusive_minimum),
         ("lt", "lt", bounds.exclusive_maximum),
+        ("multipleOf", "multipleOf", bounds.multiple_of),
     ]
     .into_iter()
     .filter_map(|(method, mini, bound)| {

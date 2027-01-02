@@ -477,19 +477,32 @@ fn mapped_faker(
         return Some(any_date());
     }
     let bounds = &constraints.number;
-    let min = match (bounds.minimum, bounds.exclusive_minimum) {
-        (Some(min), _) => min.ceil(),
-        (None, Some(over)) => over.floor() + 1.0,
-        (None, None) => 0.0,
+    let span = 1_000_000.0_f64.max(bounds.multiple_of.unwrap_or(1.0) * 100.0);
+    let least = match (bounds.minimum, bounds.exclusive_minimum) {
+        (Some(min), _) => Some(min.ceil()),
+        (None, Some(over)) => Some(over.floor() + 1.0),
+        (None, None) => None,
     };
-    let max = match (bounds.maximum, bounds.exclusive_maximum) {
-        (Some(max), _) => max.floor(),
-        (None, Some(under)) => under.ceil() - 1.0,
-        (None, None) => min.max(0.0) + 1_000_000.0,
+    let most = match (bounds.maximum, bounds.exclusive_maximum) {
+        (Some(max), _) => Some(max.floor()),
+        (None, Some(under)) => Some(under.ceil() - 1.0),
+        (None, None) => None,
     };
+    let min =
+        least.unwrap_or_else(|| most.map_or(0.0, |max| if max < 0.0 { max - span } else { 0.0 }));
+    let max = most.unwrap_or_else(|| min.max(0.0) + span);
+    let Some(step) = bounds.multiple_of.and_then(whole_step) else {
+        return Some(format!(
+            "faker.number.bigInt({{ min: {min}n, max: {}n }})",
+            max.max(min)
+        ));
+    };
+    let first = (min / step).ceil() * step;
+    let last = ((max / step).floor() * step).max(first);
     Some(format!(
-        "faker.number.bigInt({{ min: {min}n, max: {}n }})",
-        max.max(min)
+        "faker.number.bigInt({{ min: {}n, max: {}n, multipleOf: {step}n }})",
+        number_text(first),
+        number_text(last)
     ))
 }
 
