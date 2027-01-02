@@ -56,10 +56,11 @@ Everything ships in the one package. A plugin is off until you set it to `true` 
 | [`zod`](https://github.com/wmahad/specmint/blob/main/docs/plugins/zod.md) | `zod.ts`: Zod v4 schemas | `ts` |
 | [`client`](https://github.com/wmahad/specmint/blob/main/docs/plugins/client.md) | `clients/`: fetch or axios functions | `ts` |
 | [`reactQuery`](https://github.com/wmahad/specmint/blob/main/docs/plugins/react-query.md) | `hooks/`: TanStack Query options and hooks | `ts`, `client` |
+| [`swr`](https://github.com/wmahad/specmint/blob/main/docs/plugins/swr.md) | `hooks/`: SWR keys and hooks | `ts`, `client` |
 | [`faker`](https://github.com/wmahad/specmint/blob/main/docs/plugins/faker.md) | `factories.ts`: `createX()` test data | `ts` |
 | [`msw`](https://github.com/wmahad/specmint/blob/main/docs/plugins/msw.md) | `handlers.ts`: MSW request handlers | `ts` |
 
-Vue Query, SWR, Cypress, an MCP server and Redoc are planned.
+Vue Query, Cypress, an MCP server and Redoc are planned.
 
 ## Docs
 

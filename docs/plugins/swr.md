@@ -1,6 +1,6 @@
 # swr
 
-Writes `useSWR` hooks for queries and `useSWRMutation` hooks for mutations into `hooks/`. Needs `ts`, `client`, and `swr` 2.2 or later in your project.
+Writes `useSWR` hooks for queries and `useSWRMutation` hooks for mutations into `hooks/`. Needs `ts`, `client`, and `swr` 2.2 or later in your project. With `reactQuery` also on, give `swr` its own `output.path`.
 
 ```ts
 const { data, error } = useGetPetById({ path: { petId: 1 } });
@@ -11,7 +11,7 @@ await trigger({ body: { name: "Rex", photoUrls: [] } });
 
 | Option | Default | |
 | --- | --- | --- |
-| `output` | `{ path: "hooks" }` | Set another `path` to use it next to `reactQuery` |
+| `output` | `{ path: "hooks" }` | |
 | `query`, `mutation` | `GET`; `POST`, `PUT`, `PATCH`, `DELETE` | `false`, or `{ methods, importPath }` |
 | `queryKey`, `mutationKey` | | `{ preset, prefix, template }`, as in `reactQuery` |
 | `customOptions` | | `{ importPath, name }`, as in `reactQuery` |

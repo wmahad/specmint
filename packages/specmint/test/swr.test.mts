@@ -499,9 +499,13 @@ test("swr next to reactQuery needs its own folder, and then both type-check", ()
   write(true);
   const clash = run();
   assert.notEqual(clash.status, 0);
-  assert.match(clash.stderr, /reactQuery writes hooks\/index\.ts, which the swr barrel also writes; give reactQuery another output\.path/);
+  assert.equal(
+    clash.stderr.trim(),
+    'specmint: config: plugins.reactQuery and plugins.swr both write to `hooks`. Give one its own folder, such as `swr: { output: { path: "swr" } }`.',
+  );
   write({ output: { path: "swr" } });
   const apart = run();
   assert.equal(apart.status, 0, apart.stderr);
+  assert.equal(apart.stderr, "");
   typeCheck("empty.mts", "both");
 });

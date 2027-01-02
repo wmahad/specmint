@@ -73,6 +73,19 @@ type HookReturnTypeOf<P, Name extends string> = Name extends keyof P
 type FullNeedsClientResult<Plugin extends string> =
   `config: plugins.${Plugin}.returnType \`full\` needs the client's whole result, but plugins.client.returnType is \`data\`, which resolves to the body alone. Set plugins.client.returnType to \`full\` or \`plain\`, or plugins.${Plugin}.returnType to \`data\`.`;
 
+type HasDefaultFolder<P, Name extends string> = Name extends keyof P
+  ? [P[Name]] extends [true]
+    ? true
+    : [P[Name]] extends [object]
+      ? "output" extends keyof P[Name]
+        ? false
+        : true
+      : false
+  : false;
+
+type SharedHooksFolder<First extends string, Second extends string> =
+  `config: plugins.${First} and plugins.${Second} both write to \`hooks\`. Give one its own folder, such as \`${Second}: { output: { path: "${Second}" } }\`.`;
+
 type MswNeedsFaker =
   'plugin[msw]: needs the `faker` plugin, which is off. Switch on `faker`, or set plugins.msw.parser to "data".';
 
@@ -100,7 +113,9 @@ export type PluginDependencyError<C> =
                         ? NeedsClient<"swr">
                         : [IsOn<P, "swr">, HookReturnTypeOf<P, "swr">, ClientReturnTypeOf<P>] extends [true, "full", "data"]
                           ? FullNeedsClientResult<"swr">
-                          : never
+                          : [HasDefaultFolder<P, "reactQuery">, HasDefaultFolder<P, "swr">] extends [true, true]
+                            ? SharedHooksFolder<"reactQuery", "swr">
+                            : never
     : never;
 
 type KnownPlugins = NonNullable<Config["plugins"]>;

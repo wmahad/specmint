@@ -218,22 +218,54 @@ fn a_file_in_another_plugins_folder_that_it_also_writes_is_an_error() {
     }
 }
 
-#[test]
-fn two_hook_plugins_left_in_their_default_folder_are_an_error() {
-    let all = specmint_plugins::builtin();
-    let all: Vec<&dyn specmint::plugin::Plugin> =
-        all.iter().map(|plugin| plugin.as_ref()).collect();
-    let config = config(json!({ "plugins": {
-        "ts": true, "client": true, "reactQuery": true, "swr": true,
+fn hook_plugins_error(react_query: Value, swr: Value) -> Option<String> {
+    let registry = specmint::plugin::PluginRegistry::new(specmint_plugins::builtin()).unwrap();
+    let mut config = config(json!({ "plugins": {
+        "ts": true, "client": true, "reactQuery": react_query, "swr": swr,
     } }));
-    let error = emitted(&all, &spec(RECURSIVE), &config, true)
+    config.output.path = PathBuf::from(FOLDER);
+    registry
+        .select(&config, None, None)
         .err()
-        .unwrap()
-        .to_string();
-    assert!(
-        error.contains("reactQuery writes hooks/index.ts, which the swr barrel also writes; give reactQuery another output.path"),
-        "{error}"
-    );
+        .map(|error| error.to_string())
+}
+
+#[test]
+fn two_hook_plugins_in_one_folder_are_an_error_however_each_path_is_written() {
+    let at = |path: &str| json!({ "output": { "path": path } });
+    let no_barrel = json!({ "output": { "path": "hooks", "barrel": false } });
+    for (react_query, swr, folder, moved) in [
+        (json!(true), json!(true), "hooks", "swr"),
+        (no_barrel.clone(), json!(true), "hooks", "swr"),
+        (no_barrel.clone(), no_barrel, "hooks", "swr"),
+        (
+            json!({ "mutation": false }),
+            json!({ "query": false }),
+            "hooks",
+            "swr",
+        ),
+        (json!(true), at("./hooks"), "hooks", "swr"),
+        (at("hooks/"), at("a/../hooks"), "hooks", "swr"),
+        (at("/repo/gen/hooks"), json!(true), "hooks", "swr"),
+        (at("../shared"), at("/repo/shared"), "/repo/shared", "swr"),
+        (at("swr"), at("swr"), "swr", "reactQuery"),
+        (at(""), at("."), FOLDER, "swr"),
+    ] {
+        assert_eq!(
+            hook_plugins_error(react_query, swr).unwrap(),
+            format!(
+                "config: plugins.reactQuery and plugins.swr both write to `{folder}`. Give one its own folder, such as `{moved}: {{ output: {{ path: \"{moved}\" }} }}`."
+            )
+        );
+    }
+}
+
+#[test]
+fn hook_plugins_in_folders_of_their_own_are_fine() {
+    for path in ["swr", "hooks/swr", "../hooks", "/repo/hooks"] {
+        let swr = json!({ "output": { "path": path } });
+        assert_eq!(hook_plugins_error(json!(true), swr), None, "{path}");
+    }
 }
 
 #[test]

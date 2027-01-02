@@ -185,6 +185,10 @@ impl Plugin for ReactQueryPlugin {
         Ok(Some(BarrelFolder::new(settings.file(""))))
     }
 
+    fn own_folder(&self, config: &Config) -> Result<Option<String>> {
+        Ok(Some(ReactQueryOptions::from_config(config)?.output.path))
+    }
+
     fn declared_names(&self, ctx: &PluginContext<'_>) -> Result<Vec<Declaration>> {
         let options = ReactQueryOptions::from_config(ctx.config)?;
         let namespace = TsOptions::from_config(ctx.config)?.type_namespace(|| Ok(Vec::new()))?;
