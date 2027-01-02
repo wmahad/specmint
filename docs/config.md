@@ -35,7 +35,7 @@ OpenAPI 3.0 is supported, and Swagger 2.0 is converted to it.
 | Option | Default | |
 | --- | --- | --- |
 | `path` | required | Output folder |
-| `clean` | `false` | Remove old files from the output folder |
+| `clean` | `false` | Empty the output folder before writing, **your own files included** |
 | `barrel` | off | `{ type: "named" }` or `{ type: "all" }` writes a root `index.ts` |
 | `extension` | `{ ".ts": "" }` | Extension on relative imports: `".js"` for `nodenext`, or `".ts"` |
 | `format` | `false` | `"auto"`, `"prettier"`, `"biome"`, `"oxfmt"` or `"bun"` |
