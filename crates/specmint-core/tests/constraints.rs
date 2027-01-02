@@ -88,6 +88,11 @@ fn a_type_list_beside_members_that_only_constrain_keeps_its_types() {
         ("allOf: [ { description: d } ]", "description: d"),
         ("allOf: [ { minLength: 2 } ]", "minLength: 2"),
         (
+            "allOf: [ { readOnly: true }, { xml: { name: x } } ]",
+            "readOnly: true",
+        ),
+        ("allOf: [ { writeOnly: true } ]", "writeOnly: true"),
+        (
             "maxLength: 9, allOf: [ { minLength: 2, minimum: 5 }, { description: d } ]",
             "maxLength: 9, minLength: 2, minimum: 5, description: d",
         ),
