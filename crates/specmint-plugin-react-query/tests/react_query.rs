@@ -473,23 +473,29 @@ fn keys_that_hold_the_operation_id_are_not_reported_as_shared() {
 }
 
 #[test]
-fn operations_that_repeat_an_operation_id_keep_keys_of_their_own() {
-    let repeated = SHARED_KEYS.replace("searchA", "readA");
-    let files = generate(
-        &repeated,
-        json!({
-            "query": { "methods": ["GET", "POST"] },
-            "queryKey": { "preset": "operationId" }
-        }),
+fn a_key_holds_the_operation_id_its_names_are_deduplicated_to() {
+    let get = |path: &str, id: &str| {
+        format!(
+            "  {path}:\n    get:\n      operationId: {id}\n      responses:\n        \"200\": {{ description: ok }}\n"
+        )
+    };
+    let yaml = format!(
+        "openapi: 3.0.3\ninfo: {{ title: t, version: \"1\" }}\npaths:\n{}{}{}{}",
+        get("/a", "readA"),
+        get("/b", "readA"),
+        get("/c", "readA_2"),
+        get("/d", "read-d")
     );
-    assert_eq!(
-        keys(&files, "hooks/readA.ts"),
-        ["[{ operationId: 'readA' }] as const;"]
-    );
-    assert_eq!(
-        keys(&files, "hooks/readA_2.ts"),
-        ["[{ operationId: 'readA_2' }] as const;"]
-    );
+    for options in [
+        json!({ "queryKey": { "preset": "operationId" } }),
+        json!({ "queryKey": { "template": ["{operationId}", "{default}"] } }),
+    ] {
+        let files = generate(&yaml, options);
+        for id in ["readA", "readA_2", "readA2", "readD"] {
+            let key = &keys(&files, &format!("hooks/{id}.ts"))[0];
+            assert!(key.contains(&format!("'{id}'")), "{id}: {key}");
+        }
+    }
 }
 
 #[test]
@@ -530,6 +536,14 @@ fn a_bad_key_format_is_a_config_error_naming_the_option() {
             "plugins.reactQuery.queryKey.prefix is an empty list, but it holds the entries every key starts with",
         ),
         (
+            json!({ "queryKey": { "prefix": null } }),
+            "plugins.reactQuery.queryKey.prefix: a key prefix is a string, a number or a boolean, or a list of them",
+        ),
+        (
+            json!({ "mutationKey": { "template": null } }),
+            "plugins.reactQuery.mutationKey.template: invalid type: null, expected a sequence",
+        ),
+        (
             json!({ "queryKey": { "prefix": ["a", { "b": 1 }] } }),
             "plugins.reactQuery.queryKey.prefix: a key prefix is a string, a number or a boolean, or a list of them",
         ),
@@ -539,11 +553,11 @@ fn a_bad_key_format_is_a_config_error_naming_the_option() {
         ),
         (
             json!({ "mutationKey": { "template": ["v2"] } }),
-            "plugins.reactQuery.mutationKey.template must hold `{default}` exactly once, since it stands for what tells one call from another, but it holds it 0 times",
+            "plugins.reactQuery.mutationKey.template must hold `{default}` exactly once, since it stands for the entries that tell operations apart, but it holds it 0 times",
         ),
         (
             json!({ "queryKey": { "template": ["{default}", "{default}"] } }),
-            "plugins.reactQuery.queryKey.template must hold `{default}` exactly once, since it stands for what tells one call from another, but it holds it 2 times",
+            "plugins.reactQuery.queryKey.template must hold `{default}` exactly once, since it stands for the entries that tell operations apart, but it holds it 2 times",
         ),
         (
             json!({ "queryKey": { "template": ["{default}", "{tag}"] } }),

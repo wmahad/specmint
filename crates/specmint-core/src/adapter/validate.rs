@@ -576,10 +576,7 @@ fn nullable_items_message(items: &Value, keyword: &str) -> String {
     } else if lists("enum", Value::Null) {
         ("list `null` in their `enum`".to_string(), instead)
     } else if items.get("allOf").is_some() {
-        (
-            "allow `null` through every `allOf` member".to_string(),
-            instead,
-        )
+        ("allow `null` through their `allOf`".to_string(), instead)
     } else {
         let union = if items.get("oneOf").is_some() {
             "oneOf"
@@ -610,7 +607,14 @@ fn allows_null(schema: &SchemaNode) -> bool {
             items, nullable, ..
         } => *nullable || items.iter().any(allows_null),
         SchemaNode::AllOf { items, nullable } => {
-            *nullable || (!items.is_empty() && items.iter().all(allows_null))
+            let permits_null = |item: &SchemaNode| {
+                allows_null(item)
+                    || matches!(
+                        item,
+                        SchemaNode::Unknown { .. } | SchemaNode::Object { untyped: true, .. }
+                    )
+            };
+            *nullable || (items.iter().any(allows_null) && items.iter().all(permits_null))
         }
         SchemaNode::Ref { .. } | SchemaNode::Unknown { .. } => false,
     }

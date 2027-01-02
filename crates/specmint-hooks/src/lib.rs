@@ -431,7 +431,6 @@ pub struct HookOperation<'t, 'a> {
     types_namespace: Option<String>,
     key_holds_bigint: bool,
     key_format: KeyFormat,
-    key_id: String,
 }
 
 impl HookOperation<'_, '_> {
@@ -625,7 +624,7 @@ impl HookOperation<'_, '_> {
                 part.to_string()
             }
         };
-        let mut first = vec![self.key_format.source(&self.key_url(), &self.key_id)];
+        let mut first = vec![self.key_format.source(&self.key_url(), &self.names.file)];
         if self.has_parameters(ParameterLocation::Path) {
             first.push(format!("params: {}", keyed("options.path")));
         }
@@ -653,7 +652,7 @@ impl HookOperation<'_, '_> {
         format!(
             "export const {} = ({parameters}) => {} as const;\n\nexport type {} = ReturnType<typeof {}>;\n",
             names.key,
-            self.key_format.array(&self.key_id, &entries),
+            self.key_format.array(&self.names.file, &entries),
             names.key_type,
             names.key
         )
@@ -700,7 +699,7 @@ impl HookOperation<'_, '_> {
         format!(
             "export const {} = () => {} as const;\n",
             self.names.mutation.key,
-            key_base(&self.key_format, &self.key_url(), &self.key_id)
+            key_base(&self.key_format, &self.key_url(), &self.names.file)
         )
     }
 
@@ -874,7 +873,6 @@ impl<'a> HookCore<'a> {
                 options_required: options_required(operation),
                 key_holds_bigint: kind == HookKind::Query && self.key_holds_bigint(operation),
                 key_format: self.settings.key_format(kind).clone(),
-                key_id: self.key_id(index, operation),
                 names: HookNames::new(
                     &operation.operation_id,
                     &self.naming.dedupe(&self.settings.slot(index)),
@@ -900,11 +898,6 @@ impl<'a> HookCore<'a> {
             out.push(operation);
         }
         Ok(out)
-    }
-
-    fn key_id(&self, index: usize, operation: &OperationNode) -> String {
-        let dedupe = self.naming.dedupe(&self.settings.slot(index));
-        format!("{}{dedupe}", operation.operation_id)
     }
 
     fn key_holds_bigint(&self, operation: &OperationNode) -> bool {
@@ -1044,49 +1037,32 @@ impl<'a> HookCore<'a> {
     }
 
     fn shared_keys(&self) -> Vec<String> {
-        struct Shared<'o> {
-            key: String,
-            url: String,
-            operation_id: String,
-            ids: Vec<&'o str>,
+        if self.settings.query_key.holds_operation_id() {
+            return Vec::new();
         }
         let plugin = self.settings.plugin;
-        let format = &self.settings.query_key;
-        let mut keys: Vec<Shared<'_>> = Vec::new();
-        for (index, operation) in self.operations.iter().enumerate() {
+        let mut keys: Vec<(String, Vec<&str>)> = Vec::new();
+        for operation in self.operations {
             let Ok((HookKind::Query, _)) = classify(&self.settings, operation) else {
                 continue;
             };
             let url = key_url(&operation.code_path());
-            let operation_id = self.key_id(index, operation);
-            let key = key_base(format, &url, &operation_id);
-            match keys.iter_mut().find(|seen| seen.key == key) {
-                Some(seen) => seen.ids.push(&operation.operation_id),
-                None => keys.push(Shared {
-                    key,
-                    url,
-                    operation_id,
-                    ids: vec![&operation.operation_id],
-                }),
+            match keys.iter_mut().find(|(seen, _)| *seen == url) {
+                Some((_, ids)) => ids.push(&operation.operation_id),
+                None => keys.push((url, vec![&operation.operation_id])),
             }
         }
         keys.into_iter()
-            .filter_map(|mut shared| {
-                let last = shared.ids.pop()?;
-                if shared.ids.is_empty() {
+            .filter_map(|(url, mut ids)| {
+                let last = ids.pop()?;
+                if ids.is_empty() {
                     return None;
                 }
-                let ids = shared.ids.join(", ");
-                Some(match format.preset {
-                    KeyPreset::Url => format!(
-                        "{ids} and {last} have the same {plugin} query key for {}, since keys carry no method, so they can share one cache entry; set plugins.{plugin}.queryKey.preset to `operationId` to keep them apart",
-                        quote(&shared.url)
-                    ),
-                    KeyPreset::OperationId => format!(
-                        "{ids} and {last} have the same {plugin} query key for the operation id {}, so they can share one cache entry; give each operation an operationId of its own",
-                        quote(&shared.operation_id)
-                    ),
-                })
+                Some(format!(
+                    "{} and {last} have the same {plugin} query key for {}, since keys carry no method, so they can share one cache entry; set plugins.{plugin}.queryKey.preset to `operationId` to keep them apart",
+                    ids.join(", "),
+                    quote(&url)
+                ))
             })
             .collect()
     }
