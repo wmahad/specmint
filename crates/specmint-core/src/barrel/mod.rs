@@ -9,7 +9,7 @@ use crate::config::{BarrelType, Config, PluginBarrel, PluginBarrelOptions};
 use crate::error::{Error, Result};
 use crate::naming::{quote, to_case};
 use crate::plugin::{OutputFile, claim};
-use crate::write::{from_output, import_between, tidy};
+use crate::write::{file_key, from_output, import_between};
 
 use exports::{Kind, Listing, Resolver};
 
@@ -25,7 +25,7 @@ pub struct BarrelFolder {
 impl BarrelFolder {
     pub fn new(path: impl Into<String>) -> Self {
         Self {
-            path: tidy(&path.into()),
+            path: path.into(),
             internal: Vec::new(),
             public: Vec::new(),
         }
@@ -116,7 +116,8 @@ pub fn build(config: &Config, plugins: &[PluginFiles<'_>]) -> Result<Barrels> {
         for file in plugin.files {
             claim(
                 &mut written,
-                placed(config, &file.relative_path),
+                &config.output,
+                &file.relative_path,
                 plugin.plugin,
             )?;
         }
@@ -124,6 +125,7 @@ pub fn build(config: &Config, plugins: &[PluginFiles<'_>]) -> Result<Barrels> {
     let mut builder = Builder {
         config,
         resolver: Resolver::new(
+            &config.output,
             plugins
                 .iter()
                 .flat_map(|plugin| plugin.files)
@@ -235,7 +237,7 @@ struct Taken {
 
 struct Builder<'a> {
     config: &'a Config,
-    resolver: Resolver,
+    resolver: Resolver<'a>,
     warnings: IndexSet<String>,
     files: Vec<BarrelFile>,
     written: HashMap<String, &'static str>,
@@ -365,7 +367,8 @@ impl Builder<'_> {
         path: String,
         entries: Entries,
     ) -> Result<()> {
-        if let Some(other) = self.written.get(&path) {
+        let key = file_key(&self.config.output, &path);
+        if let Some(other) = self.written.get(&key) {
             let writer = match plugin {
                 Some(plugin) => format!("the {plugin} barrel"),
                 None => "the root barrel".to_string(),
@@ -376,7 +379,7 @@ impl Builder<'_> {
         }
         let contents = self.render(&path, entries);
         self.written
-            .insert(path.clone(), plugin.unwrap_or("the root barrel"));
+            .insert(key, plugin.unwrap_or("the root barrel"));
         self.resolver.add(path.clone(), contents.clone());
         self.files.push(BarrelFile {
             plugin,

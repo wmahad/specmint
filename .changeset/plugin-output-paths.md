@@ -12,4 +12,4 @@ A root barrel (`output.barrel`) now re-exports `.mts` files like `.ts` ones. Bef
 
 Two plugins that write the same file, such as `faker` and `msw` both at `mocks.ts`, are now a config error, also when one path is absolute and the other relative. Before, the run could succeed with the later plugin's file replacing the other's.
 
-An import of a file outside the output folder is now written `'../shared/types'` instead of `'./../shared/types'`; both resolve to the same file.
+With a relative path that leaves the output folder, imports and barrels use the shortest spelling: `'../shared/types'` instead of `'./../shared/types'`, and `'../types'` instead of `'../../gen/types'`. Both resolve to the same file. An `all` barrel of a client outside the output folder no longer warns that specmint did not write the client runtime.

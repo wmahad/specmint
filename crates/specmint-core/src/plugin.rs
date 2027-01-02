@@ -1,13 +1,13 @@
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::adapter::ParsedSpec;
 use crate::banner;
 use crate::barrel::{self, BarrelFolder, PluginFiles, PluginFolder};
-use crate::config::{BannerAndFooter, Config, GenerateMode};
+use crate::config::{BannerAndFooter, Config, GenerateMode, OutputConfig};
 use crate::error::{Error, Result};
 use crate::naming::{Declaration, Naming};
-use crate::write::from_output;
+use crate::write::{file_key, from_output};
 
 pub struct OutputFile {
     pub relative_path: PathBuf,
@@ -75,15 +75,19 @@ pub trait Plugin: Send + Sync {
 
 pub(crate) fn claim(
     writers: &mut HashMap<String, &'static str>,
-    path: String,
+    output: &OutputConfig,
+    path: &Path,
     plugin: &'static str,
 ) -> Result<()> {
-    match writers.get(&path) {
+    let path = path.to_string_lossy();
+    let key = file_key(output, &path);
+    match writers.get(&key) {
         Some(other) if *other != plugin => Err(Error::config(format!(
-            "plugins.{other} and plugins.{plugin} both write {path}; give one of them another output.path"
+            "plugins.{other} and plugins.{plugin} both write {}; give one of them another output.path",
+            from_output(output, &path)
         ))),
         _ => {
-            writers.insert(path, plugin);
+            writers.insert(key, plugin);
             Ok(())
         }
     }
@@ -306,8 +310,7 @@ impl PluginRegistry {
                 continue;
             }
             for file in plugin.output_files(config)? {
-                let path = from_output(&config.output, &file.to_string_lossy());
-                claim(&mut writers, path, plugin.name())?;
+                claim(&mut writers, &config.output, &file, plugin.name())?;
             }
         }
         Ok(())

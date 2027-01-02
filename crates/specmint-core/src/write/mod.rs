@@ -11,7 +11,7 @@ use crate::error::{Error, Result};
 use crate::plugin::OutputFile;
 use crate::source::{FileHashes, LoadedSchema};
 
-pub(crate) use place::tidy;
+pub(crate) use place::file_key;
 pub use place::{check_file_path, from_output, path_between};
 
 const PRESERVE_NAMES: &[&str] = &[".gitkeep"];

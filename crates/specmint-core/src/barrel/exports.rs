@@ -2,6 +2,9 @@ use std::collections::{BTreeMap, HashMap};
 
 use indexmap::{IndexMap, IndexSet};
 
+use crate::config::OutputConfig;
+use crate::write::file_key;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Value,
@@ -280,17 +283,25 @@ fn specifier(statement: &str) -> Option<String> {
     Some(body[..end].to_string())
 }
 
-pub struct Resolver {
+pub struct Resolver<'a> {
+    output: &'a OutputConfig,
     files: BTreeMap<String, String>,
+    paths: HashMap<String, String>,
     modules: HashMap<String, Module>,
     listings: HashMap<String, Listing>,
     warnings: IndexSet<String>,
 }
 
-impl Resolver {
-    pub fn new(files: BTreeMap<String, String>) -> Self {
+impl<'a> Resolver<'a> {
+    pub fn new(output: &'a OutputConfig, files: BTreeMap<String, String>) -> Self {
+        let paths = files
+            .keys()
+            .map(|path| (file_key(output, path), path.clone()))
+            .collect();
         Self {
+            output,
             files,
+            paths,
             modules: HashMap::new(),
             listings: HashMap::new(),
             warnings: IndexSet::new(),
@@ -304,6 +315,8 @@ impl Resolver {
     pub fn add(&mut self, path: String, contents: String) {
         self.modules.remove(&path);
         self.listings.clear();
+        self.paths
+            .insert(file_key(self.output, &path), path.clone());
         self.files.insert(path, contents);
     }
 
@@ -331,35 +344,30 @@ impl Resolver {
         if !specifier.starts_with("./") && !specifier.starts_with("../") {
             return None;
         }
-        let mut parts: Vec<&str> = from_file.split('/').collect();
-        parts.pop();
-        for segment in specifier.split('/') {
-            match segment {
-                "" | "." => {}
-                ".." => {
-                    parts.pop()?;
-                }
-                other => parts.push(other),
+        let joined = match from_file.rsplit_once('/') {
+            Some((folder, _)) => format!("{folder}/{specifier}"),
+            None => specifier.to_string(),
+        };
+        let bare = |endings: [&str; 2]| {
+            endings
+                .iter()
+                .find_map(|ending| joined.strip_suffix(ending))
+        };
+        let candidates = match bare([".mts", ".mjs"]) {
+            Some(bare) => vec![format!("{bare}.mts")],
+            None => {
+                let bare = bare([".ts", ".js"]).unwrap_or(&joined);
+                vec![
+                    format!("{bare}.ts"),
+                    joined.clone(),
+                    format!("{bare}/index.ts"),
+                ]
             }
-        }
-        let joined = parts.join("/");
-        if let Some(bare) = joined
-            .strip_suffix(".mts")
-            .or_else(|| joined.strip_suffix(".mjs"))
-        {
-            return Some(format!("{bare}.mts")).filter(|path| self.files.contains_key(path));
-        }
-        let bare = joined
-            .strip_suffix(".ts")
-            .or_else(|| joined.strip_suffix(".js"))
-            .unwrap_or(&joined);
-        [
-            format!("{bare}.ts"),
-            joined.clone(),
-            format!("{bare}/index.ts"),
-        ]
-        .into_iter()
-        .find(|candidate| self.files.contains_key(candidate))
+        };
+        candidates
+            .iter()
+            .find_map(|path| self.paths.get(&file_key(self.output, path)))
+            .cloned()
     }
 
     fn list_inner(&mut self, path: &str, visiting: &mut IndexSet<String>) -> Listing {
@@ -521,7 +529,9 @@ mod tests {
     use super::*;
 
     fn listing(files: &[(&str, &str)], path: &str) -> Vec<(String, Kind, String)> {
+        let output = OutputConfig::new("gen");
         let mut resolver = Resolver::new(
+            &output,
             files
                 .iter()
                 .map(|(path, contents)| (path.to_string(), contents.to_string()))
@@ -623,13 +633,34 @@ mod tests {
     }
 
     #[test]
+    fn star_exports_resolve_between_folders_outside_the_output() {
+        let output = OutputConfig::new("/repo/gen");
+        let files = [
+            (
+                "../api/index.ts",
+                "export * from '../gen/runtime';\nexport * from '../shared/b.ts';\n",
+            ),
+            ("runtime.ts", "export const a = 1;\n"),
+            ("/repo/shared/b.ts", "export const b = 1;\n"),
+        ];
+        let files = files.map(|(path, contents)| (path.to_string(), contents.to_string()));
+        let mut resolver = Resolver::new(&output, files.into_iter().collect());
+        let Listing::Names(names) = resolver.list("../api/index.ts") else {
+            panic!("the files are all written by specmint");
+        };
+        assert_eq!(names.keys().collect::<Vec<_>>(), ["a", "b"]);
+    }
+
+    #[test]
     fn a_name_two_star_exports_bring_from_different_files_is_ambiguous_and_left_out() {
         let files = [
             ("index.ts", "export * from './a';\nexport * from './b';\n"),
             ("a.ts", "export const x = 1;\nexport const a = 1;\n"),
             ("b.ts", "export const x = 2;\nexport const b = 1;\n"),
         ];
+        let output = OutputConfig::new("gen");
         let mut resolver = Resolver::new(
+            &output,
             files
                 .iter()
                 .map(|(path, contents)| (path.to_string(), contents.to_string()))
@@ -647,7 +678,9 @@ mod tests {
 
     #[test]
     fn a_star_export_of_a_file_specmint_did_not_write_cannot_be_listed() {
+        let output = OutputConfig::new("gen");
         let mut resolver = Resolver::new(
+            &output,
             [("a.ts".to_string(), "export * from 'zod';\n".to_string())]
                 .into_iter()
                 .collect(),

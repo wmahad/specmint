@@ -94,25 +94,25 @@ fn collapsed(base: &[String], path: &str) -> Vec<String> {
     parts
 }
 
-pub(crate) fn tidy(path: &str) -> String {
-    let (root, rest) = split_root(path);
-    let parts: Vec<&str> = rest
-        .split(['/', '\\'])
-        .filter(|part| !part.is_empty() && *part != ".")
-        .collect();
-    format!("{root}{}", parts.join("/"))
-}
-
-pub fn from_output(output: &OutputConfig, path: &str) -> String {
-    if !is_absolute(path) {
-        return tidy(path);
+pub(crate) fn file_key(output: &OutputConfig, path: &str) -> String {
+    let place = Place::of(path);
+    if !place.leaves_output() {
+        return place.write();
     }
     let folder = Place::of_output(output);
-    let place = Place::of(path).within(&folder);
+    let place = place.within(&folder);
     match place.parts.strip_prefix(folder.parts.as_slice()) {
         Some(inside) if place.root == folder.root => inside.join("/"),
         _ => place.write(),
     }
+}
+
+pub fn from_output(output: &OutputConfig, path: &str) -> String {
+    let key = file_key(output, path);
+    if is_absolute(&key) && !is_absolute(path) {
+        return Place::of(path).write();
+    }
+    key
 }
 
 pub fn path_between(output: &OutputConfig, from_file: &str, to: &str) -> String {
@@ -184,6 +184,9 @@ mod tests {
             ),
             ("/repo/gen", "./a//types.ts", "a/types.ts"),
             ("/repo/gen", "../types.ts", "../types.ts"),
+            ("/repo/gen", "a/../types.ts", "types.ts"),
+            ("/repo/gen", "../gen/a/types.ts", "a/types.ts"),
+            ("/repo/gen", "../gen", ""),
         ] {
             assert_eq!(placed(folder, path), relative, "{path} from {folder}");
         }
@@ -198,6 +201,17 @@ mod tests {
             ("C:\\repo\\gen", "d:\\repo\\gen\\a.ts", "D:/repo/gen/a.ts"),
         ] {
             assert_eq!(placed(folder, path), kept, "{path} from {folder}");
+        }
+    }
+
+    #[test]
+    fn a_file_has_one_key_however_its_path_is_written() {
+        let key = |path: &str| file_key(&OutputConfig::new("/repo/gen"), path);
+        for path in ["a.ts", "./x/../a.ts", "../gen/a.ts", "/repo/gen/a.ts"] {
+            assert_eq!(key(path), "a.ts", "{path}");
+        }
+        for path in ["../api/a.ts", "../x/../api//a.ts", "/repo/api/a.ts"] {
+            assert_eq!(key(path), "/repo/api/a.ts", "{path}");
         }
     }
 
