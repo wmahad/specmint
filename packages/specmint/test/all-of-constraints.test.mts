@@ -114,3 +114,38 @@ for (const [mode, zod] of Object.entries(modes)) {
     }
   });
 }
+
+test("factories for integers mapped to bigint keep to multipleOf and negative limits", async () => {
+  const bigints = {
+    Step: "multipleOf: 3",
+    Narrow: "multipleOf: 7, minimum: 10, maximum: 14",
+    Exclusive: "multipleOf: 5, minimum: 10, exclusiveMinimum: true, maximum: 15",
+    Negative: "multipleOf: 4, maximum: -3",
+    Large: "multipleOf: 5000000",
+    Below: "maximum: -3",
+  };
+  const schemas = Object.entries(bigints).map(([name, limits]) => `    ${name}: { type: integer, format: int64, ${limits} }`);
+  writeFileSync(
+    path.join(dir, "bigint.yaml"),
+    `openapi: 3.0.3\ninfo: { title: t, version: "1" }\npaths: {}\ncomponents:\n  schemas:\n${schemas.join("\n")}\n`,
+  );
+  writeFileSync(
+    path.join(dir, "bigint.json"),
+    JSON.stringify({
+      input: "./bigint.yaml",
+      adapter: { integerType: "bigint" },
+      output: { path: "./bigint", extension: { ".ts": ".ts" } },
+      plugins: { ts: {}, zod: {}, faker: {} },
+    }),
+  );
+  const run = spawnSync(process.execPath, [cli, "-c", "bigint.json"], { cwd: dir, encoding: "utf8" });
+  assert.equal(run.status, 0, run.stderr);
+  const load = (file: string) => import(pathToFileURL(path.join(dir, "bigint", file)).href);
+  const [zod, factories] = [await load("zod.ts"), await load("factories.ts")];
+  for (const name of Object.keys(bigints)) {
+    for (let made = 0; made < 50; made += 1) {
+      const value = factories[`create${name}`]();
+      assert.ok(zod[`${name.toLowerCase()}Schema`].safeParse(value).success, `${name}: ${value}`);
+    }
+  }
+});
