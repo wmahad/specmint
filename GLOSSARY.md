@@ -61,7 +61,7 @@ A client module the user writes and names with `importPath`, which the generated
 _Avoid_: bring-your-own client, client adapter, custom runtime
 
 **Hook plugin**:
-A plugin that writes query library code on top of the client, such as reactQuery, built on the hook core that decides which operations are queries or mutations and how their keys and names look.
+A plugin that writes query library code on top of the client, such as reactQuery or swr, built on the hook core that decides which operations are queries or mutations and how their keys and names look.
 _Avoid_: query plugin, framework plugin
 
 **Query**:
@@ -81,7 +81,7 @@ Everything a client call resolves to: the status, the headers, the body and the 
 _Avoid_: raw response, envelope
 
 **Mutation**:
-An operation a hook plugin runs on demand: a key helper, a mutation options factory and, with hooks, a `useX` hook. POST, PUT, PATCH and DELETE by default.
+An operation a hook plugin runs on demand: a key helper, a mutation options factory (not in swr) and, with hooks, a `useX` hook. POST, PUT, PATCH and DELETE by default.
 _Avoid_: action, command
 
 **Custom options**:
