@@ -4,9 +4,10 @@ use std::path::PathBuf;
 use crate::adapter::ParsedSpec;
 use crate::banner;
 use crate::barrel::{self, BarrelFolder, PluginFiles, PluginFolder};
-use crate::config::{BannerAndFooter, Config, GenerateMode};
+use crate::config::{BannerAndFooter, Config, GenerateMode, OutputConfig};
 use crate::error::{Error, Result};
 use crate::naming::{Declaration, Naming};
+use crate::write::{file_key, from_output};
 
 pub struct OutputFile {
     pub relative_path: PathBuf,
@@ -70,6 +71,42 @@ pub trait Plugin: Send + Sync {
     fn output_files(&self, config: &Config) -> Result<Vec<PathBuf>>;
 
     fn generate(&self, ctx: &PluginContext<'_>) -> Result<Vec<OutputFile>>;
+}
+
+#[derive(Default)]
+pub(crate) struct Writers(HashMap<String, (&'static str, String)>);
+
+impl Writers {
+    pub fn claim(&mut self, output: &OutputConfig, path: &str, plugin: &'static str) -> Result<()> {
+        let written = from_output(output, path);
+        let Some((other, others)) = self.writer_of(output, path) else {
+            self.0.insert(Self::key(output, path), (plugin, written));
+            return Ok(());
+        };
+        if other == plugin {
+            return Ok(());
+        }
+        let what = if file_key(output, others) == file_key(output, path) {
+            format!("plugins.{other} and plugins.{plugin} both write {written}")
+        } else {
+            format!(
+                "plugins.{other} writes {others} and plugins.{plugin} writes {written}, which are one file where case is ignored, as on macOS and Windows"
+            )
+        };
+        Err(Error::config(format!(
+            "{what}; give one of them another output.path"
+        )))
+    }
+
+    pub fn writer_of(&self, output: &OutputConfig, path: &str) -> Option<(&'static str, &str)> {
+        self.0
+            .get(&Self::key(output, path))
+            .map(|(plugin, written)| (*plugin, written.as_str()))
+    }
+
+    fn key(output: &OutputConfig, path: &str) -> String {
+        file_key(output, path).to_lowercase()
+    }
 }
 
 pub fn naming_for<'p>(
@@ -277,7 +314,22 @@ impl PluginRegistry {
             }
         }
         check_active_dependencies(&selected, &off, config)?;
+        self.check_output_files(config, &selected)?;
         Ok(Selection { plugins: selected })
+    }
+
+    fn check_output_files(&self, config: &Config, selected: &[&dyn Plugin]) -> Result<()> {
+        let mut writers = Writers::default();
+        for plugin in &self.plugins {
+            let is_selected = selected.iter().any(|other| other.name() == plugin.name());
+            if !is_selected && !config.plugins.is_on(plugin.name()) {
+                continue;
+            }
+            for file in plugin.output_files(config)? {
+                writers.claim(&config.output, &file.to_string_lossy(), plugin.name())?;
+            }
+        }
+        Ok(())
     }
 
     fn check_known(&self, name: &str) -> Result<()> {
