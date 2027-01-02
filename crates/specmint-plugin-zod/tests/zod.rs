@@ -1309,3 +1309,28 @@ components:
         }
     }
 }
+
+#[test]
+fn a_recursive_union_reached_through_an_alias_is_written_once() {
+    let out = one_file_with_defaults(
+        &ZodPlugin,
+        r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:
+    Node: { anyOf: [ { type: object, properties: { p: { oneOf: [ { type: object, properties: { next: { $ref: "#/components/schemas/Alias" } } } ] } } } ] }
+    Alias: { allOf: [ { $ref: "#/components/schemas/Node" } ] }
+"##,
+    );
+    assert!(
+        out.contains("get next() { return aliasSchema.optional(); }"),
+        "{out}"
+    );
+    assert!(
+        out.contains("export const aliasSchema = z.lazy(() => nodeSchema);"),
+        "{out}"
+    );
+    assert_eq!(out.matches("get p()").count(), 2, "{out}");
+}

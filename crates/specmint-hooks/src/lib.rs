@@ -813,10 +813,10 @@ impl<'a> HookCore<'a> {
         Some(PagingInput {
             plugin: self.settings.plugin,
             infinite: self.settings.infinite.as_ref()?,
-            types: Types {
-                names: SchemaTypeNames::new(self.naming, &self.styles, &self.spec.schemas)
+            types: Types::new(
+                SchemaTypeNames::new(self.naming, &self.styles, &self.spec.schemas)
                     .in_namespace(self.operation_types.namespace()),
-            },
+            ),
             schemas: &self.spec.schemas,
             names,
             return_type: self.settings.return_type,

@@ -4,7 +4,7 @@ use specmint::adapter::EnumValue;
 
 use crate::{OptionalType, nullable_type};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum TsType {
     Keyword(&'static str),
     Literal(EnumValue),
@@ -27,7 +27,7 @@ pub enum ArrayForm {
     Grouped,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct EnumMember {
     pub type_name: String,
     pub schema: Option<String>,
@@ -35,14 +35,14 @@ pub struct EnumMember {
     pub value: EnumValue,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ObjectType {
     pub fields: Vec<ObjectField>,
     pub index: Option<TsType>,
     pub interface: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ObjectField {
     pub name: String,
     pub key: String,
@@ -51,7 +51,7 @@ pub struct ObjectField {
     pub description: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TaggedType {
     pub base: TsType,
     pub property: String,
