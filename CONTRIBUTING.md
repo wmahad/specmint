@@ -24,10 +24,34 @@ pnpm build     # build the Node addon for your platform
 
 These run through Turborepo, which caches results, so a repeat run only redoes what changed.
 
+The Rust CLI takes the same flags as `specmint` and reads only `specmint.config.json`:
+
+```bash
+cargo run -p specmint-cli -- generate --force --timings
+cargo run -p specmint-cli -- validate ./openapi.yaml
+```
+
+## Repository layout
+
+```
+crates/
+├── specmint-core/      # pipeline: config → source → adapter → naming → plugins → write
+├── specmint-plugin-*/  # one crate per plugin
+├── specmint-hooks/     # shared by the hook plugins (ADR 0023)
+├── specmint-plugins/   # the built-in plugins in one list
+├── specmint-cli/       # Rust CLI, for development and benchmarks
+└── specmint-napi/      # Node addon
+packages/specmint/      # the npm package: bin, config helper, addon loader
+docs/                   # user docs, plus adr/ and agents/
+```
+
+Core never depends on a plugin. All plugins are compiled into one addon and switched on in config (ADR 0001). The npm package gets its binary from a `@specmint/<platform>` package (ADR 0021).
+
 ## Pull requests
 
 - Keep each PR to one change, and link the issue it closes.
 - Add or update tests for the change.
+- Document a new option in `docs/`: a row in its table and, if needed, a short example.
 - If the generated output changes, say so in the PR and explain why.
 - If the change reaches `specmint` users, run `pnpm changeset` and commit the changeset it writes. Merging the Version Packages PR that the release workflow keeps open bumps the version, writes `packages/specmint/CHANGELOG.md` and publishes.
 - CI must pass, and a maintainer reviews every PR before it is merged. PRs are squash-merged, so the PR title becomes the commit message: write it as a short summary of the change.
