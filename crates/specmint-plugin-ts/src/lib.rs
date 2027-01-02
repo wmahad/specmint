@@ -1,4 +1,4 @@
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -18,7 +18,7 @@ use specmint::adapter::{
 use specmint::config::{
     CaseStyle, Config, Mapped, OutputConfig, OverrideKind, OverrideMatch, PluginOutput, TypeMapping,
 };
-use specmint::cycles::{build_ref_graph, find_circular_names};
+use specmint::cycles::{MapCycles, build_ref_graph, find_circular_names};
 use specmint::error::Result;
 use specmint::naming::{
     Declaration, Naming, Override, OverrideSet, Scope, Slot, distinct_names, is_identifier_name,
@@ -29,7 +29,7 @@ use specmint::write::check_file_path;
 
 mod shape;
 
-pub use shape::{ArrayForm, EnumMember, ObjectField, ObjectType, TaggedType, TsType};
+pub use shape::{ArrayForm, EnumMember, ObjectField, ObjectType, RecordForm, TaggedType, TsType};
 
 pub struct TsPlugin;
 
@@ -592,6 +592,8 @@ pub struct SchemaTypeNames<'a> {
     widened: Rc<Cell<bool>>,
     used_refs: Option<Rc<RefCell<IndexSet<String>>>>,
     local_enum: Option<(&'a str, &'a TsType)>,
+    declaring: Option<&'a str>,
+    map_cycles: Rc<OnceCell<MapCycles>>,
 }
 
 impl<'a> SchemaTypeNames<'a> {
@@ -611,7 +613,34 @@ impl<'a> SchemaTypeNames<'a> {
             widened: Rc::default(),
             used_refs: None,
             local_enum: None,
+            declaring: None,
+            map_cycles: Rc::default(),
         }
+    }
+
+    fn record_form(&self, value: &SchemaNode) -> RecordForm {
+        let closes_cycle = self.declaring.is_some_and(|name| {
+            self.map_cycles
+                .get_or_init(|| {
+                    MapCycles::new(self.schemas, |name, schema| self.is_interface(name, schema))
+                })
+                .closes(name, value)
+        });
+        if closes_cycle {
+            RecordForm::IndexSignature
+        } else {
+            RecordForm::Generic
+        }
+    }
+
+    fn is_interface(&self, schema_name: &str, schema: &SchemaNode) -> bool {
+        matches!(
+            schema,
+            SchemaNode::Object {
+                nullable: false,
+                ..
+            }
+        ) && self.styles.syntax(schema_name) == ObjectSyntax::Interface
     }
 
     pub fn in_namespace(mut self, namespace: Option<&'a str>) -> Self {
@@ -667,8 +696,12 @@ impl<'a> SchemaTypeNames<'a> {
     }
 
     pub fn declaration_of(&self, schema_name: &str) -> Result<Option<TsType>> {
-        let Some(schema) = self.schemas.get(schema_name) else {
+        let Some((declaring, schema)) = self.schemas.get_key_value(schema_name) else {
             return Ok(None);
+        };
+        let names = Self {
+            declaring: Some(declaring),
+            ..self.clone()
         };
         let type_name = self.naming.schema_type_name(schema_name);
         let ty = match (schema, self.styles.enum_shape(schema_name, schema)) {
@@ -686,15 +719,10 @@ impl<'a> SchemaTypeNames<'a> {
             (SchemaNode::Enum { values, .. }, Some(EnumShape::AsConstObject)) => {
                 literal_union(values)
             }
-            (
-                SchemaNode::Object {
-                    nullable: false, ..
-                },
-                _,
-            ) if self.styles.syntax(schema_name) == ObjectSyntax::Interface => {
-                TsType::Object(Box::new(object_interface_type(schema, self, false)?))
+            _ if self.is_interface(schema_name, schema) => {
+                TsType::Object(Box::new(object_interface_type(schema, &names, false)?))
             }
-            _ => schema_to_type(schema, self, false)?,
+            _ => schema_to_type(schema, &names, false)?,
         };
         Ok(Some(ty))
     }
@@ -3077,12 +3105,7 @@ fn write_declaration(
                 schema_types.naming,
             );
         }
-        (
-            SchemaNode::Object {
-                nullable: false, ..
-            },
-            _,
-        ) if schema_types.styles.syntax(schema_name) == ObjectSyntax::Interface => {
+        _ if schema_types.is_interface(schema_name, schema) => {
             if let Some(ty) = schema_types.declaration_of(schema_name)? {
                 let body = schema_types.print(&ty);
                 let _ = writeln!(out, "export interface {type_name} {body}");
@@ -3343,7 +3366,11 @@ fn schema_to_type(
                         }
                         other => {
                             let value = schema_to_type(other, schema_types, strip_readonly)?;
-                            return Ok(TsType::Record(Box::new(value)).nullable(*nullable));
+                            let record = TsType::Record {
+                                value: Box::new(value),
+                                form: schema_types.record_form(other),
+                            };
+                            return Ok(record.nullable(*nullable));
                         }
                     }
                 }

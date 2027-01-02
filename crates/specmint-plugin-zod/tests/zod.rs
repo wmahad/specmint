@@ -1334,3 +1334,62 @@ components:
     );
     assert_eq!(out.matches("get p()").count(), 2, "{out}");
 }
+
+const MAP_CYCLES: &str = r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:
+    Map: { type: object, additionalProperties: { $ref: "#/components/schemas/Map" } }
+    Settings:
+      type: object
+      properties: { name: { type: string } }
+      additionalProperties: { $ref: "#/components/schemas/Settings" }
+    Value:
+      oneOf:
+        - { type: string }
+        - { type: array, items: { $ref: "#/components/schemas/Value" } }
+        - { $ref: "#/components/schemas/Values" }
+    Values: { type: object, additionalProperties: { $ref: "#/components/schemas/Value" } }
+    Tree: { type: object, properties: { woods: { $ref: "#/components/schemas/Woods" } } }
+    Woods: { type: object, additionalProperties: { $ref: "#/components/schemas/Tree" } }
+"##;
+
+#[test]
+fn a_cycle_through_map_values_alone_is_annotated_with_its_type() {
+    let zod = one_file(
+        &ZodPlugin,
+        &spec(MAP_CYCLES),
+        &config(json!({ "plugins": { "ts": true, "zod": true } })),
+    );
+    for line in [
+        "import type { Map, Settings, Value } from './types';",
+        "export const mapSchema: z.ZodType<Map> = z.object({",
+        "export const settingsSchema: z.ZodType<Settings> = z.object({",
+        "export const valueSchema: z.ZodType<Value> = z.union([",
+        "export const valuesSchema = z.object({",
+        "export const treeSchema = z.object({",
+        "export const woodsSchema = z.object({",
+    ] {
+        assert!(zod.contains(line), "{line}\n{zod}");
+    }
+}
+
+#[test]
+fn types_zod_writes_itself_cover_the_maps_on_the_cycle() {
+    let zod = one_file(
+        &ZodPlugin,
+        &spec(MAP_CYCLES),
+        &config(json!({ "plugins": { "zod": true } })),
+    );
+    for line in [
+        "type Map = { [key: string]: Map };",
+        "type Value = string | Value[] | Values;",
+        "type Values = { [key: string]: Value };",
+        "export const valuesSchema: z.ZodType<Values> = z.object({",
+        "export const woodsSchema = z.object({",
+    ] {
+        assert!(zod.contains(line), "{line}\n{zod}");
+    }
+}

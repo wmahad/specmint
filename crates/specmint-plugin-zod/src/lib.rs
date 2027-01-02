@@ -454,9 +454,10 @@ impl Plugin for ZodPlugin {
         let ts = TsOptions::from_config(ctx.config)?;
         let styles = ts.styles()?;
         let type_names = SchemaTypeNames::new(ctx.naming, &styles, &ctx.spec.schemas);
-        if annotated_components(&ctx.spec.schemas, &cycles)
+        let declares = |name: &str| reaches_ts_enum(name, &ctx.spec.schemas, &type_names);
+        if annotated_components(&ctx.spec.schemas, &cycles, declares)
             .iter()
-            .all(|name| reaches_ts_enum(name, &ctx.spec.schemas, &type_names))
+            .all(|name| declares(name))
         {
             return Ok(warnings);
         }
@@ -615,11 +616,18 @@ fn coerces(schema: &SchemaNode, pick: CoercionPick) -> bool {
     }
 }
 
-fn annotated_components<'s>(schemas: &'s SchemaMap, cycles: &Cycles<'_>) -> Vec<&'s str> {
+fn annotated_components<'s>(
+    schemas: &'s SchemaMap,
+    cycles: &Cycles<'_>,
+    declares: impl Fn(&str) -> bool,
+) -> Vec<&'s str> {
     schemas
         .keys()
         .map(String::as_str)
-        .filter(|name| cycles.is_circular_without_objects(name))
+        .filter(|name| {
+            cycles.needs_type_annotation(name)
+                || (cycles.is_circular_without_properties(name) && declares(name))
+        })
         .collect()
 }
 
@@ -677,7 +685,9 @@ fn render_zod_once(
     let styles = ts.styles()?;
     let type_names = SchemaTypeNames::new(naming, &styles, &spec.schemas);
     let cycles = Cycles::new(&spec.schemas);
-    let annotated = annotated_components(&spec.schemas, &cycles);
+    let types_on = plugin.config.plugins.is_on(TsPlugin.name());
+    let declares = |name: &str| !types_on || reaches_ts_enum(name, &spec.schemas, &type_names);
+    let annotated = annotated_components(&spec.schemas, &cycles, declares);
 
     let mut taken: HashSet<String> = HashSet::new();
     for name in spec.schemas.keys() {
@@ -703,10 +713,8 @@ fn render_zod_once(
     }
     let blobs = blob_schema_names(spec);
     let _ = writeln!(out, "{}", zod.import_line(output));
-    let types_on = plugin.config.plugins.is_on(TsPlugin.name());
-    let (imported, declared): (Vec<&str>, Vec<&str>) = annotated
-        .iter()
-        .partition(|name| types_on && !reaches_ts_enum(name, &spec.schemas, &type_names));
+    let (imported, declared): (Vec<&str>, Vec<&str>) =
+        annotated.iter().partition(|name| !declares(name));
     if !imported.is_empty() {
         let names = imported
             .iter()
@@ -738,12 +746,14 @@ fn render_zod_once(
         let local_types =
             SchemaTypeNames::new(naming, &styles, &spec.schemas).with_ref_renderer(&local_ref);
         for name in &declared {
-            let _ = writeln!(
-                out,
-                "type {} = {};",
-                local_name(name),
-                local_types.type_expression(&spec.schemas[*name])?
-            );
+            if let Some(ty) = local_types.declaration_of(name)? {
+                let _ = writeln!(
+                    out,
+                    "type {} = {};",
+                    local_name(name),
+                    local_types.print(&ty)
+                );
+            }
         }
     }
     out.push('\n');

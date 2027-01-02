@@ -17,6 +17,8 @@ pub enum CycleKind {
 enum RefScope {
     Everywhere,
     OutsideObjects,
+    OutsideProperties,
+    OutsideArraysAndProperties,
 }
 
 pub fn collect_refs(schema: &SchemaNode) -> IndexSet<String> {
@@ -35,19 +37,37 @@ fn collect_refs_into(schema: &SchemaNode, scope: RefScope, out: &mut IndexSet<St
             out.insert(name.clone());
         }
         SchemaNode::Object { .. } if scope == RefScope::OutsideObjects => {}
+        SchemaNode::Object { properties, .. }
+            if scope == RefScope::OutsideArraysAndProperties && !properties.is_empty() => {}
+        SchemaNode::Array { .. } if scope == RefScope::OutsideArraysAndProperties => {}
         SchemaNode::Object {
             properties,
             additional_properties,
             ..
         } => {
-            for prop in properties.values() {
-                collect_refs_into(prop, scope, out);
+            if scope == RefScope::Everywhere {
+                for prop in properties.values() {
+                    collect_refs_into(prop, scope, out);
+                }
             }
             if let Some(ap) = additional_properties {
                 collect_refs_into(ap, scope, out);
             }
         }
         SchemaNode::Array { items, .. } => collect_refs_into(items, scope, out),
+        SchemaNode::AllOf { items, .. } if scope == RefScope::OutsideArraysAndProperties => {
+            let is_object = |item: &SchemaNode| matches!(item, SchemaNode::Object { .. });
+            for merged in items.chunk_by(|left, right| is_object(left) && is_object(right)) {
+                let has_properties = merged.iter().any(|item| {
+                    matches!(item, SchemaNode::Object { properties, .. } if !properties.is_empty())
+                });
+                if !has_properties {
+                    for item in merged {
+                        collect_refs_into(item, scope, out);
+                    }
+                }
+            }
+        }
         SchemaNode::AllOf { items, .. }
         | SchemaNode::OneOf { items, .. }
         | SchemaNode::AnyOf { items, .. } => {
@@ -124,6 +144,8 @@ pub struct Cycles<'a> {
     graph: RefGraph,
     circular: IndexSet<String>,
     circular_without_objects: IndexSet<String>,
+    circular_without_properties: IndexSet<String>,
+    circular_through_maps: IndexSet<String>,
 }
 
 impl<'a> Cycles<'a> {
@@ -132,17 +154,34 @@ impl<'a> Cycles<'a> {
         let circular = find_circular_names(&graph);
         let circular_without_objects =
             find_circular_names(&ref_graph_in(schemas, RefScope::OutsideObjects));
+        let mut maps = ref_graph_in(schemas, RefScope::OutsideProperties);
+        let circular_without_properties = find_circular_names(&maps);
+        maps.retain(|name, _| !circular_without_objects.contains(name));
         Self {
             schemas,
             graph,
             circular,
             circular_without_objects,
+            circular_without_properties,
+            circular_through_maps: find_circular_names(&maps),
         }
     }
 
     pub fn is_circular_without_objects(&self, name: &str) -> bool {
         self.circular_without_objects
             .contains(resolve_ref_name(name, self.schemas))
+    }
+
+    pub fn is_circular_without_properties(&self, name: &str) -> bool {
+        self.circular_without_properties
+            .contains(resolve_ref_name(name, self.schemas))
+    }
+
+    pub fn needs_type_annotation(&self, name: &str) -> bool {
+        self.is_circular_without_objects(name)
+            || self
+                .circular_through_maps
+                .contains(resolve_ref_name(name, self.schemas))
     }
 
     pub fn schemas(&self) -> &'a SchemaMap {
@@ -162,6 +201,28 @@ impl<'a> Cycles<'a> {
 
     pub fn property_kind(&self, root: &str, prop_schema: &SchemaNode) -> CycleKind {
         property_cycle_kind(root, prop_schema, self.schemas, &self.graph, &self.circular)
+    }
+}
+
+#[derive(Debug)]
+pub struct MapCycles {
+    graph: RefGraph,
+    circular: IndexSet<String>,
+}
+
+impl MapCycles {
+    pub fn new(schemas: &SchemaMap, is_interface: impl Fn(&str, &SchemaNode) -> bool) -> Self {
+        let mut graph = ref_graph_in(schemas, RefScope::OutsideArraysAndProperties);
+        graph.retain(|name, _| !is_interface(name, &schemas[name]));
+        let circular = find_circular_names(&graph);
+        Self { graph, circular }
+    }
+
+    pub fn closes(&self, root: &str, value: &SchemaNode) -> bool {
+        self.circular.contains(root)
+            && collect_refs_in(value, RefScope::OutsideArraysAndProperties)
+                .iter()
+                .any(|name| can_reach(&self.graph, name, root))
     }
 }
 
@@ -313,6 +374,68 @@ mod tests {
         assert!(!cycles.is_circular_without_objects("Tree"));
         assert!(!cycles.is_circular_without_objects("Woods"));
         assert!(!cycles.is_circular_without_objects("Node"));
+    }
+
+    fn map_of(value: SchemaNode) -> SchemaNode {
+        let mut map = obj_with_ref("unused", "Unused");
+        if let SchemaNode::Object {
+            properties,
+            additional_properties,
+            ..
+        } = &mut map
+        {
+            properties.clear();
+            *additional_properties = Some(Box::new(value));
+        }
+        map
+    }
+
+    #[test]
+    fn a_cycle_of_maps_is_circular_without_properties() {
+        let mut schemas = SchemaMap::new();
+        schemas.insert("A".into(), map_of(alias_of("B")));
+        schemas.insert("B".into(), map_of(array_of("A")));
+        schemas.insert("C".into(), map_of(alias_of("A")));
+        let cycles = Cycles::new(&schemas);
+        for (name, circular) in [("A", true), ("B", true), ("C", false)] {
+            assert_eq!(cycles.is_circular_without_properties(name), circular);
+            assert_eq!(cycles.needs_type_annotation(name), circular);
+            assert!(!cycles.is_circular_without_objects(name));
+        }
+    }
+
+    #[test]
+    fn a_map_of_a_component_on_an_array_cycle_needs_no_type_annotation() {
+        let mut schemas = SchemaMap::new();
+        schemas.insert(
+            "Value".into(),
+            SchemaNode::AnyOf {
+                items: vec![array_of("Value"), alias_of("Values")],
+                discriminator: None,
+                nullable: false,
+            },
+        );
+        schemas.insert("Values".into(), map_of(alias_of("Value")));
+        let cycles = Cycles::new(&schemas);
+        assert!(cycles.is_circular_without_properties("Values"));
+        assert!(cycles.needs_type_annotation("Value"));
+        assert!(!cycles.needs_type_annotation("Values"));
+    }
+
+    #[test]
+    fn a_map_closes_a_cycle_that_no_array_or_interface_breaks() {
+        let mut schemas = SchemaMap::new();
+        schemas.insert("A".into(), map_of(alias_of("B")));
+        schemas.insert("B".into(), map_of(alias_of("A")));
+        schemas.insert("Outside".into(), map_of(alias_of("A")));
+        schemas.insert("Listed".into(), map_of(array_of("Listed")));
+        let maps = MapCycles::new(&schemas, |_, _| false);
+        assert!(maps.closes("A", &alias_of("B")));
+        assert!(!maps.closes("A", &alias_of("Listed")));
+        assert!(!maps.closes("Outside", &alias_of("A")));
+        assert!(!maps.closes("Listed", &array_of("Listed")));
+        let maps = MapCycles::new(&schemas, |name, _| name == "B");
+        assert!(!maps.closes("A", &alias_of("B")));
     }
 
     #[test]

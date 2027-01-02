@@ -1107,3 +1107,28 @@ fn type_mode_schema_returns_the_declared_type_and_inferred_returns_the_overridde
     .to_string();
     assert!(err.contains("expected `inferred` or `schema`"), "{err}");
 }
+
+#[test]
+fn an_all_of_maps_with_different_values_is_an_empty_object() {
+    let factories = one_file_with_defaults(
+        &FakerPlugin,
+        r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:
+    Texts: { type: object, additionalProperties: { type: string } }
+    Different: { allOf: [ { $ref: "#/components/schemas/Texts" }, { type: object, additionalProperties: { type: number } } ] }
+    Same: { allOf: [ { $ref: "#/components/schemas/Texts" }, { type: object, additionalProperties: { type: string } } ] }
+"##,
+    );
+    assert!(
+        factories.contains("const defaults: Different = {};"),
+        "{factories}"
+    );
+    assert!(
+        factories.contains("const defaults: Same = createTexts();"),
+        "{factories}"
+    );
+}
