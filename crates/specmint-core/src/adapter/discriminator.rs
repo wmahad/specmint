@@ -406,6 +406,7 @@ fn tag_object(property: &str, values: Vec<EnumValue>) -> SchemaNode {
         nullable: false,
         description: None,
         untyped: false,
+        typeless: false,
     }
 }
 

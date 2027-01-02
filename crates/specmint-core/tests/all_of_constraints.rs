@@ -634,7 +634,16 @@ fn steps_combine_to_their_least_common_multiple() {
         (0.01, 0.01, Some(0.01)),
         (1e18, 10.0, Some(1e18)),
         (0.3, 0.30000004, Some(2250000.3)),
+        (1.0 / 3.0, 0.5, None),
         (0.3, 7e-13, None),
+        (1e-13, 3e-13, Some(3e-13)),
+        (
+            std::f64::consts::PI,
+            std::f64::consts::TAU,
+            Some(std::f64::consts::TAU),
+        ),
+        (4e15, 6e15, None),
+        (0.1, 1e300, None),
     ] {
         assert_eq!(common_multiple(own, other), both, "{own} and {other}");
         assert_eq!(common_multiple(other, own), both, "{other} and {own}");

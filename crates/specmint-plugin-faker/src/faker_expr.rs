@@ -1,4 +1,7 @@
-use crate::all_of::{Combined, Shape, is_array, items_of, needs_empty_list};
+use crate::all_of::{
+    Combined, Shape, adds_to_an_object, has_typed_extras, is_array, is_reference_to_any_object,
+    items_of, needs_empty_list,
+};
 use crate::helpers::{Helper, Helpers};
 use crate::names;
 use crate::patterns::{faker_gap, faker_throws};
@@ -211,15 +214,22 @@ pub fn faker_expr(
             let body = parts.join(",\n");
             format!("{{\n{body},\n  }}")
         }
-        SchemaNode::AllOf { items, nullable } => match Combined::of(items, *nullable, schemas) {
-            Some(combined) if !keeps_member_exprs(&combined, items, schemas, ctx) => {
-                combined_expr(&combined, items, naming, schemas, ctx)
+        SchemaNode::AllOf { items, nullable } => {
+            let combined = Combined::of(items, *nullable, schemas);
+            if let Some(combined) = combined.as_ref().filter(|found| !found.is_only_objects()) {
+                return match member_to_keep(combined, items, schemas, ctx) {
+                    Some(member) => object_expr(&[member], naming, schemas, ctx),
+                    None => combined_expr(combined, items, naming, schemas, ctx),
+                };
             }
-            _ => {
-                let members: Vec<&SchemaNode> = items.iter().collect();
-                object_expr(&members, naming, schemas, ctx)
-            }
-        },
+            let typed_extras = items.iter().any(|item| has_typed_extras(item, schemas));
+            let members: Vec<&SchemaNode> = items
+                .iter()
+                .filter(|item| combined.is_none() || adds_to_an_object(item, schemas))
+                .filter(|item| !typed_extras || !is_reference_to_any_object(item, schemas))
+                .collect();
+            object_expr(&members, naming, schemas, ctx)
+        }
         SchemaNode::OneOf {
             items,
             discriminator,
@@ -425,20 +435,19 @@ fn union_branches(
         .collect()
 }
 
-fn keeps_member_exprs(
-    combined: &Combined<'_>,
-    items: &[SchemaNode],
-    schemas: &SchemaMap,
+fn member_to_keep<'a>(
+    combined: &Combined<'a>,
+    items: &'a [SchemaNode],
+    schemas: &'a SchemaMap,
     ctx: FakerCtx<'_>,
-) -> bool {
+) -> Option<&'a SchemaNode> {
     let refers_to_root = |item: &SchemaNode| {
         matches!(item, SchemaNode::Ref { name }
             if ctx.root_schema == Some(resolve_ref_name(name, schemas)))
     };
-    combined.is_only_objects()
-        || (combined.has_one_member()
-            && combined.shapes() != [&Shape::Null]
-            && !items.iter().any(refers_to_root))
+    combined
+        .only_member(items, schemas)
+        .filter(|member| combined.shapes() != [&Shape::Null] && !refers_to_root(member))
 }
 
 fn combined_expr(
@@ -449,6 +458,11 @@ fn combined_expr(
     ctx: FakerCtx<'_>,
 ) -> String {
     let shapes = combined.shapes();
+    let cast_path = ctx.type_path;
+    let member_path = cast_path
+        .filter(|_| combined.has_union)
+        .map(TypePath::in_union);
+    let ctx = ctx.with_type(member_path.as_ref().or(cast_path));
     let own_factory = items.iter().find(|item| {
         matches!(item, SchemaNode::Ref { name }
             if ctx.root_schema != Some(resolve_ref_name(name, schemas)))
@@ -465,15 +479,17 @@ fn combined_expr(
             format!("faker.helpers.arrayElement([{}])()", branches.join(", "))
         }
     };
-    let typed_apart = combined.conflict.is_some()
-        || shapes.iter().any(|shape| match shape {
-            Shape::Enum(_) => true,
-            Shape::Primitive { .. } => {
-                ctx.schema_types.mapping().revives() || ctx.schema_types.binary_as_blob()
-            }
-            _ => false,
-        });
-    match ctx.type_path {
+    let typed_apart = shapes.iter().any(|shape| match shape {
+        Shape::Enum(_) | Shape::Array { .. } => true,
+        Shape::Primitive { .. } => {
+            ctx.schema_types.mapping().revives() || ctx.schema_types.binary_as_blob()
+        }
+        _ => false,
+    });
+    match cast_path {
+        Some(path) if combined.conflict.is_some() => {
+            format!("{expr} as unknown as NonNullable<{}>", path.as_str())
+        }
         Some(path) if typed_apart => format!("{expr} as NonNullable<{}>", path.as_str()),
         _ => expr,
     }

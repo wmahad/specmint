@@ -3,7 +3,7 @@ use specmint::adapter::{
     SchemaNode, common_multiple,
 };
 use specmint::config::TypeMapping;
-use specmint::cycles::Cycles;
+use specmint::cycles::{Cycles, resolve_ref_name};
 
 use crate::faker_expr::{has_number, tightest_bounds};
 
@@ -38,6 +38,7 @@ pub struct Combined<'a> {
     pub conflict: Option<String>,
     members: usize,
     all_objects: bool,
+    pub has_union: bool,
 }
 
 impl<'a> Combined<'a> {
@@ -88,14 +89,27 @@ impl<'a> Combined<'a> {
         self.conflict.is_none() && self.all_objects && self.has_objects()
     }
 
+    fn replaces_members(&self) -> bool {
+        !self.is_only_objects() && (self.members > 1 || self.shapes() == [&Shape::Null])
+    }
+
     fn allows_null(&self) -> bool {
         self.alternatives
             .iter()
             .any(|alternative| alternative.nullable)
     }
 
-    pub fn has_one_member(&self) -> bool {
-        self.members == 1
+    pub fn only_member(
+        &self,
+        items: &'a [SchemaNode],
+        schemas: &'a SchemaMap,
+    ) -> Option<&'a SchemaNode> {
+        if self.members > 1 {
+            return None;
+        }
+        items
+            .iter()
+            .find(|item| read(item, schemas, &mut Vec::new()).is_some())
     }
 
     pub fn is_written_by(&self, member: &'a SchemaNode, schemas: &'a SchemaMap) -> bool {
@@ -105,6 +119,38 @@ impl<'a> Combined<'a> {
                 && (self.allows_null() || !own.allows_null())
         })
     }
+}
+
+pub fn has_typed_extras(member: &SchemaNode, schemas: &SchemaMap) -> bool {
+    let target = match member {
+        SchemaNode::Ref { name } => schemas.get(resolve_ref_name(name, schemas)),
+        member => Some(member),
+    };
+    matches!(target, Some(SchemaNode::Object { additional_properties: Some(extra), .. })
+        if !matches!(**extra, SchemaNode::Unknown { .. }))
+}
+
+pub fn is_reference_to_any_object(member: &SchemaNode, schemas: &SchemaMap) -> bool {
+    let SchemaNode::Ref { name } = member else {
+        return false;
+    };
+    matches!(schemas.get(resolve_ref_name(name, schemas)),
+        Some(SchemaNode::Object { properties, additional_properties, .. })
+            if properties.is_empty()
+                && additional_properties
+                    .as_deref()
+                    .is_none_or(|extra| matches!(extra, SchemaNode::Unknown { .. })))
+}
+
+pub fn adds_to_an_object(member: &SchemaNode, schemas: &SchemaMap) -> bool {
+    let is_union = match member {
+        SchemaNode::Ref { name } => matches!(
+            schemas.get(resolve_ref_name(name, schemas)),
+            Some(SchemaNode::OneOf { .. } | SchemaNode::AnyOf { .. })
+        ),
+        member => matches!(member, SchemaNode::OneOf { .. } | SchemaNode::AnyOf { .. }),
+    };
+    !is_union || read(member, schemas, &mut Vec::new()).is_some()
 }
 
 pub fn items_of(items: &[&SchemaNode]) -> SchemaNode {
@@ -181,6 +227,7 @@ fn read<'a>(
             alternatives: vec![Alternative { shape, nullable }],
             conflict: None,
             members: 1,
+            has_union: false,
         })
     };
     match schema {
@@ -251,6 +298,7 @@ fn read<'a>(
         SchemaNode::Object {
             properties,
             additional_properties,
+            typeless: true,
             ..
         } if properties.is_empty()
             && additional_properties
@@ -270,13 +318,9 @@ fn read<'a>(
             let mut alternatives = Vec::new();
             let mut conflict = None;
             for item in items {
-                if matches!(item, SchemaNode::Object { .. }) {
-                    alternatives.extend(one(Shape::Object(vec![item]), false)?.alternatives);
-                    continue;
-                }
                 let member = read(item, schemas, open)?;
                 if member.conflict.is_some() {
-                    conflict = conflict.or(member.conflict);
+                    conflict = conflict.or(Some(member));
                 } else {
                     alternatives.extend(member.alternatives);
                 }
@@ -286,7 +330,7 @@ fn read<'a>(
             }
             alternatives.truncate(MOST_ALTERNATIVES);
             if alternatives.is_empty() {
-                return None;
+                return conflict;
             }
             if alternatives
                 .iter()
@@ -303,6 +347,7 @@ fn read<'a>(
                 conflict: None,
                 members: 1,
                 all_objects: false,
+                has_union: true,
             })
         }
     }
@@ -319,6 +364,7 @@ fn combine<'a>(
     for member in members {
         combined.members += 1;
         combined.all_objects &= member.all_objects;
+        combined.has_union |= member.has_union;
         let mut fitting: Vec<Alternative<'a>> = Vec::new();
         let mut clash = None;
         for own in &combined.alternatives {
@@ -625,6 +671,7 @@ pub fn conflict_warnings(spec: &ParsedSpec) -> Vec<String> {
         collect(
             schema,
             format!("components.schemas.{name}"),
+            false,
             &cycles,
             &mut found,
         );
@@ -635,6 +682,7 @@ pub fn conflict_warnings(spec: &ParsedSpec) -> Vec<String> {
             collect(
                 body,
                 format!("the request body of {id}"),
+                false,
                 &cycles,
                 &mut found,
             );
@@ -643,6 +691,7 @@ pub fn conflict_warnings(spec: &ParsedSpec) -> Vec<String> {
             collect(
                 schema,
                 format!("the {code} response of {id}"),
+                false,
                 &cycles,
                 &mut found,
             );
@@ -651,40 +700,68 @@ pub fn conflict_warnings(spec: &ParsedSpec) -> Vec<String> {
     found
 }
 
-fn collect(schema: &SchemaNode, location: String, cycles: &Cycles<'_>, found: &mut Vec<String>) {
+fn collect(
+    schema: &SchemaNode,
+    location: String,
+    is_settled: bool,
+    cycles: &Cycles<'_>,
+    found: &mut Vec<String>,
+) {
     match schema {
         SchemaNode::Object { properties, .. } => {
             for (name, property) in properties {
                 collect(
                     property,
                     format!("{location}.properties.{name}"),
+                    false,
                     cycles,
                     found,
                 );
             }
         }
         SchemaNode::Array { items, .. } => {
-            collect(items, format!("{location}.items"), cycles, found);
+            collect(items, format!("{location}.items"), false, cycles, found);
         }
-        SchemaNode::AllOf { items, .. } => {
-            if let Some(reason) = conflict_in(schema, cycles) {
+        SchemaNode::AllOf { items, nullable } => {
+            if !is_settled && let Some(reason) = conflict_in(schema, cycles) {
                 found.push(format!(
                     "{location} has allOf members that no generated value fits together ({reason}), so its factory values fit only some of them"
                 ));
                 return;
             }
+            let is_settled = is_settled
+                || Combined::of(items, *nullable, cycles.schemas())
+                    .is_some_and(|combined| combined.replaces_members());
             for (index, item) in items.iter().enumerate() {
-                collect(item, format!("{location}.allOf[{index}]"), cycles, found);
+                collect(
+                    item,
+                    format!("{location}.allOf[{index}]"),
+                    is_settled,
+                    cycles,
+                    found,
+                );
             }
         }
         SchemaNode::OneOf { items, .. } => {
             for (index, item) in items.iter().enumerate() {
-                collect(item, format!("{location}.oneOf[{index}]"), cycles, found);
+                collect(
+                    item,
+                    format!("{location}.oneOf[{index}]"),
+                    is_settled,
+                    cycles,
+                    found,
+                );
             }
         }
         SchemaNode::AnyOf { items, .. } => {
             for (index, item) in items.iter().enumerate() {
-                collect(item, format!("{location}.anyOf[{index}]"), cycles, found);
+                collect(
+                    item,
+                    format!("{location}.anyOf[{index}]"),
+                    is_settled,
+                    cycles,
+                    found,
+                );
             }
         }
         SchemaNode::Ref { .. }

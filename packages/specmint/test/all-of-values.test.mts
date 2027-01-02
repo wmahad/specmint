@@ -153,13 +153,7 @@ for (const [mode, config] of Object.entries(setups)) {
     const reported = [...generated.stderr.matchAll(/^warning: components\.schemas\.(\S+) has allOf members that no generated value fits together/gm)].map(([, name]) => name).filter((name) => !contradictoryLimits.some(([limits]) => name?.endsWith(limits)));
     assert.deepEqual(reported.sort(), contradictory.flatMap(([name]) => [name, `Holder.properties.${name}`]).sort());
     assert.match(generated.stderr, /components\.schemas\.IdMail has .* \(a string of format `uuid` and a string of format `email`\), so its factory values fit only some of them/);
-    const files = ["types.ts", "factories.ts", ...(mode === "mapped" ? [] : ["zod.ts"])].map((file) => `gen/${file}`);
-    const checked = spawnSync(
-      tsc,
-      ["--noEmit", "--strict", "--module", "nodenext", "--target", "es2023", "--lib", "es2023,dom", "--allowImportingTsExtensions", "--verbatimModuleSyntax", "--skipLibCheck", "--types", "", "--pretty", "false", ...files],
-      { cwd: root, encoding: "utf8" },
-    );
-    const failures: string[] = (checked.stdout + checked.stderr).split("\n").filter(Boolean);
+    const failures = typeErrors(root, ["types", "factories", ...(mode === "mapped" ? [] : ["zod"])]);
     if (mode !== "mapped") {
       const factories = await import(pathToFileURL(path.join(root, "gen", "factories.ts")).href);
       const schemas = await import(pathToFileURL(path.join(root, "gen", "zod.ts")).href);
@@ -190,31 +184,53 @@ for (const [mode, config] of Object.entries(setups)) {
   });
 }
 
-test("a member without a type or properties neither warns nor changes the kind of value", async () => {
-  const typed: [name: string, schema: string, fits: (value: unknown) => boolean][] = [
-    ["Text", ref("Text"), text],
-    ["Integer", "{ type: integer }", whole],
-    ["List", "{ type: array, items: { type: string } }", list(text)],
-    ["Kind", ref("Kind"), text],
-    ["Union", "{ oneOf: [ { type: string }, { type: integer } ] }", (value) => text(value) || whole(value)],
-  ];
-  const untyped = [
-    "{}",
-    "{ description: d }",
-    "{ title: t }",
-    "{ minimum: 3 }",
-    "{ minLength: 2 }",
-    "{ maxItems: 2 }",
-    "{ required: [a] }",
-    "{ format: email }",
-    "{ readOnly: true }",
-    "{ additionalProperties: false }",
-    "{ minProperties: 1 }",
-  ];
-  const members = typed.flatMap(([name, schema, fits]) =>
-    untyped.map((other, index) => ({ name: `${name}Beside${index}`, schema: `{ allOf: [ ${schema}, ${other} ] }`, fits })),
+const kinds: [name: string, schema: string, fits: (value: unknown) => boolean][] = [
+  ["Text", "{ type: string, minLength: 2 }", text],
+  ["Integer", "{ type: integer }", whole],
+  ["Number", "{ type: number }", (value) => typeof value === "number"],
+  ["Flag", "{ type: boolean }", (value) => typeof value === "boolean"],
+  ["List", "{ type: array, items: { type: string } }", list(text)],
+  ["Choice", "{ type: string, enum: [bb, dog] }", (value) => value === "bb" || value === "dog"],
+  ["Either", "{ oneOf: [ { type: string }, { type: integer } ] }", (value) => text(value) || whole(value)],
+];
+const anObject = (value: unknown) => typeof value === "object" && value !== null && !Array.isArray(value);
+const quiet = [
+  "{}",
+  "{ description: d }",
+  "{ title: t }",
+  "{ minProperties: 1 }",
+  "{ readOnly: true }",
+  "{ anyOf: [ { description: d } ] }",
+  "{ anyOf: [ { minimum: 3 } ] }",
+  "{ oneOf: [ { minimum: 3 }, { maximum: 1 } ] }",
+];
+const quietButWrittenAsAnObject = [
+  "{ required: [a] }",
+  "{ additionalProperties: true }",
+  "{ additionalProperties: false }",
+  "{ anyOf: [ { required: [a] }, { required: [b] } ] }",
+];
+const clashing = [
+  "{ type: object }",
+  "{ type: object, required: [a] }",
+  "{ type: object, additionalProperties: true }",
+  "{ properties: { a: { type: string } } }",
+  "{ additionalProperties: { type: string } }",
+];
+
+test("only a member that names a type or a shape can clash with the value of the others", async () => {
+  const others = [...quiet, ...quietButWrittenAsAnObject, ...clashing];
+  const members = kinds.flatMap(([kind, schema, fits]) =>
+    others.flatMap((other, index) => {
+      const named = { kind: ref(`${kind}Kind`), other: ref(`Other${index}`) };
+      return [
+        ["Inline", schema, other],
+        ["Named", named.kind, named.other],
+        ["Behind", named.other, schema],
+      ].map(([way, first, second]) => ({ name: `${kind}${way}${index}`, schema: `{ allOf: [ ${first}, ${second} ] }`, other, fits: way === "Behind" && clashing.includes(other) ? anObject : fits }));
+    }),
   );
-  const root = path.join(dir, "untyped");
+  const root = path.join(dir, "kinds");
   mkdirSync(root);
   writeFileSync(
     path.join(root, "spec.yaml"),
@@ -223,21 +239,90 @@ openapi: 3.0.3
 info: { title: t, version: "1" }
 paths: {}
 components:
-  schemas:${components}${members.map(({ name, schema }) => `    ${name}: ${schema}`).join("\n")}
-    IdMail: { allOf: [ ${ref("Id")}, ${ref("Mail")}, { description: d } ] }
+  schemas:
+${kinds.map(([kind, schema]) => `    ${kind}Kind: ${schema}`).join("\n")}
+${others.map((other, index) => `    Other${index}: ${other}`).join("\n")}
+${members.map(({ name, schema }) => `    ${name}: ${schema}`).join("\n")}
 `,
   );
+  const { generated, factories, schemas, failures } = await generate(root);
+  const reported = [...generated.stderr.matchAll(/components\.schemas\.(\S+) has allOf members that no generated value fits/g)];
+  assert.deepEqual(
+    reported.map(([, name]) => name).sort(),
+    members.filter(({ other }) => clashing.includes(other)).map(({ name }) => name).sort(),
+  );
+  for (const { name, schema, other, fits } of members) {
+    const value = attempt(factories[`create${name}`]);
+    if (!fits(value)) failures.push(`${name} ${schema}: ${shown(value)}`);
+    const parsed = schemas[`${name[0]?.toLowerCase()}${name.slice(1)}Schema`].safeParse(value);
+    if (quiet.includes(other) && !parsed.success) failures.push(`${name} ${schema}: zod rejects ${shown(value)}`);
+  }
+  assert.deepEqual(failures, []);
+});
+
+test("a list narrowed by a union type-checks, and steps are only merged when the result is exact", async () => {
+  const root = path.join(dir, "narrowed");
+  mkdirSync(root);
+  const lists = "{ type: array, items: { type: string } }";
+  const choices = "{ type: array, items: { type: string, enum: [bb, dog] } }";
+  writeFileSync(
+    path.join(root, "spec.yaml"),
+    `
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:
+    Choices: { allOf: [ ${lists}, { oneOf: [ ${choices}, { type: string, enum: [bb, dog] } ] } ] }
+    Flagged: { allOf: [ ${lists}, { anyOf: [ ${choices}, { type: boolean } ] } ] }
+    Unfit: { allOf: [ { type: array, items: { type: integer } }, { type: number }, { oneOf: [ ${choices} ] } ] }
+    Mapped: { allOf: [ { anyOf: [ { minimum: 3 } ] }, { additionalProperties: { type: string } } ] }
+    Emptied: { allOf: [ ${lists}, { anyOf: [ { allOf: [ { type: number }, { type: string, enum: [bb] } ] } ] } ] }
+    Nested: { allOf: [ { anyOf: [ ${choices}, { type: boolean } ] }, { oneOf: [ { properties: { a: { type: string } } }, ${lists}, { type: string, enum: [bb] } ] } ] }
+    AnyObject: { type: object }
+    Strings: { allOf: [ { type: object, additionalProperties: { type: string } }, { $ref: "#/components/schemas/AnyObject" } ] }
+    Third: { type: number, minimum: 1, multipleOf: 0.3333333333333333, allOf: [ { multipleOf: 0.5 } ] }
+    Steps: { allOf: [ { type: number, multipleOf: 0.2 }, { type: number, multipleOf: 0.3 } ] }
+`,
+  );
+  const { generated, factories, schemas, failures } = await generate(root);
+  assert.match(generated.stderr, /`multipleOf` narrows an allOf member .*components\.schemas\.Third/);
+  assert.match(generated.stderr, /components\.schemas\.Emptied has allOf members that no generated value fits/);
+  for (const name of ["Choices", "Flagged", "Mapped", "Nested", "Strings", "Third", "Steps"]) {
+    for (let run = 0; run < 5; run += 1) {
+      const value = attempt(factories[`create${name}`]);
+      if (!schemas[`${name[0]?.toLowerCase()}${name.slice(1)}Schema`].safeParse(value).success) failures.push(`${name}: zod rejects ${shown(value)}`);
+    }
+  }
+  const steps = Array.from({ length: 20 }, () => factories.createSteps() / 0.6);
+  assert.ok(steps.every((count) => Math.abs(count - Math.round(count)) < 1e-6), `${steps}`);
+  assert.deepEqual(failures, []);
+});
+
+async function generate(root: string) {
   writeFileSync(
     path.join(root, "specmint.config.json"),
-    JSON.stringify({ input: "spec.yaml", output: { path: "gen", extension: { ".ts": ".ts" } }, plugins: { ts: true, faker: true } }),
+    JSON.stringify({
+      input: "spec.yaml",
+      output: { path: "gen", defaultBanner: false, extension: { ".ts": ".ts" } },
+      plugins: { ts: true, zod: true, faker: true },
+    }),
   );
   const generated = spawnSync(process.execPath, [cli, "--force"], { cwd: root, encoding: "utf8" });
   assert.equal(generated.status, 0, generated.stderr);
-  const reported = [...generated.stderr.matchAll(/components\.schemas\.(\S+) has allOf members that no generated value fits/g)];
-  assert.deepEqual(reported.map(([, name]) => name), ["IdMail"]);
-  const factories = await import(pathToFileURL(path.join(root, "gen", "factories.ts")).href);
-  for (const { name, schema, fits } of members) {
-    const value = attempt(factories[`create${name}`]);
-    assert.ok(fits(value), `${schema}: ${shown(value)}`);
-  }
-});
+  return {
+    generated,
+    failures: typeErrors(root, ["types", "factories", "zod"]),
+    factories: await import(pathToFileURL(path.join(root, "gen", "factories.ts")).href),
+    schemas: await import(pathToFileURL(path.join(root, "gen", "zod.ts")).href),
+  };
+}
+
+function typeErrors(root: string, names: string[]): string[] {
+  const checked = spawnSync(
+    tsc,
+    ["--noEmit", "--strict", "--module", "nodenext", "--target", "es2023", "--lib", "es2023,dom", "--allowImportingTsExtensions", "--verbatimModuleSyntax", "--skipLibCheck", "--types", "", "--pretty", "false", ...names.map((name) => `gen/${name}.ts`)],
+    { cwd: root, encoding: "utf8" },
+  );
+  return (checked.stdout + checked.stderr).split("\n").filter(Boolean);
+}

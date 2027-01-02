@@ -435,6 +435,8 @@ pub enum SchemaNode {
         description: Option<String>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         untyped: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        typeless: bool,
     },
     Array {
         items: Box<SchemaNode>,
@@ -490,6 +492,7 @@ impl SchemaNode {
                 nullable,
                 description,
                 untyped,
+                typeless,
             } => {
                 let properties: indexmap::IndexMap<_, _> = properties
                     .iter()
@@ -512,6 +515,7 @@ impl SchemaNode {
                     nullable: *nullable,
                     description: description.clone(),
                     untyped: *untyped,
+                    typeless: *typeless,
                 }
             }
             SchemaNode::Array {
@@ -568,26 +572,42 @@ pub struct NumberBounds {
     pub multiple_of: Option<f64>,
 }
 
+const MOST_DECIMALS: u32 = 9;
+const SAFE_INTEGER: u128 = 1 << 53;
+
 pub fn common_multiple(own: f64, other: f64) -> Option<f64> {
-    let whole = |value: f64| {
-        let near = value.round();
-        ((value - near).abs() <= near * 1e-12 && (1.0..1e15).contains(&near))
-            .then_some(near as u128)
-    };
-    let in_digits = |digits| {
-        let scale = 10f64.powi(digits);
-        let (own, other) = (whole(own * scale)?, whole(other * scale)?);
-        let (mut divisor, mut rest) = (own, other);
-        while rest != 0 {
-            (divisor, rest) = (rest, divisor % rest);
-        }
-        Some((own / divisor * other) as f64 / scale)
-    };
-    let larger_if_multiple = || {
-        let (smaller, larger) = (own.min(other), own.max(other));
-        ((larger / smaller).fract() == 0.0).then_some(larger)
-    };
-    (0..=12).find_map(in_digits).or_else(larger_if_multiple)
+    let (digits, decimals) = written_digits(own)?;
+    let (other_digits, other_decimals) = written_digits(other)?;
+    let shared = decimals.max(other_decimals);
+    let whole =
+        |digits: u128, decimals: u32| digits.checked_mul(10u128.checked_pow(shared - decimals)?);
+    let (first, second) = (
+        whole(digits, decimals)?,
+        whole(other_digits, other_decimals)?,
+    );
+    if first == 0 || second == 0 {
+        return None;
+    }
+    if first % second == 0 {
+        return Some(own);
+    }
+    if second % first == 0 {
+        return Some(other);
+    }
+    let (mut divisor, mut rest) = (first, second);
+    while rest != 0 {
+        (divisor, rest) = (rest, divisor % rest);
+    }
+    let multiple = (first / divisor).checked_mul(second)?;
+    (shared <= MOST_DECIMALS && multiple < SAFE_INTEGER)
+        .then(|| multiple as f64 / 10f64.powi(shared as i32))
+}
+
+fn written_digits(step: f64) -> Option<(u128, u32)> {
+    let text = step.to_string();
+    let (whole, decimals) = text.split_once('.').unwrap_or((&text, ""));
+    let digits = format!("{whole}{decimals}").parse().ok()?;
+    Some((digits, decimals.len() as u32))
 }
 
 impl NumberBounds {
@@ -698,6 +718,7 @@ mod tests {
             nullable: false,
             description: None,
             untyped: false,
+            typeless: false,
         }
     }
 

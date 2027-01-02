@@ -1480,8 +1480,12 @@ fn convert_any_schema(
         max_properties: any_schema.max_properties,
     };
     let mut object = convert_object(&object_type, hint_name, nullable, description)?;
-    if let SchemaNode::Object { untyped, .. } = &mut object {
-        *untyped = any_schema.typ.is_none()
+    if let SchemaNode::Object {
+        untyped, typeless, ..
+    } = &mut object
+    {
+        *typeless = any_schema.typ.is_none();
+        *untyped = *typeless
             && any_schema.properties.is_empty()
             && any_schema.required.is_empty()
             && any_schema.additional_properties.is_none();
@@ -1572,6 +1576,7 @@ fn convert_object(
         nullable,
         description,
         untyped: false,
+        typeless: false,
     })
 }
 
