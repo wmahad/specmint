@@ -6,7 +6,7 @@ use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
 
 use super::model::common_multiple;
-use super::object_limits::Limited;
+use super::object_limits::{Declared, Limited};
 use super::scope::Scope;
 use super::validate::{SpecNote, index, key, resolve_pointer};
 
@@ -705,6 +705,9 @@ pub(super) struct Fold<'a> {
     pub(super) placed: HashMap<*const Map<String, Value>, (Value, bool)>,
     pub(super) copying: Vec<*const Value>,
     pub(super) cut: bool,
+    pub(super) declared: HashMap<(*const Map<String, Value>, &'a str), Declared<'a>>,
+    pub(super) open: HashMap<*const Map<String, Value>, Rc<Vec<&'a str>>>,
+    pub(super) components: HashSet<*const Map<String, Value>>,
     plans: HashMap<*const Map<String, Value>, Option<Rc<Plan<'a>>>>,
     lists: HashMap<*const Value, Rc<Vec<&'a Map<String, Value>>>>,
     sizes: HashMap<*const Map<String, Value>, usize>,
@@ -729,6 +732,16 @@ impl<'a> Fold<'a> {
             placed: HashMap::new(),
             copying: Vec::new(),
             cut: false,
+            declared: HashMap::new(),
+            open: HashMap::new(),
+            components: source
+                .pointer("/components/schemas")
+                .and_then(Value::as_object)
+                .into_iter()
+                .flat_map(|schemas| schemas.values())
+                .filter_map(Value::as_object)
+                .map(ptr::from_ref)
+                .collect(),
             plans: HashMap::new(),
             lists: HashMap::new(),
             sizes: HashMap::new(),
@@ -1453,7 +1466,7 @@ fn kind_of(value: &Value) -> Option<Kind> {
     }
 }
 
-fn listed(names: &[String]) -> String {
+pub(super) fn listed(names: &[String]) -> String {
     match names {
         [rest @ .., last] if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
         _ => names.concat(),

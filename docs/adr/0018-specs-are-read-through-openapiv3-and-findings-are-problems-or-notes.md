@@ -16,6 +16,7 @@ Validation runs on the typed model (duplicate operation ids, path-parameter mism
 | Further entries in a path's or operation's `servers`, of which only the first is used | note |
 | Two declarations that would share a name in an output file (ADR 0003), using the naming of the plugins on in the config, or every plugin's default naming without one | spec problem |
 | A local `$ref` in a reference position, to any component kind or as a deep JSON pointer, that points at nothing | spec problem |
+| Schemas that are only `$ref`s to each other, or one to itself, which are typed as unconstrained; other components like that are ignored | spec problem |
 | A `$ref` inside literal data (`example`, `examples.<name>.value`, a JSON Schema `examples` array, `default`, `enum`, `const`, a link's `parameters` and `requestBody`), including such data nested inside an `x-*` extension, whether or not it resolves | note |
 | A `$ref` inside an `x-*` extension that doesn't resolve | note |
 | A `$ref` to another document, in a reference position or an extension | note |

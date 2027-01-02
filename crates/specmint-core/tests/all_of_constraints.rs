@@ -649,3 +649,103 @@ fn steps_combine_to_their_least_common_multiple() {
         assert_eq!(common_multiple(other, own), both, "{other} and {own}");
     }
 }
+
+#[test]
+fn schemas_that_only_refer_to_each_other_are_a_problem() {
+    let (spec, findings) = parse_and_validate(
+        yaml(
+            "
+    A: { $ref: '#/components/schemas/B' }
+    B: { $ref: '#/components/schemas/A' }
+    Self: { required: [a], allOf: [ { $ref: '#/components/schemas/Self' } ] }
+    User: { $ref: '#/components/schemas/A' }
+    Text: { type: string }
+    Alias: { $ref: '#/components/schemas/Text' }",
+        )
+        .replace(
+            "paths: {}",
+            "paths: { /g: { get: { parameters: [ { name: c, in: query, schema: { $ref: '#/components/schemas/A' } } ], responses: { '200': { description: ok } } } } }",
+        )
+        .as_bytes(),
+        Validation::Warn,
+    )
+    .unwrap();
+    let said: Vec<String> = findings.problems.iter().map(ToString::to_string).collect();
+    assert_eq!(
+        said,
+        [
+            "schemas `A` and `B` are $refs to each other, so they have no type (at components.schemas.A)",
+            "schema `Self` is a $ref to itself, so it has no type (at components.schemas.Self)",
+        ]
+    );
+    let unknown = SchemaNode::Unknown { description: None };
+    assert_eq!([&spec.schemas["A"], &spec.schemas["B"]], [&unknown; 2]);
+    assert!(matches!(&spec.schemas["User"], SchemaNode::Ref { name } if name == "A"));
+    assert!(matches!(&spec.schemas["Alias"], SchemaNode::Ref { name } if name == "Text"));
+}
+
+#[test]
+fn other_components_that_only_refer_to_each_other_are_a_problem() {
+    let problems = |spec: &str| -> Vec<String> {
+        let (_, findings) = parse_and_validate(spec.as_bytes(), Validation::Warn).unwrap();
+        findings.problems.iter().map(ToString::to_string).collect()
+    };
+    let said = problems(
+        "
+openapi: 3.0.3
+info: { title: t, version: '1' }
+paths:
+  /a:
+    post:
+      security: [ { S: [] } ]
+      parameters: [ { $ref: '#/components/parameters/Start' } ]
+      requestBody: { $ref: '#/components/requestBodies/B' }
+      responses:
+        '200': { $ref: '#/components/responses/R' }
+        '201':
+          description: ok
+          headers: { X: { $ref: '#/components/headers/H' } }
+          content: { application/json: { examples: { e: { $ref: '#/components/examples/E' } } } }
+components:
+  parameters:
+    Start: { $ref: '#/components/parameters/P' }
+    P: { $ref: '#/components/parameters/Q' }
+    Q: { $ref: '#/components/parameters/P' }
+    Fine: { $ref: '#/components/parameters/Real' }
+    Real: { name: r, in: query, schema: { type: string } }
+  requestBodies: { B: { $ref: '#/components/requestBodies/B' } }
+  responses: { R: { $ref: '#/components/responses/R' } }
+  headers: { H: { $ref: '#/components/headers/H' } }
+  examples: { E: { $ref: '#/components/examples/E' } }
+  securitySchemes: { S: { $ref: '#/components/securitySchemes/S' } }",
+    );
+    let itself = |name: &str, kind: &str| {
+        format!("`{name}` is a $ref to itself, so it is ignored (at components.{kind}.{name})")
+    };
+    assert_eq!(
+        said,
+        [
+            "`P` and `Q` are $refs to each other, so they are ignored (at components.parameters.P)"
+                .to_string(),
+            itself("B", "requestBodies"),
+            itself("R", "responses"),
+            itself("H", "headers"),
+            itself("E", "examples"),
+            itself("S", "securitySchemes"),
+        ]
+    );
+    let swagger = problems(
+        "
+swagger: '2.0'
+info: { title: t, version: '1' }
+paths:
+  /a:
+    get:
+      responses: { '200': { $ref: '#/responses/R' } }
+responses: { R: { $ref: '#/responses/R' } }",
+    );
+    assert_eq!(
+        swagger,
+        ["`R` is a $ref to itself, so it is ignored (at responses.R)"]
+    );
+}

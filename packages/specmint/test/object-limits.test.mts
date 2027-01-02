@@ -47,6 +47,28 @@ const cases: [name: string, schema: string, type: string, accepted: unknown[], r
   ["UnionRefReq", `{ allOf: [ ${ref("PetOrText")}, { required: [name] } ] }`, "Pet & { name: string; } | string", ["x", named], [pet]],
   ["UnionExtra", `{ allOf: [ { anyOf: [ { type: integer }, { type: object } ] }, { additionalProperties: { type: string } } ] }`, "number | unknown", [1, { a: "x" }], ["x", { a: 1 }]],
   ["UnionDescribed", `{ properties: { id: { type: integer } }, required: [id], oneOf: [ { allOf: [ ${ref("PetOrText")}, { description: d } ] }, { type: integer } ] }`, "Pet & { id: number; } | string | number", [pet, "x", 1], [{}]],
+  ["Beside", `{ allOf: [ ${ref("Pet")} ], required: [name] }`, "Pet & { name: string; }", [named], [pet]],
+  ["BesideOwn", `{ allOf: [ ${ref("Pet")} ], required: [name], properties: { b: { type: string } } }`, "Pet & { b?: string; name: string; }", [named], [pet]],
+  ["BesideUnion", `{ allOf: [ ${ref("PetOrText")} ], required: [name] }`, "Pet & { name: string; } | string", ["x", named], [pet]],
+  ["BesideNull", `{ nullable: true, allOf: [ ${ref("Pet")} ], required: [name] }`, "Pet & { name: string; } | null", [named, null], [pet]],
+  ["BesideNullRef", `{ allOf: [ ${ref("NullPet")} ], required: [name] }`, "NullPet & { name: string; } | null", [named, null], [pet]],
+  ["BesideText", "{ allOf: [ { type: string } ], required: [name] }", "string", ["x"], [{}]],
+  ["Member", `{ allOf: [ ${ref("Pet")}, { type: object, required: [name], properties: { b: { type: string } } } ] }`, "Pet & { b?: string; name: string; }", [named], [pet]],
+  ["MemberFirst", `{ allOf: [ { type: object, required: [name], properties: { b: { type: string } } }, ${ref("PetAlias")} ] }`, "{ b?: string; name: string; } & PetAlias", [named], [pet]],
+  ["MemberOnly", `{ allOf: [ ${ref("Pet")}, { type: object, required: [name] } ] }`, "Pet & { name: string; }", [named], [pet]],
+  ["MemberRef", `{ allOf: [ ${ref("Pet")}, ${ref("NeedsName")} ] }`, "Pet & NeedsName & { name: string; }", [named], [pet]],
+  ["MemberNested", `{ allOf: [ { allOf: [ ${ref("PetAlias")}, { description: d } ] }, { allOf: [ ${ref("NeedsName")}, { type: object, properties: { c: { type: string } } } ] } ] }`, "PetAlias & (NeedsName & { c?: string; }) & { name: string; }", [named], [pet]],
+  ["MemberWrapped", `{ allOf: [ ${ref("Pet")}, { allOf: [ { type: object, required: [name] } ] } ] }`, "Pet & { name: string; }", [named], [pet]],
+  ["MemberMore", `{ allOf: [ ${ref("Member")}, { type: object, required: [name, kind] } ] }`, "Member & { kind: string; }", [{ ...named, kind: "k" }], [named, { ...pet, kind: "k" }]],
+  ["MemberTwice", `{ allOf: [ ${ref("Pet")}, { type: object, required: [name] }, { required: [name] } ], required: [name] }`, "Pet & { name: string; }", [named], [pet]],
+  ["MemberFar", `{ allOf: [ ${objectA}, ${ref("Cat")}, { type: object, required: [a], properties: { c: { type: string } } } ] }`, "{ a: string; } & Cat & { c?: string; }", [{ a: "x" }], [{}]],
+  ["MemberNowhere", `{ allOf: [ ${ref("Pet")}, { type: object, required: [zzz], properties: { b: { type: string } } } ] }`, "Pet & { b?: string; }", [pet], [{}]],
+  ["MemberTree", `{ allOf: [ ${ref("Tree")}, { type: object, required: [kids] } ] }`, "Tree & { kids: Tree[]; }", [{ kids: [{}] }], [{}]],
+  ["MemberFlags", `{ allOf: [ ${ref("Flags")}, { type: object, required: [n, d] } ] }`, "Flags & { n: string | null; d: number; }", [{ n: null, d: 1 }], [{ n: null }, { d: 1 }]],
+  ["Lion", `{ allOf: [ ${ref("Animal")}, { type: object, required: [kind, name] } ] }`, "Animal & { name: string; kind: 'Lion'; }", [{ kind: "Lion", name: "x" }], [{ kind: "Lion" }, { kind: "Pet", name: "x" }, { name: "x" }]],
+  ["Lions", `{ type: array, minItems: 1, items: { allOf: [ ${ref("Lion")}, { type: object, required: [kind] } ] } }`, "(Lion & unknown)[]", [[{ kind: "Lion", name: "x" }]], [[{ name: "x" }]]],
+  ["MemberNull", `{ allOf: [ ${ref("NullPet")}, { type: object, required: [name] } ] }`, "NullPet & { name: string; }", [named], [null, pet]],
+  ["MemberLoop", `{ type: object, properties: { next: { allOf: [ ${ref("MemberLoop")} ], required: [next] } } }`, "{ next?: MemberLoop & { next: MemberLoop & { next: MemberLoop; }; }; }", [{}], [{ next: {} }]],
   ["TypedText", "{ type: string, required: [a] }", "string", ["x"], [{}]],
   ["TypedInteger", "{ type: integer, minLength: 2, maximum: 5 }", "number", [3], [6, "xx"]],
   ["TypedList", "{ type: array, items: { type: string }, additionalProperties: false }", "string[]", [["x"]], [{}]],
@@ -61,6 +83,11 @@ paths:
       operationId: addPet
       requestBody: { required: true, content: { application/json: { schema: { allOf: [ ${ref("Pet")}, { required: [name] } ] } } } }
       responses: { "200": { description: ok, content: { application/json: { schema: { allOf: [ { type: string }, { required: [a] } ] } } } } }
+  /named:
+    post:
+      operationId: addNamed
+      requestBody: { required: true, content: { application/json: { schema: { allOf: [ ${ref("Pet")}, { type: object, required: [name] } ] } } } }
+      responses: { "204": { description: ok } }
   /drafts:
     post:
       operationId: addDraft
@@ -77,6 +104,10 @@ components:
     NullCat: { type: object, nullable: true, properties: { b: { type: string } } }
     NullCatOrPet: { nullable: true, anyOf: [ ${ref("Cat")}, ${ref("Pet")} ] }
     NullPetOrText: { oneOf: [ ${ref("NullPet")}, { type: string } ] }
+    PetAlias: ${ref("Pet")}
+    NeedsName: { type: object, required: [name], properties: { b: { type: string } } }
+    Flags: { type: object, properties: { n: { type: string, nullable: true }, d: { type: integer, default: 3 } } }
+    Animal: { type: object, discriminator: { propertyName: kind }, properties: { kind: { type: string }, name: { type: string } } }
     PetOrText: { oneOf: [ ${ref("Pet")}, { type: string } ] }
 ${cases.map(([name, schema]) => `    ${name}: ${schema}`).join("\n")}
 `;
@@ -125,6 +156,7 @@ for (const mini of [false, true]) {
     for (const [value, accepted] of [[null, true], [named, true], [pet, false]] as const) {
       assert.equal(schemas.addDraftBodySchema.safeParse(value).success, accepted, JSON.stringify(value));
     }
+    assert.deepEqual([named, pet].map((value) => schemas.addNamedBodySchema.safeParse(value).success), [true, false]);
     const operation = Object.fromEntries(Object.entries(schemas).filter(([name]) => name.startsWith("addPet"))) as Record<string, { safeParse: (value: unknown) => { success: boolean } }>;
     const accepting = (value: unknown) => Object.keys(operation).filter((name) => operation[name]?.safeParse(value).success);
     assert.notDeepEqual(accepting(named), [], Object.keys(operation).join());

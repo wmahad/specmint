@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use indexmap::IndexMap;
 use openapiv3::{
     AdditionalProperties, IntegerFormat, NumberFormat, OpenAPI, Parameter,
@@ -7,7 +9,7 @@ use openapiv3::{
 use serde_json::{Map, Value};
 
 use crate::adapter::all_of::{
-    Folded, TYPE_LIST_MARK, fold_all_of_constraints, only_constrains, write_whole_limits,
+    Folded, TYPE_LIST_MARK, fold_all_of_constraints, listed, only_constrains, write_whole_limits,
 };
 use crate::adapter::discriminator::{Inheritance, narrow_inherited_children};
 use crate::adapter::model::*;
@@ -15,14 +17,14 @@ use crate::adapter::reuse::ComponentShapes;
 use crate::adapter::scope::{Scope, rewrite_nodes};
 use crate::adapter::swagger::{convert_swagger, is_swagger};
 use crate::adapter::validate::{
-    Origins, SpecFindings, SpecNote, discriminator_findings, index, inheritance_findings, key,
-    nullable_item_findings, problems_message, validate_located,
+    Origins, SpecFindings, SpecNote, SpecProblem, discriminator_findings, index,
+    inheritance_findings, key, nullable_item_findings, problems_message, validate_located,
 };
 use crate::config::Validation;
 use crate::error::{Error, Result};
 
 pub fn parse_openapi(bytes: &[u8]) -> Result<ParsedSpec> {
-    Ok(convert_spec_reporting(load_spec(bytes)?.folded()?.spec)?.0)
+    Ok(convert_spec_reporting(load_spec(bytes)?.folded()?.spec)?.parsed)
 }
 
 pub fn parse_and_validate(
@@ -46,10 +48,18 @@ pub fn parse_and_validate(
         findings.merge(validated);
     }
     let FoldedSpec { spec, notes } = folded_spec(&rewritten, spec)?;
-    let (parsed, inheritance) = convert_spec_reporting(spec)?;
+    let Converted {
+        parsed,
+        inheritance,
+        alias_loops,
+    } = convert_spec_reporting(spec)?;
     if validation != Validation::Off {
         let mut converted = inheritance_findings(&inheritance);
         converted.notes.extend(notes);
+        converted
+            .problems
+            .extend(alias_loops.iter().map(|names| alias_loop_problem(names)));
+        converted.problems.extend(component_loop_problems(&doc));
         converted.merge(discriminator_findings(&doc, &parsed));
         converted.merge(nullable_item_findings(&doc, swagger));
         findings.origins.locate(&mut converted);
@@ -176,7 +186,13 @@ fn operation_callback_ref(doc: &Value) -> Option<String> {
     None
 }
 
-fn convert_spec_reporting(spec: OpenAPI) -> Result<(ParsedSpec, Inheritance)> {
+struct Converted {
+    parsed: ParsedSpec,
+    inheritance: Inheritance,
+    alias_loops: Vec<Vec<String>>,
+}
+
+fn convert_spec_reporting(spec: OpenAPI) -> Result<Converted> {
     let meta = SpecMeta {
         title: Some(spec.info.title.clone()),
         version: Some(spec.info.version.clone()),
@@ -193,6 +209,7 @@ fn convert_spec_reporting(spec: OpenAPI) -> Result<(ParsedSpec, Inheritance)> {
             }
         }
     }
+    let alias_loops = break_alias_loops(&mut schemas);
     let inheritance = narrow_inherited_children(&mut schemas, &bases);
 
     let components = ComponentLookup::from_spec(&spec);
@@ -224,8 +241,8 @@ fn convert_spec_reporting(spec: OpenAPI) -> Result<(ParsedSpec, Inheritance)> {
         }
     }
 
-    Ok((
-        ParsedSpec {
+    Ok(Converted {
+        parsed: ParsedSpec {
             meta,
             schemas,
             operations,
@@ -234,7 +251,79 @@ fn convert_spec_reporting(spec: OpenAPI) -> Result<(ParsedSpec, Inheritance)> {
             base_url: None,
         },
         inheritance,
-    ))
+        alias_loops,
+    })
+}
+
+fn break_alias_loops(schemas: &mut SchemaMap) -> Vec<Vec<String>> {
+    let loops = ref_loops(schemas.keys(), |name| match schemas.get(name) {
+        Some(SchemaNode::Ref { name }) => Some(name),
+        _ => None,
+    });
+    for name in loops.iter().flatten() {
+        schemas.insert(name.clone(), SchemaNode::Unknown { description: None });
+    }
+    loops
+}
+
+fn ref_loops<'a>(
+    names: impl Iterator<Item = &'a String>,
+    target: impl Fn(&'a str) -> Option<&'a str>,
+) -> Vec<Vec<String>> {
+    let mut loops = Vec::new();
+    let mut followed: HashSet<&str> = HashSet::new();
+    for start in names {
+        let mut chain: Vec<&str> = Vec::new();
+        let mut next = Some(start.as_str());
+        while let Some(name) = next.filter(|name| followed.insert(name)) {
+            chain.push(name);
+            next = target(name);
+        }
+        if let Some(first) = chain.iter().position(|name| Some(*name) == next) {
+            loops.push(chain[first..].iter().map(ToString::to_string).collect());
+        }
+    }
+    loops
+}
+
+fn component_loop_problems(doc: &Value) -> Vec<SpecProblem> {
+    let sections = doc.get("components").and_then(Value::as_object);
+    sections
+        .into_iter()
+        .flatten()
+        .filter(|(kind, _)| *kind != "schemas" && !kind.starts_with("x-"))
+        .filter_map(|(kind, entries)| Some((kind, entries.as_object()?)))
+        .flat_map(|(kind, entries)| {
+            let loops = ref_loops(entries.keys(), |name| {
+                component_ref_name(entries.get(name)?.get("$ref")?.as_str()?, kind)
+            });
+            loops.into_iter().map(move |names| {
+                let message = match quoted(&names).as_slice() {
+                    [only] => format!("{only} is a $ref to itself, so it is ignored"),
+                    several => format!(
+                        "{} are $refs to each other, so they are ignored",
+                        listed(several)
+                    ),
+                };
+                SpecProblem::new(message, key(&key("components", kind), &names[0]))
+            })
+        })
+        .collect()
+}
+
+fn quoted(names: &[String]) -> Vec<String> {
+    names.iter().map(|name| format!("`{name}`")).collect()
+}
+
+fn alias_loop_problem(names: &[String]) -> SpecProblem {
+    let message = match quoted(names).as_slice() {
+        [only] => format!("schema {only} is a $ref to itself, so it has no type"),
+        several => format!(
+            "schemas {} are $refs to each other, so they have no type",
+            listed(several)
+        ),
+    };
+    SpecProblem::new(message, key("components.schemas", &names[0]))
 }
 
 fn base_discriminator(schema: &ReferenceOr<Schema>) -> Option<Discriminator> {
@@ -274,39 +363,31 @@ impl<'a> ComponentLookup<'a> {
     }
 
     fn parameter(&self, reference: &str) -> Option<&Parameter> {
-        let name = component_ref_name(reference, "parameters")?;
-        let entry = self.components?.parameters.get(name)?;
-        resolve_ref_or(entry, |r| self.parameter(r))
+        followed_ref(&self.components?.parameters, reference, "parameters")
     }
 
     fn request_body(&self, reference: &str) -> Option<&openapiv3::RequestBody> {
-        let name = component_ref_name(reference, "requestBodies")?;
-        let entry = self.components?.request_bodies.get(name)?;
-        resolve_ref_or(entry, |r| self.request_body(r))
+        followed_ref(&self.components?.request_bodies, reference, "requestBodies")
     }
 
     fn header(&self, reference: &str) -> Option<&openapiv3::Header> {
-        let name = component_ref_name(reference, "headers")?;
-        let entry = self.components?.headers.get(name)?;
-        resolve_ref_or(entry, |r| self.header(r))
+        followed_ref(&self.components?.headers, reference, "headers")
     }
 
     fn security_scheme(&self, reference: &str) -> Option<&openapiv3::SecurityScheme> {
-        let name = component_ref_name(reference, "securitySchemes")?;
-        let entry = self.components?.security_schemes.get(name)?;
-        resolve_ref_or(entry, |r| self.security_scheme(r))
+        followed_ref(
+            &self.components?.security_schemes,
+            reference,
+            "securitySchemes",
+        )
     }
 
     fn example(&self, reference: &str) -> Option<&openapiv3::Example> {
-        let name = component_ref_name(reference, "examples")?;
-        let entry = self.components?.examples.get(name)?;
-        resolve_ref_or(entry, |r| self.example(r))
+        followed_ref(&self.components?.examples, reference, "examples")
     }
 
     fn schema(&self, reference: &str) -> Option<&Schema> {
-        let name = component_ref_name(reference, "schemas")?;
-        let entry = self.components?.schemas.get(name)?;
-        resolve_ref_or(entry, |r| self.schema(r))
+        followed_ref(&self.components?.schemas, reference, "schemas")
     }
 
     fn identical_components(&self, schema: &ReferenceOr<Schema>) -> Vec<String> {
@@ -337,9 +418,7 @@ impl<'a> ComponentLookup<'a> {
     }
 
     fn response(&self, reference: &str) -> Option<&openapiv3::Response> {
-        let name = component_ref_name(reference, "responses")?;
-        let entry = self.components?.responses.get(name)?;
-        resolve_ref_or(entry, |r| self.response(r))
+        followed_ref(&self.components?.responses, reference, "responses")
     }
 }
 
@@ -349,6 +428,21 @@ fn component_ref_name<'a>(reference: &'a str, kind: &str) -> Option<&'a str> {
         .strip_prefix(&prefix)
         .or_else(|| reference.strip_prefix(&format!("/components/{kind}/")))
         .filter(|n| !n.is_empty() && !n.contains('/'))
+}
+
+fn followed_ref<'a, T>(
+    entries: &'a IndexMap<String, ReferenceOr<T>>,
+    reference: &str,
+    kind: &str,
+) -> Option<&'a T> {
+    let mut name = component_ref_name(reference, kind)?;
+    for _ in 0..entries.len() {
+        match entries.get(name)? {
+            ReferenceOr::Item(item) => return Some(item),
+            ReferenceOr::Reference { reference } => name = component_ref_name(reference, kind)?,
+        }
+    }
+    None
 }
 
 fn resolve_ref_or<'a, T>(
