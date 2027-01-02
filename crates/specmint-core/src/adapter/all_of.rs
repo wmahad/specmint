@@ -2,6 +2,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ptr;
 use std::rc::Rc;
 
+use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
 
 use super::scope::Scope;
@@ -34,6 +35,8 @@ const OBJECT_KEYS: [&str; 5] = [
     "required",
     "discriminator",
 ];
+
+const OBJECT_FIELDS: [&str; 3] = ["properties", "required", "additionalProperties"];
 
 const LIMIT_KEYS: [&str; 11] = [
     "format",
@@ -68,6 +71,7 @@ pub(super) const TYPE_LIST_MARK: &str = "x-type-list";
 
 const MOST_COPIED: usize = 10_000;
 const MOST_EXACT_STEPS: f64 = 1e14;
+const MOST_SPLIT: usize = 1_000;
 const DEEPEST_COPY: usize = 128;
 
 pub(super) struct Folded {
@@ -121,6 +125,14 @@ impl Kind {
             _ => (self == other).then_some(self),
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shape {
+    Objects,
+    Values,
+    Mixed,
+    Unknown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -706,6 +718,11 @@ struct Fold<'a> {
     sizes: HashMap<*const Map<String, Value>, usize>,
     kept_refs: HashMap<*const Map<String, Value>, bool>,
     copies: HashMap<*const Value, Value>,
+    null_accepted: HashMap<*const Map<String, Value>, bool>,
+    null_open: HashMap<*const Map<String, Value>, usize>,
+    null_waiting: IndexMap<*const Map<String, Value>, usize>,
+    null_depends_on: usize,
+    shapes: HashMap<*const Map<String, Value>, Shape>,
     #[cfg(test)]
     steps: usize,
 }
@@ -721,6 +738,11 @@ impl<'a> Fold<'a> {
             sizes: HashMap::new(),
             kept_refs: HashMap::new(),
             copies: HashMap::new(),
+            null_accepted: HashMap::new(),
+            null_open: HashMap::new(),
+            null_waiting: IndexMap::new(),
+            null_depends_on: usize::MAX,
+            shapes: HashMap::new(),
             #[cfg(test)]
             steps: 0,
         }
@@ -771,6 +793,9 @@ impl<'a> Fold<'a> {
                 if scope.is_node() && position != Position::Elsewhere {
                     self.note_clash(map, plan.as_deref(), at);
                     self.note_beside_union(map, at);
+                }
+                if scope.is_node() {
+                    self.place_properties_beside_union(map, &mut written);
                 }
                 match plan {
                     Some(plan) => self.fold(map, &plan, &mut written, at, position),
@@ -824,12 +849,21 @@ impl<'a> Fold<'a> {
         if map.contains_key("enum") || map.contains_key("allOf") {
             return;
         }
-        let Some((union, members)) = ["oneOf", "anyOf"]
-            .into_iter()
-            .find_map(|union| Some((union, map.get(union)?.as_array()?)))
-        else {
+        let Some((union, members)) = union_of(map) else {
             return;
         };
+        let rules_null_out = map.get("type").filter(|_| !is_nullable(map));
+        if let Some(kind) = rules_null_out.and_then(Value::as_str)
+            && !map.contains_key("properties")
+            && members.iter().any(|schema| self.accepts_null(schema))
+        {
+            self.notes.push(SpecNote::new(
+                format!(
+                    "`type: {kind}` rules out the `null` a `{union}` member allows, but the generated code accepts it"
+                ),
+                at.to_string(),
+            ));
+        }
         let limits = Limits::of(map);
         if limits == Limits::default() {
             return;
@@ -853,6 +887,160 @@ impl<'a> Fold<'a> {
                 at.to_string(),
             )
         }));
+    }
+
+    fn place_properties_beside_union(
+        &mut self,
+        map: &'a Map<String, Value>,
+        written: &mut Map<String, Value>,
+    ) {
+        let decided = ["type", "enum", "allOf"]
+            .iter()
+            .any(|name| map.contains_key(*name));
+        let has_properties = map
+            .get("properties")
+            .and_then(Value::as_object)
+            .is_some_and(|properties| !properties.is_empty());
+        if decided || !has_properties {
+            return;
+        }
+        let Some((union, members)) = union_of(map) else {
+            return;
+        };
+        let accepts_null = members.iter().any(|schema| self.accepts_null(schema));
+        let split = match self.union_shape(members, &mut Vec::new()) {
+            Shape::Values => Some(None),
+            Shape::Mixed => {
+                let mut shared = Map::from_iter([("type".to_string(), json!("object"))]);
+                for name in OBJECT_FIELDS {
+                    if let Some(value) = written.get(name) {
+                        shared.insert(name.into(), value.clone());
+                    }
+                }
+                let shared = Value::Object(shared);
+                let mut left = MOST_SPLIT;
+                members
+                    .iter()
+                    .map(|schema| self.with_properties(schema, &shared, &mut left))
+                    .collect::<Option<Vec<Value>>>()
+                    .map(Some)
+            }
+            Shape::Objects | Shape::Unknown => None,
+        };
+        if let Some(split) = split {
+            for name in OBJECT_FIELDS.iter().chain(&["discriminator"]) {
+                written.shift_remove(*name);
+            }
+            if let Some(split) = split {
+                written.insert(union.into(), Value::Array(split));
+            }
+            self.changed = true;
+        } else if accepts_null && !is_nullable(map) {
+            written.insert("nullable".into(), Value::Bool(true));
+            self.changed = true;
+        }
+    }
+
+    fn with_properties(
+        &mut self,
+        schema: &'a Value,
+        shared: &Value,
+        left: &mut usize,
+    ) -> Option<Value> {
+        *left = left.checked_sub(1)?;
+        let nullable = self.accepts_null(schema);
+        let mut placed = match self.shape(schema, &mut Vec::new()) {
+            Shape::Values => return Some(self.copy(schema)),
+            Shape::Objects => {
+                Map::from_iter([("allOf".to_string(), json!([self.copy(schema), shared]))])
+            }
+            Shape::Mixed => {
+                let (union, members) = union_of(self.target(schema)?.as_object()?)?;
+                let members = members
+                    .iter()
+                    .map(|schema| self.with_properties(schema, shared, left))
+                    .collect::<Option<Vec<Value>>>()?;
+                Map::from_iter([(union.to_string(), Value::Array(members))])
+            }
+            Shape::Unknown => return None,
+        };
+        if nullable {
+            placed.insert("nullable".into(), Value::Bool(true));
+        }
+        Some(Value::Object(placed))
+    }
+
+    fn union_shape(
+        &mut self,
+        members: &'a [Value],
+        seen: &mut Vec<*const Map<String, Value>>,
+    ) -> Shape {
+        members
+            .iter()
+            .map(|schema| self.shape(schema, seen))
+            .reduce(|all, shape| match (all, shape) {
+                (Shape::Unknown, _) | (_, Shape::Unknown) => Shape::Unknown,
+                (all, shape) if all == shape => all,
+                _ => Shape::Mixed,
+            })
+            .unwrap_or(Shape::Unknown)
+    }
+
+    fn shape(&mut self, schema: &'a Value, seen: &mut Vec<*const Map<String, Value>>) -> Shape {
+        match self.member(schema) {
+            Member::Typed(_) => return Shape::Values,
+            Member::Values(values) => {
+                let objects = values
+                    .values
+                    .iter()
+                    .filter(|value| value.is_object())
+                    .count();
+                return match objects {
+                    0 => Shape::Values,
+                    _ if objects == values.values.len() => Shape::Objects,
+                    _ => Shape::Unknown,
+                };
+            }
+            Member::Untyped(_) => return Shape::Unknown,
+            Member::Unlimited | Member::Other => {}
+        }
+        let Some(map) = self.target(schema).and_then(Value::as_object) else {
+            return Shape::Unknown;
+        };
+        match map.get("type").and_then(Value::as_str) {
+            Some("object") => return Shape::Objects,
+            Some(_) => return Shape::Values,
+            None => {}
+        }
+        if let Some(shape) = self.shapes.get(&ptr::from_ref(map)) {
+            return *shape;
+        }
+        if seen.contains(&ptr::from_ref(map)) {
+            return Shape::Unknown;
+        }
+        seen.push(map);
+        self.step();
+        let shape = if let Some(members) = map.get("allOf").and_then(Value::as_array) {
+            let shapes: Vec<Shape> = members
+                .iter()
+                .map(|schema| self.shape(schema, seen))
+                .collect();
+            [Shape::Objects, Shape::Values]
+                .into_iter()
+                .find(|shape| shapes.contains(shape))
+                .unwrap_or(Shape::Unknown)
+        } else if map.contains_key("properties") {
+            Shape::Objects
+        } else if let Some((_, members)) = union_of(map) {
+            self.union_shape(members, seen)
+        } else if OBJECT_KEYS.iter().any(|name| map.contains_key(*name)) {
+            Shape::Objects
+        } else {
+            Shape::Unknown
+        };
+        seen.pop();
+        self.shapes.insert(map, shape);
+        shape
     }
 
     fn applying(
@@ -908,6 +1096,56 @@ impl<'a> Fold<'a> {
             schema = resolve_pointer(self.source, reference.strip_prefix('#')?)?;
         }
         Some(schema)
+    }
+
+    fn accepts_null(&mut self, schema: &'a Value) -> bool {
+        let Some(map) = self.target(schema).and_then(Value::as_object) else {
+            return false;
+        };
+        let this = ptr::from_ref(map);
+        if let Some(accepts) = self.null_accepted.get(&this) {
+            return *accepts;
+        }
+        let unfinished = self.null_open.get(&this).or(self.null_waiting.get(&this));
+        if let Some(depends_on) = unfinished {
+            self.null_depends_on = self.null_depends_on.min(*depends_on);
+            return false;
+        }
+        self.step();
+        let depth = self.null_open.len();
+        let first_waiting = self.null_waiting.len();
+        let outer = std::mem::replace(&mut self.null_depends_on, usize::MAX);
+        self.null_open.insert(this, depth);
+        let list = |name: &str| map.get(name).and_then(Value::as_array);
+        let accepts = is_nullable(map)
+            || map.get("type").is_some_and(|kind| kind == "null")
+            || list("enum").is_some_and(|values| values.contains(&Value::Null))
+            || ["oneOf", "anyOf"]
+                .into_iter()
+                .filter_map(list)
+                .flatten()
+                .any(|member| self.accepts_null(member))
+            || list("allOf").is_some_and(|members| {
+                !members.is_empty() && members.iter().all(|member| self.accepts_null(member))
+            });
+        self.null_open.remove(&this);
+        let depends_on = std::mem::replace(&mut self.null_depends_on, outer);
+        if accepts {
+            self.null_waiting.truncate(first_waiting);
+            self.null_accepted.insert(this, true);
+        } else if depends_on >= depth {
+            let settled = self.null_waiting.drain(first_waiting..);
+            self.null_accepted
+                .extend(settled.map(|(schema, _)| (schema, false)));
+            self.null_accepted.insert(this, false);
+        } else {
+            for (_, waits_for) in self.null_waiting.iter_mut().skip(first_waiting) {
+                *waits_for = depends_on.min(*waits_for);
+            }
+            self.null_waiting.insert(this, depends_on);
+            self.null_depends_on = outer.min(depends_on);
+        }
+        accepts
     }
 
     fn note_untyped(&mut self, map: &Map<String, Value>, at: &str) {
@@ -1185,6 +1423,12 @@ impl<'a> Fold<'a> {
             None => Member::Untyped(Limits::of(map)),
         }
     }
+}
+
+fn union_of(map: &Map<String, Value>) -> Option<(&'static str, &Vec<Value>)> {
+    ["oneOf", "anyOf"]
+        .into_iter()
+        .find_map(|union| Some((union, map.get(union)?.as_array()?)))
 }
 
 fn kind_of(value: &Value) -> Option<Kind> {

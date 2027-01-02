@@ -1522,7 +1522,7 @@ fn union_members(
             }
             match (item, tag, discriminator) {
                 (SchemaNode::Ref { name }, MemberTag::Narrow(values), Some(discriminator))
-                    if extendable(item, &ctx) =>
+                    if object_arm(item, &ctx).is_some() =>
                 {
                     Ok(tagged_member(
                         name,
@@ -2029,13 +2029,33 @@ fn tagged_member(
         many => format!("z.literal([{}])", many.join(", ")),
     };
     let property = discriminator.property_name.as_str();
+    let arm = object_arm(item, &ctx);
+    let nullable = arm.as_ref().is_some_and(ObjectArm::nullable);
     if kind == UnionKind::StrictUnion
-        && let Some(arm) = object_arm(item, &ctx).filter(ObjectArm::closed)
+        && let Some(arm) = arm.filter(ObjectArm::closed)
     {
         let tag = Some((property, literal.as_str()));
-        return strict_ref(name, arm.object, spreads, tag, ctx);
+        let strict = strict_ref(name, arm.object, spreads, tag, ctx);
+        return if nullable && spreads.iter().all(|spread| spread.nullable) {
+            nullable_expr(strict, &ctx)
+        } else {
+            strict
+        };
     }
-    extended_ref(name, &tag_shape(property, &literal), ctx)
+    let shape = tag_shape(property, &literal);
+    if nullable {
+        let object = format!(
+            "{}.def.innerType",
+            ctx.component_name(object_name(name, &ctx))
+        );
+        let extended = if ctx.mini {
+            format!("z.extend({object}, {shape})")
+        } else {
+            format!("{object}.extend({shape})")
+        };
+        return nullable_expr(lazy(extended, ctx), &ctx);
+    }
+    extended_ref(name, &shape, ctx)
 }
 
 fn strict_ref(

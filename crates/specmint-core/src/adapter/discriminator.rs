@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use indexmap::IndexMap;
 
 use crate::adapter::model::*;
@@ -18,6 +20,39 @@ impl MemberTag {
         discriminator.map_or(MemberTag::Free, |discriminator| {
             discriminator.member_tag(member, schemas)
         })
+    }
+}
+
+pub fn object_allows_null(schema: &SchemaNode, schemas: &SchemaMap) -> bool {
+    allows_null_within(schema, schemas, &mut HashMap::new())
+}
+
+fn allows_null_within<'s>(
+    schema: &'s SchemaNode,
+    schemas: &'s SchemaMap,
+    known: &mut HashMap<&'s str, bool>,
+) -> bool {
+    match schema {
+        SchemaNode::Ref { name } => {
+            if let Some(allows) = known.get(name.as_str()) {
+                return *allows;
+            }
+            known.insert(name, false);
+            let allows = schemas
+                .get(name)
+                .is_some_and(|target| allows_null_within(target, schemas, known));
+            known.insert(name, allows);
+            allows
+        }
+        SchemaNode::Object { nullable, .. } => *nullable,
+        SchemaNode::AllOf { items, nullable } => {
+            *nullable
+                || (!items.is_empty()
+                    && items
+                        .iter()
+                        .all(|item| allows_null_within(item, schemas, known)))
+        }
+        _ => false,
     }
 }
 
