@@ -40,6 +40,8 @@ const cases: [name: string, schema: string, type: string, accepted: Name[]][] = 
   ["PropertiesTwice", `{ ${named}, oneOf: [ { allOf: [ ${ref("A")}, ${ref("A")} ] }, ${ref("B")} ] }`, "(A | B) & { x: string } | null", ["null", "ax", "bx"]],
   ["Scalars", `{ ${named}, oneOf: [ { type: integer }, { type: boolean } ] }`, "number | boolean", ["number", "boolean"]],
   ["Mixed", `{ ${named}, oneOf: [ { type: integer }, ${ref("B")} ] }`, "number | (B & { x: string })", ["number", "ax", "bx"]],
+  ["NestedUnion", `{ ${named}, oneOf: [ ${ref("AOrB")}, { type: integer } ] }`, "(AOrB & { x: string }) | number | null", ["null", "number", "ax", "bx"]],
+  ["NestedMixed", `{ ${named}, anyOf: [ { oneOf: [ ${ref("B")}, { type: boolean } ] }, { type: integer } ] }`, "(B & { x: string }) | boolean | number", ["number", "boolean", "ax", "bx"]],
   ["MixedNull", `{ ${named}, anyOf: [ { type: integer }, ${ref("A")} ] }`, "number | (A & { x: string }) | null", ["null", "number", "ax", "bx"]],
 ];
 
@@ -57,6 +59,7 @@ components:
   schemas:
     A: { type: object, nullable: true, required: [kind], properties: { kind: { type: string } } }
     B: { type: object, required: [kind], properties: { kind: { type: string } } }
+    AOrB: { oneOf: ${pets} }
     Open: { type: object, nullable: true, required: [kind], properties: { kind: { type: string } }, additionalProperties: { type: string } }
 ${cases.map(([name, schema]) => `    ${name}: ${schema}`).join("\n")}
 `,
@@ -96,7 +99,7 @@ for (const mode of Object.keys(modes)) {
 }
 
 test("the types allow the same null as the schemas", () => {
-  const names = ["A", "B", "Open", ...cases.map(([name]) => name)];
+  const names = ["A", "B", "AOrB", "Open", ...cases.map(([name]) => name)];
   writeFileSync(
     path.join(dir, "check.ts"),
     [
