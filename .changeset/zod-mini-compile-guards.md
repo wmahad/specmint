@@ -2,12 +2,17 @@
 "specmint": minor
 ---
 
-The zod plugin takes kubb v5's `mini`, `compile` and `typeGuards` options. `mini: true` writes zod/mini's functional forms and imports `zod/mini`, as `importPath: "zod/mini"` already did; with `importPath: "zod"` it is a config error, since `zod` lacks `z.catchall` and `z.extend`. `compile: true`, or `{ strict: true }`, wraps each schema and operation schema in `z.compile(...)` for Zod 4.5's fast path and writes each schema after the schemas it refers to, reading them directly instead of through `z.lazy`. Schemas Zod cannot compile, recursive ones, ones that coerce at the top, `z.xor` unions and objects with a `__proto__` property, are left uncompiled and listed in a warning, so strict compiling does not throw on load because of the spec; where a content security policy blocks `new Function` it still does, and `compile: true` falls back instead. `typeGuards: true`, or `{ is, assert }`, adds `isPet` and `assertPet` beside each component schema, through Zod 4.6's `validate`, narrowing to the schema's input type, or to the declared type of a recursive schema that is annotated with one, unless that schema reaches a value zod converts, such as a coerced field or a `Date`.
+The zod plugin takes three of kubb v5's options:
 
-Fixes in every zod mode: a discriminated union whose members share a tag, which threw `Duplicate discriminator value` on every parse, is now a plain union with a warning, and a union member that is an alias of another schema no longer calls `.strict()` or `.extend()` on a `z.lazy`, which has neither; and a schema with no type or properties, such as `{}`, `{ description }` or `{ minimum: 5 }`, which is typed `unknown`, is `z.unknown()` instead of an object.
+- `mini: true` writes Zod Mini schemas and imports `zod/mini`.
+- `compile: true`, or `{ strict: true }`, wraps schemas in `z.compile(...)` (Zod 4.5). Schemas Zod cannot compile are left as they are and named in a warning.
+- `typeGuards: true`, or `{ is, assert }`, writes `isPet` and `assertPet` beside each schema (Zod 4.6).
 
-An `allOf` member without a type, such as `{ minimum: 1 }`, `{ format: email }`, `{ description }` or `{}`, no longer makes every value fail: its constraints are written into the type beside it, also when that is a `$ref` to a primitive or array, and so are a type and constraints beside the `allOf`. A `type: object` beside an `allOf` whose members have no type keeps its properties and `additionalProperties`, as if the `allOf` were not there. An enum beside a type keeps the values the type allows, so its factory returns one of them instead of `{}`. `null` is allowed only when every typed member allows it, and `nullable: true` beside an `allOf` allows it for the whole schema. Types, factories and zod schemas all follow. A constraint that applies to no member's type, such as `minimum` beside a string, is ignored, as JSON Schema does; one that may apply but cannot be written into a member (beside a union, a `format` other than the member's own, a `format` or `pattern` beside an enum of strings, two patterns that cannot be joined, a `multipleOf` without a common multiple, or a `$ref` to an array that leads back to itself through the constraint, or whose items would copy more than 10,000 nodes or 128 levels, either of which stays a `$ref`) is a note. So is a constraint on a schema without a `type`, such as `{ minimum: 1 }` alone, which is typed `unknown`.
+Fixes, with or without these options:
 
-Deeply nested inline schemas, such as arrays 30 levels deep, no longer take exponentially long to generate.
-
-With a root barrel, the client runtime's functions, such as `isValidationError` and `createClient`, win over a type guard or factory of the same name, and the warning says where to import the other one. The config schema no longer states `null` as the default of options that do not take it.
+- An `allOf` member without a type, such as `{ minimum: 1 }` or `{ description }`, no longer makes zod reject every value: its limits are written into the type beside it. A limit that cannot be written there is a note.
+- `null` is allowed in an `allOf` only when every typed member allows it, or with `nullable: true` beside it.
+- A schema with no type or properties, typed `unknown`, is `z.unknown()` instead of an object.
+- A discriminated union whose members share a tag is a plain union with a warning. It threw on every parse.
+- Deeply nested inline schemas no longer take exponentially long to generate.
+- In a root barrel, the client runtime's functions win over a type guard or factory of the same name, with a warning.
