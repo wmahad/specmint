@@ -61,7 +61,7 @@ A client module the user writes and names with `importPath`, which the generated
 _Avoid_: bring-your-own client, client adapter, custom runtime
 
 **Hook plugin**:
-A plugin that writes query library code on top of the client, such as reactQuery, built on the hook core that decides which operations are queries or mutations and how their keys and names look.
+A plugin that writes query library code on top of the client, such as reactQuery or vueQuery, built on the hook core that decides which operations are queries or mutations and how their keys and names look.
 _Avoid_: query plugin, framework plugin
 
 **Query**:
