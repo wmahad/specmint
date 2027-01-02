@@ -37,6 +37,7 @@ const thingsSpec = {
         responses: ok(text),
       },
     },
+    "/file": { get: { operationId: "getFile", responses: ok({ type: "string", format: "binary" }, "*/*") } },
     "/photo": { get: { operationId: "getPhoto", responses: ok({ type: "string", format: "binary" }, "image/png") } },
   },
 };
@@ -447,12 +448,31 @@ test("revalidating shows new headers of a full result and a new binary body", as
   full.testing.cleanup();
 
   const binary = await api("things", (_, call) => new Response(`v${call}`, { headers: { "content-type": "image/png" } }));
-  const photo = binary.testing.renderHook(() => binary.hooks.useGetPhoto(), { wrapper: binary.wrapper });
-  await binary.testing.waitFor(() => assert.ok(photo.result.current.data));
-  assert.equal(await photo.result.current.data.text(), "v1");
-  await binary.testing.act(() => photo.result.current.mutate());
-  assert.equal(await photo.result.current.data.text(), "v2");
-  binary.testing.cleanup();
+  for (const [at, hook] of [binary.hooks.useGetPhoto, binary.hooks.useGetFile].entries()) {
+    const file = binary.testing.renderHook(() => hook(), { wrapper: binary.wrapper });
+    await binary.testing.waitFor(() => assert.ok(file.result.current.data));
+    assert.equal(await file.result.current.data.text(), `v${at * 2 + 1}`);
+    await binary.testing.act(() => file.result.current.mutate());
+    assert.equal(await file.result.current.data.text(), `v${at * 2 + 2}`);
+    binary.testing.cleanup();
+  }
+});
+
+test("calls that differ only in headers or base URL share an entry unless each has its own cache", async () => {
+  const { hooks, react, swr, testing, seen } = await api("gen", (request) => respond(new URL(request.url).host));
+  const own = ({ children }: { children: unknown }) =>
+    react.createElement(swr.SWRConfig, { value: { provider: () => new Map(), dedupingInterval: 2000 } }, children as never);
+  const pet = (host: string) =>
+    hooks.useGetPetById({ path: { petId: 1 }, headers: { from: host } }, { client: { baseURL: `https://${host}` } });
+  const shared = testing.renderHook(() => [pet("a.test"), pet("b.test")], { wrapper: own });
+  await testing.waitFor(() => assert.ok(shared.result.current[0].data));
+  assert.deepEqual(shared.result.current.map(({ data }: { data: string }) => data), ["a.test", "a.test"]);
+  assert.equal(seen.length, 1);
+  testing.cleanup();
+
+  const apart = ["a.test", "b.test"].map((host) => testing.renderHook(() => pet(host), { wrapper: own }));
+  await testing.waitFor(() => assert.deepEqual(apart.map(({ result }) => result.current.data), ["a.test", "b.test"]));
+  testing.cleanup();
 });
 
 test("hooks take the custom options, and a caller's own options win", async () => {

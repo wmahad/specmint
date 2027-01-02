@@ -8,8 +8,9 @@ use indexmap::IndexMap;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use specmint::adapter::{OperationNode, ParameterLocation, ParsedSpec, SchemaNode};
+use specmint::adapter::{OperationNode, ParameterLocation, ParsedSpec, PrimitiveKind, SchemaNode};
 use specmint::config::{AffixNamingRule, CaseStyle, Mapped, OutputConfig, TypeMapping};
+use specmint::cycles::resolve_ref_name;
 use specmint::error::{Error, Result};
 use specmint::naming::{Declaration, Naming, Scope, Slot, apply_affix_rule_with_suffix, quote};
 use specmint::plugin::PluginContext;
@@ -457,6 +458,7 @@ pub struct HookOperation<'t, 'a> {
     pub return_type: HookReturnType,
     pub client_return_type: ClientReturnType,
     pub local_types: LocalOperationTypes,
+    pub returns_blob: bool,
     types_namespace: Option<String>,
     key_holds_bigint: bool,
     key_format: KeyFormat,
@@ -539,14 +541,6 @@ impl HookOperation<'_, '_> {
             .imports(self.used_types())
             .filter(|(name, _)| value != Some(name))
             .collect()
-    }
-
-    pub fn returns_blob(&self) -> bool {
-        let contents = &self.operation().response_content;
-        success_codes(contents)
-            .into_iter()
-            .flat_map(|code| &contents[code])
-            .any(|content| content.media_type().is_binary())
     }
 
     pub fn client_types(&self) -> [&'static str; 3] {
@@ -908,6 +902,7 @@ impl<'a> HookCore<'a> {
                 import_path: group.import_path.clone(),
                 client_function: functions.declared(self.naming, index, &operation.operation_id),
                 options_required: options_required(operation),
+                returns_blob: self.returns_blob(operation),
                 key_holds_bigint: kind == HookKind::Query
                     && !self.settings.bigint_keys
                     && self.key_holds_bigint(operation),
@@ -937,6 +932,35 @@ impl<'a> HookCore<'a> {
             out.push(operation);
         }
         Ok(out)
+    }
+
+    fn returns_blob(&self, operation: &OperationNode) -> bool {
+        let contents = &operation.response_content;
+        success_codes(contents)
+            .into_iter()
+            .flat_map(|code| &contents[code])
+            .any(|content| {
+                let media_type = content.media_type();
+                media_type.is_binary()
+                    || match &content.schema {
+                        None => media_type.essence() == "*/*",
+                        Some(schema) => !media_type.is_json() && self.is_binary_string(schema),
+                    }
+            })
+    }
+
+    fn is_binary_string(&self, schema: &SchemaNode) -> bool {
+        let schema = match schema {
+            SchemaNode::Ref { name } => self
+                .spec
+                .schemas
+                .get(resolve_ref_name(name, &self.spec.schemas)),
+            schema => Some(schema),
+        };
+        matches!(
+            schema,
+            Some(SchemaNode::Primitive { primitive: PrimitiveKind::String, format: Some(format), .. }) if format == "binary"
+        )
     }
 
     fn key_holds_bigint(&self, operation: &OperationNode) -> bool {

@@ -1,6 +1,6 @@
 # swr
 
-Writes `useSWR` hooks for queries and `useSWRMutation` hooks for mutations into `hooks/`. Needs `ts`, `client`, and `swr` 2.2 or later in your project. With `reactQuery` also on, give `swr` its own `output.path`.
+Writes `useSWR` hooks for queries and `useSWRMutation` hooks for mutations into `hooks/`. Needs `ts`, `client`, and `swr` 2.2.1 or later in your project. With `reactQuery` also on, give `swr` its own `output.path`.
 
 ```ts
 const { data, error } = useGetPetById({ path: { petId: 1 } });
@@ -34,3 +34,5 @@ useGetPetById(
 | `immutable` | Queries only. Cached data is not refetched by itself |
 
 To refetch a query, pass its key to SWR: `mutate(getPetByIdQueryKey({ path: { petId: 1 } }))`.
+
+Keys carry neither headers nor the base URL, so calls that differ only in those share a cache entry: if that changes the data, give each its own `SWRConfig` with a `provider`.

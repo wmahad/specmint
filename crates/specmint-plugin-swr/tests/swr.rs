@@ -145,7 +145,7 @@ export function useAddPet<TThrowOnError extends boolean = true>(
   } = {},
 ): SWRMutationResponse<TThrowOnError extends true ? UnwrappedResult<AddPetResponses> : UnwrappedResult<AddPetResponses> | undefined, ResponseErrorOf<AddPetResponses> | Error, AddPetMutationKey | null, AddPetMutationArg> {
   const { mutation: mutationConfig, client: config, shouldFetch = true } = hookOptions;
-  return useSWRMutation<UnwrappedResult<AddPetResponses>, ResponseErrorOf<AddPetResponses> | Error, AddPetMutationKey | null, AddPetMutationArg>(
+  return useSWRMutation<UnwrappedResult<AddPetResponses>, ResponseErrorOf<AddPetResponses> | Error, AddPetMutationKey | null, AddPetMutationArg, any>(
     shouldFetch ? addPetMutationKey() : null,
     async (_key, { arg }) => (await addPet({ ...config, ...arg, throwOnError: true })).data,
     { ...mutationConfig },
@@ -251,6 +251,43 @@ fn results_swr_cannot_compare_by_value_are_compared_by_identity() {
     let full = generate(THINGS, json!({ "returnType": "full" }));
     assert!(compares(&full, "getThing"));
     assert!(!compares(&full, "createThing"));
+}
+
+#[test]
+fn a_response_of_any_media_type_is_compared_by_identity_when_it_can_be_a_blob() {
+    let response = |content: &str| {
+        let yaml = format!(
+            r##"
+openapi: 3.0.3
+info: {{ title: t, version: "1" }}
+paths:
+  /a:
+    get:
+      operationId: getA
+      responses:
+        "200": {{ description: ok, content: {{ {content} }} }}
+components:
+  schemas:
+    File: {{ type: string, format: binary }}
+"##
+        );
+        generate(&yaml, json!(true))["hooks/getA.ts"].contains("compare: Object.is")
+    };
+    for content in [
+        r#""*/*": { schema: { type: string, format: binary } }"#,
+        r##""*/*": { schema: { $ref: "#/components/schemas/File" } }"##,
+        r#""*/*": {}"#,
+        r#"application/zip: { schema: { type: string, format: binary } }"#,
+    ] {
+        assert!(response(content), "{content}");
+    }
+    for content in [
+        r#""*/*": { schema: { type: object, properties: { a: { type: string, format: binary } } } }"#,
+        r#"application/json: { schema: { type: string, format: binary } }"#,
+        "application/json: {}",
+    ] {
+        assert!(!response(content), "{content}");
+    }
 }
 
 #[test]

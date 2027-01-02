@@ -265,7 +265,7 @@ export function {}(
         names.key_type,
         operation.query_key_call(QueryVariant::Query, "options"),
     );
-    if operation.return_type == HookReturnType::Full || operation.returns_blob() {
+    if operation.return_type == HookReturnType::Full || operation.returns_blob {
         out.push_str("    compare: Object.is,\n");
     }
     if !custom.is_empty() {
@@ -325,7 +325,7 @@ export function {}<TThrowOnError extends boolean = true>(
     let custom = file.custom_options(&mut out, operation, &names.hook);
     let _ = write!(
         out,
-        "  return useSWRMutation<{data}, {error}, {key}, {arg}>(
+        "  return useSWRMutation<{data}, {error}, {key}, {arg}, any>(
     shouldFetch ? {}() : null,
     {}(_key, {{ arg }}) => {},
     {{ {custom}...mutationConfig }},
