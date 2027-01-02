@@ -336,6 +336,11 @@ impl PagingInput<'_> {
                 format!("{problem}; set {} to a value", key("initialPageParam"))
             });
         }
+        if nullable && !parameter.required && self.types.holds_only_null(&target) {
+            return Err(format!(
+                "its `{name}` query parameter can hold no value but null"
+            ));
+        }
         for (option, path) in [
             ("nextParam", infinite.read_next_param()),
             ("previousParam", infinite.read_previous_param()),

@@ -76,19 +76,6 @@ fn union(types: Vec<TsType>) -> TsType {
     }
 }
 
-fn intersection(types: Vec<TsType>) -> Option<TsType> {
-    let mut types = distinct(types.into_iter().flat_map(|ty| match ty {
-        TsType::Intersection(parts) => parts.into_iter().map(|(ty, _)| ty).collect(),
-        other => vec![other],
-    }));
-    match types.len() {
-        0 | 1 => types.pop(),
-        _ => Some(TsType::Intersection(
-            types.into_iter().map(|ty| (ty, false)).collect(),
-        )),
-    }
-}
-
 struct Settled<K> {
     known: HashSet<K>,
     asked: HashSet<K>,
@@ -127,7 +114,10 @@ impl<K: Eq + Hash + Clone> Settled<K> {
     }
 }
 
+type Primitives = HashMap<String, Option<Vec<TsType>>>;
 type Leaves = HashMap<(String, usize), Option<TsType>>;
+type Shapes = HashMap<String, Option<Rc<Shape>>>;
+type Flags = RefCell<HashMap<String, bool>>;
 type Pairs = Settled<(String, String, Site)>;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -140,6 +130,32 @@ const NESTED: Site = Site {
     nested: true,
     weak: true,
 };
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Extent {
+    Unknown,
+    Other,
+    Part,
+    Whole,
+}
+
+struct Shape {
+    object: ObjectType,
+    extent: Extent,
+}
+
+impl Shape {
+    fn of(extent: Extent) -> Self {
+        Self {
+            object: ObjectType {
+                fields: Vec::new(),
+                index: None,
+                interface: false,
+            },
+            extent,
+        }
+    }
+}
 
 fn tag_object(tagged: &TaggedType) -> TsType {
     TsType::Object(Box::new(ObjectType {
@@ -158,7 +174,13 @@ fn tag_object(tagged: &TaggedType) -> TsType {
 pub(crate) struct Types<'s> {
     pub names: SchemaTypeNames<'s>,
     declarations: RefCell<HashMap<String, Rc<TsType>>>,
-    objects: RefCell<HashMap<String, Option<Rc<ObjectType>>>>,
+    shapes: RefCell<Shapes>,
+    merging: RefCell<HashSet<String>>,
+    included: RefCell<HashMap<String, Rc<HashSet<String>>>>,
+    weak: Flags,
+    any: Flags,
+    primitives: Flags,
+    built_in: Flags,
     steps: Cell<usize>,
 }
 
@@ -167,13 +189,23 @@ impl<'s> Types<'s> {
         Self {
             names,
             declarations: RefCell::default(),
-            objects: RefCell::default(),
+            shapes: RefCell::default(),
+            merging: RefCell::default(),
+            included: RefCell::default(),
+            weak: RefCell::default(),
+            any: RefCell::default(),
+            primitives: RefCell::default(),
+            built_in: RefCell::default(),
             steps: Cell::new(0),
         }
     }
 
-    fn declared(&self, target: &str) -> Rc<TsType> {
+    fn step(&self) {
         self.steps.set(self.steps.get() + 1);
+    }
+
+    fn declared(&self, target: &str) -> Rc<TsType> {
+        self.step();
         if let Some(declared) = self.declarations.borrow().get(target) {
             return declared.clone();
         }
@@ -190,10 +222,22 @@ impl<'s> Types<'s> {
         declared
     }
 
-    fn any_of(
+    fn any_of(&self, ty: &TsType, flags: &Flags, test: &dyn Fn(&TsType) -> bool) -> bool {
+        let mut seen = HashSet::new();
+        let found = self.any_in(ty, &mut seen, flags, test);
+        if !found {
+            flags
+                .borrow_mut()
+                .extend(seen.into_iter().map(|target| (target, false)));
+        }
+        found
+    }
+
+    fn any_in(
         &self,
         ty: &TsType,
         seen: &mut HashSet<String>,
+        flags: &Flags,
         test: &dyn Fn(&TsType) -> bool,
     ) -> bool {
         if test(ty) {
@@ -201,22 +245,30 @@ impl<'s> Types<'s> {
         }
         match ty {
             TsType::Nullable(inner) | TsType::Declared { ty: inner, .. } => {
-                self.any_of(inner, seen, test)
+                self.any_in(inner, seen, flags, test)
             }
             TsType::Reference { target, .. } => {
-                seen.insert(target.clone()) && self.any_of(&self.declared(target), seen, test)
+                if let Some(found) = flags.borrow().get(target) {
+                    return *found;
+                }
+                let found = seen.insert(target.clone())
+                    && self.any_in(&self.declared(target), seen, flags, test);
+                if found {
+                    flags.borrow_mut().insert(target.clone(), true);
+                }
+                found
             }
-            TsType::Union(types) => types.iter().any(|ty| self.any_of(ty, seen, test)),
-            TsType::Intersection(parts) => parts.iter().any(|(ty, _)| self.any_of(ty, seen, test)),
-            TsType::Tagged(tagged) => self.any_of(&tagged.base, seen, test),
+            TsType::Union(types) => types.iter().any(|ty| self.any_in(ty, seen, flags, test)),
+            TsType::Intersection(parts) => parts
+                .iter()
+                .any(|(ty, _)| self.any_in(ty, seen, flags, test)),
+            TsType::Tagged(tagged) => self.any_in(&tagged.base, seen, flags, test),
             _ => false,
         }
     }
 
     pub fn is_any(&self, ty: &TsType) -> bool {
-        self.any_of(ty, &mut HashSet::new(), &|ty| {
-            matches!(ty, TsType::Keyword("any"))
-        })
+        self.any_of(ty, &self.any, &|ty| matches!(ty, TsType::Keyword("any")))
     }
 
     pub fn holds_null(&self, ty: &TsType) -> bool {
@@ -224,9 +276,24 @@ impl<'s> Types<'s> {
     }
 
     fn holds_undefined(&self, ty: &TsType) -> bool {
-        self.any_of(ty, &mut HashSet::new(), &|ty| {
-            matches!(ty, TsType::Keyword("undefined" | "unknown" | "any"))
-        })
+        self.is_any(ty) || Settled::until_stable(|settled| self.undefined_in(ty, settled))
+    }
+
+    fn undefined_in(&self, ty: &TsType, settled: &mut Settled<String>) -> bool {
+        match ty {
+            TsType::Keyword(keyword) => matches!(*keyword, "undefined" | "unknown"),
+            TsType::Nullable(inner) | TsType::Declared { ty: inner, .. } => {
+                self.undefined_in(inner, settled)
+            }
+            TsType::Reference { target, .. } => settled.holds(target.clone(), |settled| {
+                self.undefined_in(&self.declared(target), settled)
+            }),
+            TsType::Union(types) => types.iter().any(|ty| self.undefined_in(ty, settled)),
+            TsType::Intersection(parts) => {
+                parts.iter().all(|(ty, _)| self.undefined_in(ty, settled))
+            }
+            _ => false,
+        }
     }
 
     fn has_question_token(&self, field: &ObjectField) -> bool {
@@ -272,6 +339,56 @@ impl<'s> Types<'s> {
             Some(Counter::Bigint)
         } else {
             None
+        }
+    }
+
+    pub fn holds_only_null(&self, ty: &TsType) -> bool {
+        self.primitives_in(ty, &mut Primitives::new())
+            .is_some_and(|primitives| primitives.is_empty())
+    }
+
+    fn primitives_in(&self, ty: &TsType, found: &mut Primitives) -> Option<Vec<TsType>> {
+        match ty {
+            TsType::Keyword("null" | "undefined") => Some(Vec::new()),
+            TsType::Keyword("string" | "number" | "boolean" | "bigint")
+            | TsType::Literal(_)
+            | TsType::Member(_) => Some(vec![ty.clone()]),
+            TsType::Nullable(inner) | TsType::Declared { ty: inner, .. } => {
+                self.primitives_in(inner, found)
+            }
+            TsType::Reference { target, .. } => {
+                if let Some(primitives) = found.get(target) {
+                    return primitives.clone();
+                }
+                found.insert(target.clone(), None);
+                let primitives = self.primitives_in(&self.declared(target), found);
+                found.insert(target.clone(), primitives.clone());
+                primitives
+            }
+            TsType::Union(types) => types
+                .iter()
+                .map(|ty| self.primitives_in(ty, found))
+                .collect::<Option<Vec<_>>>()
+                .map(|types| distinct(types.concat())),
+            TsType::Intersection(parts) => parts
+                .iter()
+                .filter_map(|(ty, _)| self.primitives_in(ty, found))
+                .reduce(|left, right| {
+                    distinct(left.iter().flat_map(|ty| {
+                        right
+                            .iter()
+                            .filter_map(move |other| self.narrower(ty, other))
+                    }))
+                }),
+            _ => None,
+        }
+    }
+
+    fn narrower(&self, left: &TsType, right: &TsType) -> Option<TsType> {
+        if self.fits(left, right) {
+            Some(left.clone())
+        } else {
+            self.fits(right, left).then(|| right.clone())
         }
     }
 
@@ -410,14 +527,23 @@ impl<'s> Types<'s> {
                 })
             }
             TsType::Intersection(parts) => {
+                if site.weak && self.shares_no_property(source, target) {
+                    return false;
+                }
                 let part = Site {
                     weak: false,
                     ..site
                 };
-                !(site.weak && self.shares_no_property(source, target))
-                    && parts
-                        .iter()
-                        .all(|(ty, _)| self.assignable(source, ty, part, differ))
+                if !matches!(source, TsType::Tagged(_))
+                    && let Some(wanted) = self.object_of(target)
+                    && wanted.object.index.is_none()
+                {
+                    let wanted = TsType::Object(Box::new(wanted.object.clone()));
+                    return self.plain(source, &wanted, part, differ);
+                }
+                parts
+                    .iter()
+                    .all(|(ty, _)| self.assignable(source, ty, part, differ))
             }
             TsType::Tagged(tagged) => {
                 self.assignable(source, &tagged.base, site, differ)
@@ -433,6 +559,9 @@ impl<'s> Types<'s> {
                     || types
                         .iter()
                         .any(|ty| self.assignable(source, ty, site, differ))
+                    || matches!(source, TsType::Intersection(parts) if parts.iter().any(|(ty, _)| {
+                        self.mixes_primitive(ty) && self.assignable(ty, target, site, differ)
+                    }))
             }
             _ => self.plain(source, target, site, differ),
         }
@@ -449,28 +578,31 @@ impl<'s> Types<'s> {
                     TsType::Object(wanted) => wanted.index.is_some(),
                     _ => false,
                 };
-                let merged = self.merged(parts);
-                let whole = merged.as_ref().is_some_and(|merged| match target {
-                    TsType::Object(wanted) => self.objects(merged, wanted, differ),
-                    TsType::Record(value) => self.object_to_record(merged, value, differ),
+                let shape = self.shape_of(source);
+                if let (Some(shape), TsType::Object(wanted)) = (&shape, target)
+                    && !self.shared_fields(&shape.object, wanted, differ)
+                {
+                    return false;
+                }
+                let extent = shape.as_ref().map(|shape| shape.extent);
+                let whole = extent == Some(Extent::Whole);
+                let fits = shape.is_some_and(|shape| match target {
+                    TsType::Object(wanted) => {
+                        (whole || (!indexed && extent == Some(Extent::Part)))
+                            && self.objects(&shape.object, wanted, differ)
+                    }
+                    TsType::Record(value) => {
+                        whole && self.object_to_record(&shape.object, value, differ)
+                    }
                     _ => false,
                 });
-                if whole {
+                if fits {
                     return true;
                 }
                 if indexed && self.mixes_primitive(source) {
                     return false;
                 }
-                let holds_map = || {
-                    self.any_of(source, &mut HashSet::new(), &|ty| {
-                        matches!(ty, TsType::Record(_))
-                    })
-                };
-                if !indexed
-                    && merged.is_some()
-                    && matches!(target, TsType::Object(_))
-                    && !holds_map()
-                {
+                if !indexed && whole && matches!(target, TsType::Object(_)) {
                     return false;
                 }
                 let part = Site {
@@ -483,7 +615,7 @@ impl<'s> Types<'s> {
                         !indexed
                             || self
                                 .object_of(ty)
-                                .is_none_or(|object| object.index.is_some())
+                                .is_none_or(|own| own.object.index.is_some())
                     })
                     .any(|(ty, _)| self.assignable(ty, target, part, differ))
             }
@@ -516,17 +648,14 @@ impl<'s> Types<'s> {
                 self.assignable(left, right, NESTED, differ)
             }
             (TsType::Record(value), TsType::Object(object)) => {
-                let absent = Site {
-                    weak: false,
-                    ..NESTED
-                };
-                object.fields.iter().all(|field| {
-                    self.has_question_token(field)
-                        && self.assignable(value, &field.ty, absent, differ)
-                }) && object
-                    .index
-                    .as_ref()
-                    .is_none_or(|index| self.assignable(value, index, NESTED, differ))
+                object
+                    .fields
+                    .iter()
+                    .all(|field| self.has_question_token(field))
+                    && object
+                        .index
+                        .as_ref()
+                        .is_none_or(|index| self.assignable(value, index, NESTED, differ))
             }
             (TsType::Object(object), TsType::Record(value)) => {
                 self.object_to_record(object, value, differ)
@@ -536,8 +665,15 @@ impl<'s> Types<'s> {
         }
     }
 
+    fn mixes_built_in(&self, ty: &TsType) -> bool {
+        self.mixes_primitive(ty)
+            || self.any_of(ty, &self.built_in, &|ty| {
+                matches!(ty, TsType::Array { .. } | TsType::Keyword("Date" | "Blob"))
+            })
+    }
+
     fn mixes_primitive(&self, ty: &TsType) -> bool {
-        self.any_of(ty, &mut HashSet::new(), &|ty| {
+        self.any_of(ty, &self.primitives, &|ty| {
             matches!(
                 ty,
                 TsType::Keyword("string" | "number" | "boolean" | "bigint")
@@ -566,87 +702,197 @@ impl<'s> Types<'s> {
 
     fn objects(&self, own: &ObjectType, wanted: &ObjectType, differ: &mut Pairs) -> bool {
         wanted.fields.iter().all(|field| {
-            match own.fields.iter().find(|other| other.name == field.name) {
-                Some(other) => {
+            self.has_question_token(field)
+                || own.fields.iter().any(|other| other.name == field.name)
+        }) && self.shared_fields(own, wanted, differ)
+            && wanted
+                .index
+                .as_ref()
+                .is_none_or(|index| self.object_to_record(own, index, differ))
+    }
+
+    fn shared_fields(&self, own: &ObjectType, wanted: &ObjectType, differ: &mut Pairs) -> bool {
+        wanted.fields.iter().all(|field| {
+            own.fields
+                .iter()
+                .find(|other| other.name == field.name)
+                .is_none_or(|other| {
                     (self.has_question_token(field) || !self.has_question_token(other))
                         && (!self.admits_undefined(other)
                             || self.admits_undefined(field)
                             || self.holds_undefined(&field.ty))
                         && self.assignable(&other.ty, &field.ty, NESTED, differ)
-                }
-                None => self.has_question_token(field),
-            }
-        }) && wanted
-            .index
-            .as_ref()
-            .is_none_or(|index| self.object_to_record(own, index, differ))
+                })
+        })
     }
 
-    fn merged(&self, parts: &[(TsType, bool)]) -> Option<ObjectType> {
-        let mut merged = ObjectType {
-            fields: Vec::new(),
-            index: None,
-            interface: false,
-        };
-        for (part, _) in parts {
-            let object = self.object_of(part)?;
-            merged.interface |= object.interface;
-            merged.index = match (merged.index.take(), object.index) {
-                (Some(left), Some(right)) => intersection(vec![left, right]),
-                (left, right) => left.or(right),
-            };
-            for field in object.fields {
-                match merged.fields.iter_mut().find(|own| own.name == field.name) {
-                    Some(own) => {
-                        own.optional &= field.optional;
-                        if let Some(both) = intersection(vec![own.ty.clone(), field.ty]) {
-                            own.ty = both;
-                        }
+    fn intersection(&self, types: Vec<TsType>) -> Option<TsType> {
+        let mut types = distinct(types.into_iter().flat_map(|ty| match ty {
+            TsType::Intersection(parts) => parts.into_iter().map(|(ty, _)| ty).collect(),
+            other => vec![other],
+        }));
+        if types.len() > 1 {
+            types = self.without_included(types);
+        }
+        match types.len() {
+            0 | 1 => types.pop(),
+            _ => Some(TsType::Intersection(
+                types.into_iter().map(|ty| (ty, false)).collect(),
+            )),
+        }
+    }
+
+    fn without_included(&self, types: Vec<TsType>) -> Vec<TsType> {
+        let mut kept: Vec<TsType> = Vec::new();
+        for ty in types {
+            if let TsType::Reference { target, .. } = &ty {
+                if kept.iter().any(|other| self.includes(other, target)) {
+                    continue;
+                }
+                let included = self.included(target);
+                kept.retain(|other| {
+                    !matches!(other, TsType::Reference { target, .. } if included.contains(target))
+                });
+            }
+            kept.push(ty);
+        }
+        kept
+    }
+
+    fn includes(&self, ty: &TsType, name: &str) -> bool {
+        matches!(ty, TsType::Reference { target, .. } if self.included(target).contains(name))
+    }
+
+    fn included(&self, name: &str) -> Rc<HashSet<String>> {
+        if let Some(included) = self.included.borrow().get(name) {
+            return included.clone();
+        }
+        let mut included = HashSet::new();
+        self.include(&self.declared(name), &mut included);
+        let included = Rc::new(included);
+        self.included
+            .borrow_mut()
+            .insert(name.to_string(), included.clone());
+        included
+    }
+
+    fn include(&self, ty: &TsType, names: &mut HashSet<String>) {
+        match ty {
+            TsType::Reference { target, .. } => {
+                if names.insert(target.clone()) {
+                    if let Some(included) = self.included.borrow().get(target) {
+                        names.extend(included.iter().cloned());
+                        return;
                     }
-                    None => merged.fields.push(field),
+                    self.include(&self.declared(target), names);
                 }
             }
+            TsType::Declared { ty, .. } => self.include(ty, names),
+            TsType::Intersection(parts) => {
+                for (ty, _) in parts {
+                    self.include(ty, names);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn merged(&self, parts: &[(TsType, bool)]) -> Option<Shape> {
+        let mut merged = Shape::of(Extent::Unknown);
+        for (part, _) in parts {
+            self.step();
+            let shape = self.shape_of(part)?;
+            merged.extent = match (merged.extent, shape.extent) {
+                (Extent::Unknown, other) | (other, Extent::Unknown) => other,
+                (left, right) if left == right => left,
+                _ => Extent::Part,
+            };
+            self.merge(&mut merged.object, &shape.object);
         }
         Some(merged)
     }
 
-    fn object_of(&self, ty: &TsType) -> Option<ObjectType> {
-        match ty {
-            TsType::Object(object) => Some(object.as_ref().clone()),
-            TsType::Reference { target, .. } => {
-                if let Some(object) = self.objects.borrow().get(target) {
-                    return object.as_deref().cloned();
+    fn merge(&self, merged: &mut ObjectType, object: &ObjectType) {
+        merged.interface |= object.interface;
+        merged.index = match (merged.index.take(), object.index.clone()) {
+            (Some(left), Some(right)) => self.intersection(vec![left, right]),
+            (left, right) => left.or(right),
+        };
+        for field in &object.fields {
+            match merged.fields.iter_mut().find(|own| own.name == field.name) {
+                Some(own) => {
+                    own.optional &= field.optional;
+                    if let Some(both) = self.intersection(vec![own.ty.clone(), field.ty.clone()]) {
+                        own.ty = both;
+                    }
                 }
-                self.objects.borrow_mut().insert(target.clone(), None);
-                let object = self.object_of(&self.declared(target));
-                self.objects
-                    .borrow_mut()
-                    .insert(target.clone(), object.clone().map(Rc::new));
-                object
+                None => merged.fields.push(field.clone()),
             }
-            TsType::Declared { ty, .. } => self.object_of(ty),
-            TsType::Intersection(parts) => self.merged(parts),
-            TsType::Record(value) => Some(ObjectType {
-                fields: Vec::new(),
-                index: Some(value.as_ref().clone()),
-                interface: false,
-            }),
-            _ => None,
         }
     }
 
+    fn object_of(&self, ty: &TsType) -> Option<Rc<Shape>> {
+        self.shape_of(ty)
+            .filter(|shape| shape.extent == Extent::Whole)
+    }
+
+    fn shape_of(&self, ty: &TsType) -> Option<Rc<Shape>> {
+        let shape = match ty {
+            TsType::Declared { ty, .. } => return self.shape_of(ty),
+            TsType::Reference { .. } | TsType::Intersection(_) => {
+                let key = format!("{ty:?}");
+                if let Some(shape) = self.shapes.borrow().get(&key) {
+                    return shape.clone();
+                }
+                if !self.merging.borrow_mut().insert(key.clone()) {
+                    return None;
+                }
+                let shape = match ty {
+                    TsType::Reference { target, .. } => self.shape_of(&self.declared(target)),
+                    TsType::Intersection(parts) => self.merged(parts).map(Rc::new),
+                    _ => None,
+                };
+                self.merging.borrow_mut().remove(&key);
+                self.shapes.borrow_mut().insert(key, shape.clone());
+                return shape;
+            }
+            TsType::Object(object) => Shape {
+                object: object.as_ref().clone(),
+                extent: Extent::Whole,
+            },
+            TsType::Record(value) => {
+                let mut shape = Shape::of(Extent::Whole);
+                shape.object.index = Some(value.as_ref().clone());
+                shape
+            }
+            TsType::Nullable(inner) => {
+                let inner = self.shape_of(inner)?;
+                Shape {
+                    object: inner.object.clone(),
+                    extent: match inner.extent {
+                        Extent::Whole => Extent::Part,
+                        other => other,
+                    },
+                }
+            }
+            TsType::Keyword("unknown") => Shape::of(Extent::Unknown),
+            _ => Shape::of(Extent::Other),
+        };
+        Some(Rc::new(shape))
+    }
+
     fn shares_no_property(&self, source: &TsType, target: &TsType) -> bool {
-        if !self.is_weak(target, &mut HashMap::new()) {
+        if !self.is_weak(target) {
             return false;
         }
         let mut own = HashSet::new();
         self.property_names(source, &mut HashSet::new(), &mut own);
         let mut wanted = HashSet::new();
         self.property_names(target, &mut HashSet::new(), &mut wanted);
-        !own.is_empty() && own.is_disjoint(&wanted)
+        own.is_disjoint(&wanted) && (!own.is_empty() || self.mixes_built_in(source))
     }
 
-    fn is_weak(&self, ty: &TsType, known: &mut HashMap<String, bool>) -> bool {
+    fn is_weak(&self, ty: &TsType) -> bool {
         match ty {
             TsType::Object(object) => {
                 object.index.is_none()
@@ -657,25 +903,25 @@ impl<'s> Types<'s> {
                         .all(|field| self.has_question_token(field))
             }
             TsType::Reference { target, .. } => {
-                if let Some(weak) = known.get(target) {
+                if let Some(weak) = self.weak.borrow().get(target) {
                     return *weak;
                 }
-                known.insert(target.clone(), false);
-                let weak = self.is_weak(&self.declared(target), known);
-                known.insert(target.clone(), weak);
+                let weak = self.object_of(ty).is_some() && self.is_weak(&self.declared(target));
+                self.weak.borrow_mut().insert(target.clone(), weak);
                 weak
             }
-            TsType::Declared { ty, .. } => self.is_weak(ty, known),
-            TsType::Intersection(parts) => parts.iter().all(|(ty, _)| self.is_weak(ty, known)),
+            TsType::Declared { ty, .. } => self.is_weak(ty),
+            TsType::Intersection(parts) => parts.iter().all(|(ty, _)| self.is_weak(ty)),
             _ => false,
         }
     }
 
     fn property_names(&self, ty: &TsType, seen: &mut HashSet<String>, names: &mut HashSet<String>) {
+        if let Some(own) = self.object_of(ty) {
+            names.extend(own.object.fields.iter().map(|field| field.name.clone()));
+            return;
+        }
         match ty {
-            TsType::Object(object) => {
-                names.extend(object.fields.iter().map(|field| field.name.clone()));
-            }
             TsType::Reference { target, .. } => {
                 if seen.insert(target.clone()) {
                     self.property_names(&self.declared(target), seen, names);
@@ -709,7 +955,7 @@ impl<'s> Types<'s> {
     fn holds_literal(&self, ty: &TsType, value: &EnumValue) -> bool {
         self.any_of(
             ty,
-            &mut HashSet::new(),
+            &Flags::default(),
             &|ty| matches!(ty, TsType::Literal(other) if other == value),
         )
     }
@@ -871,7 +1117,7 @@ impl<'s> Types<'s> {
         if self.is_any(whole) {
             return Some(TsType::Keyword("any"));
         }
-        intersection(
+        self.intersection(
             parts
                 .iter()
                 .filter_map(|ty| self.walk(ty, path, found))
@@ -889,33 +1135,101 @@ mod tests {
     use specmint_plugin_ts::{TsOptions, TsPlugin};
     use std::fmt::Write as _;
 
-    fn steps(shape: &str, first: &str, depth: usize) -> usize {
-        let mut source = format!(
-            "openapi: 3.0.3\ninfo: {{ title: t, version: \"1\" }}\npaths: {{}}\ncomponents:\n  schemas:\n    T0: {first}\n",
+    fn with_types<T>(schemas: &str, check: impl FnOnce(&Types) -> T) -> T {
+        let source = format!(
+            "openapi: 3.0.3\ninfo: {{ title: t, version: \"1\" }}\npaths: {{}}\ncomponents:\n  schemas:\n{schemas}",
         );
-        for at in 1..=depth {
-            let schemas = shape
-                .replace("$N", &at.to_string())
-                .replace("$B", &(at - 1).to_string());
-            let _ = writeln!(source, "    {schemas}");
-        }
         let (spec, config) = (spec(&source), config(json!({ "plugins": { "ts": true } })));
         let naming = naming_for([&TsPlugin as &dyn Plugin], &config, &spec).unwrap();
         let styles = TsOptions::from_config(&config).unwrap().styles().unwrap();
-        let types = Types::new(SchemaTypeNames::new(&naming, &styles, &spec.schemas));
-        let top = TsType::Reference {
-            target: format!("T{depth}"),
-            printed: format!("T{depth}"),
-        };
-        let path = ["next".to_string()];
-        if let Some(leaf) = types.leaf(&top, &path) {
-            types.fits(&leaf, &TsType::Keyword("number"));
+        check(&Types::new(SchemaTypeNames::new(
+            &naming,
+            &styles,
+            &spec.schemas,
+        )))
+    }
+
+    fn named(name: &str) -> TsType {
+        TsType::Reference {
+            target: name.to_string(),
+            printed: name.to_string(),
         }
-        types.is_list(&top);
-        types.is_any(&top);
-        types.accepts(&json!({ "next": 1 }), &top);
-        types.describe(&top);
-        types.steps.get()
+    }
+
+    fn steps(shape: &str, first: &str, depth: usize) -> usize {
+        let mut schemas = format!("    T0: {first}\n");
+        for at in 1..=depth {
+            let level = shape
+                .replace("$N", &at.to_string())
+                .replace("$B", &(at - 1).to_string());
+            let _ = writeln!(schemas, "    {level}");
+        }
+        with_types(&schemas, |types| {
+            let top = named(&format!("T{depth}"));
+            let path = ["next".to_string()];
+            if let Some(leaf) = types.leaf(&top, &path) {
+                types.fits(&leaf, &TsType::Keyword("number"));
+            }
+            types.is_list(&top);
+            types.is_any(&top);
+            types.holds_only_null(&top);
+            types.accepts(&json!({ "next": 1 }), &top);
+            types.describe(&top);
+            types.steps.get()
+        })
+    }
+
+    fn fit_steps(last: &str, depth: usize) -> usize {
+        let mut schemas = String::new();
+        for (name, first) in [("P", "{ type: string }"), ("Q", last)] {
+            let _ = writeln!(
+                schemas,
+                "    {name}0: {{ type: object, properties: {{ id: {first} }} }}"
+            );
+            for at in 1..=depth {
+                let below = format!("{{ $ref: \"#/components/schemas/{name}{}\" }}", at - 1);
+                let _ = writeln!(
+                    schemas,
+                    "    {name}A{at}: {{ allOf: [ {below}, {{ type: object, properties: {{ a: {{ type: string }} }} }} ] }}\n    {name}B{at}: {{ allOf: [ {below}, {{ type: object, properties: {{ b: {below} }} }} ] }}\n    {name}{at}: {{ allOf: [ {{ $ref: \"#/components/schemas/{name}A{at}\" }}, {{ $ref: \"#/components/schemas/{name}B{at}\" }} ] }}",
+                );
+            }
+        }
+        with_types(&schemas, |types| {
+            let (source, target) = (named(&format!("Q{depth}")), named(&format!("P{depth}")));
+            assert_eq!(types.fits(&source, &target), last == "{ type: string }");
+            types.steps.get()
+        })
+    }
+
+    #[test]
+    fn nested_all_of_objects_are_compared_in_steps_that_grow_with_their_depth() {
+        for last in ["{ type: string }", "{ type: integer }"] {
+            let (half, whole) = (fit_steps(last, 20), fit_steps(last, 40));
+            assert!(half > 0, "{last}");
+            assert!(
+                whole <= half * 5 / 2,
+                "{last} took {half} steps at depth 20 and {whole} at depth 40"
+            );
+        }
+    }
+
+    #[test]
+    fn a_schema_that_reaches_itself_through_all_of_gets_one_answer_in_any_order() {
+        let schemas = r##"    A: { allOf: [ { $ref: "#/components/schemas/B" }, { type: object, properties: { a: { type: string } } } ] }
+    B: { allOf: [ { $ref: "#/components/schemas/A" }, { type: object, properties: { b: { type: string } } } ] }
+"##;
+        let fields = |order: [&str; 2]| {
+            with_types(schemas, |types| {
+                let mut found = order.map(|name| {
+                    let shape = types.shape_of(&named(name));
+                    let names = shape.map(|shape| shape.object.fields.len());
+                    (name.to_string(), names)
+                });
+                found.sort();
+                found
+            })
+        };
+        assert_eq!(fields(["A", "B"]), fields(["B", "A"]));
     }
 
     #[test]
