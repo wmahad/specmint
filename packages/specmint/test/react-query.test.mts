@@ -232,6 +232,44 @@ export function Component(): void {
 }
 `;
 
+const customCallSite = `
+import type { HookOptions } from "./custom/hooks/index.ts";
+import type { HookOptions as PagesHookOptions } from "./custom-pages/hooks/index.ts";
+import type { AddPetStatus200, Pet } from "./custom/types.ts";
+
+export const options: Partial<HookOptions> = {
+  useGetPetById: { staleTime: 1000, enabled: (query) => query.queryKey.length > 0, retry: (count, error) => count < 3 && error instanceof Error },
+  useGetPetByIdSuspense: { staleTime: 1000 },
+  useAddPet: {
+    onSuccess: (data, variables) => {
+      const added: AddPetStatus200 = data;
+      const body: Pet = variables.body;
+      void [added, body];
+    },
+  },
+};
+
+export const pages: Partial<PagesHookOptions> = {
+  useListPetsInfinite: { maxPages: 3, staleTime: 1000 },
+};
+
+export const wrong: Partial<HookOptions> = {
+  // @ts-expect-error
+  useGetPetById: { staleTime: "1000" },
+  // @ts-expect-error
+  useGetPetByIdSuspense: { queryKey: ["pet"] },
+  // @ts-expect-error
+  useGetInventory: { select: () => 1 },
+  // @ts-expect-error
+  useAddPet: { mutationKey: ["pet"] },
+};
+
+export const unknown: Partial<HookOptions> = {
+  // @ts-expect-error
+  useNothing: {},
+};
+`;
+
 const fullCallSite = `
 import { QueryClient, useQuery } from "@tanstack/react-query";
 import { getPetByIdQueryOptions, useAddPet, useGetPetByIdSuspense, useLoginUser } from "./full/hooks/index.ts";
@@ -347,6 +385,23 @@ test("custom keys reach the key types, factories and hooks, and type-check under
   const query = { limit: 2 };
   assert.deepEqual(pages.listPetsQueryKey({ query }), ["app", { url: "/pets" }, query, true]);
   assert.deepEqual(pages.listPetsInfiniteQueryKey({ query }), ["app", { url: "/pets", infinite: true }, query, true]);
+});
+
+test("the custom options starter and the hooks that call it type-check under tsc --strict", () => {
+  const paging = { infinite: { queryParam: "cursor", initialPageParam: null, nextParam: "meta.next" } };
+  const hooks = { hooks: true, suspense: true };
+  generate("custom", "petstore.yaml", { ...hooks, customOptions: { importPath: "./useCustomHookOptions" } });
+  generate("custom-pages", "pages.yaml", { ...hooks, ...paging, customOptions: { importPath: "../shared/options.ts", name: "useShared" } });
+  generateWith("custom-inline", "petstore.yaml", {
+    ts: { operations: "inline" },
+    client: { returnType: "full" },
+    reactQuery: { ...hooks, returnType: "full", customOptions: { importPath: "./useCustomHookOptions" } },
+  });
+  writeFileSync(path.join(dir, "custom.mts"), customCallSite);
+  for (const flags of [[], ["--exactOptionalPropertyTypes"]]) {
+    typeCheckWith(flags, "custom.mts", "custom", "custom-pages", "custom-inline");
+  }
+  assert.match(readFileSync(path.join(dir, "custom-pages", "shared", "options.ts"), "utf8"), /export function useShared</);
 });
 
 test("full-result hooks expose status and headers and type-check under tsc --strict", () => {
@@ -789,6 +844,39 @@ test("useQuery, useMutation and the generated hooks fetch through the client in 
       'POST https://petstore.test/api/pet {"name":"Bo","photoUrls":[]}',
     ],
   );
+  client.clear();
+});
+
+test("hooks take the custom options, and a caller's own options win", async () => {
+  const reactQuery = { hooks: true, customOptions: { importPath: "./useCustomHookOptions" } };
+  generate("custom-run", "petstore.yaml", reactQuery);
+  const starter = path.join(dir, "custom-run", "hooks", "useCustomHookOptions.ts");
+  const edited = readFileSync(starter, "utf8").replace(
+    "> = {};",
+    "> = {\n  useGetPetById: { meta: { from: 'shared' }, gcTime: 1234 },\n  useAddPet: { meta: { from: 'shared' } },\n};",
+  );
+  assert.match(edited, /gcTime: 1234/);
+  writeFileSync(starter, edited);
+  generate("custom-run", "petstore.yaml", reactQuery);
+  assert.equal(readFileSync(starter, "utf8"), edited);
+  writeFileSync(path.join(dir, "empty.mts"), "export {};\n");
+  typeCheck("empty.mts", "custom-run");
+
+  const context = await api("custom-run");
+  const { hooks, query, testing } = context;
+  const client = new query.QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = wrapperFor(context, client);
+  const shared = testing.renderHook(() => hooks.useGetPetById({ path: { petId: 1 } }), { wrapper });
+  await testing.waitFor(() => assert.equal(shared.result.current.isSuccess, true));
+  const own = testing.renderHook(() => hooks.useGetPetById({ path: { petId: 3 } }, { query: { meta: { from: "call" } } }), { wrapper });
+  await testing.waitFor(() => assert.equal(own.result.current.isSuccess, true));
+  const cached = (petId: number) => client.getQueryCache().find({ queryKey: hooks.getPetByIdQueryKey({ path: { petId } }) });
+  assert.deepEqual([cached(1)?.meta, cached(1)?.gcTime], [{ from: "shared" }, 1234]);
+  assert.deepEqual([cached(3)?.meta, cached(3)?.gcTime], [{ from: "call" }, 1234]);
+
+  const add = testing.renderHook(() => hooks.useAddPet(), { wrapper });
+  await testing.act(() => add.result.current.mutateAsync({ body: { name: "Tom", photoUrls: [] } }));
+  assert.deepEqual(client.getMutationCache().find({ mutationKey: hooks.addPetMutationKey() })?.meta, { from: "shared" });
   client.clear();
 });
 

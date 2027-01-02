@@ -350,6 +350,7 @@ export interface ReactQueryOptions {
   mutationKey?: KeyOptions;
   suspense?: SuspenseSetting;
   infinite?: InfiniteSetting;
+  customOptions?: CustomOptions;
   returnType?: HookReturnType;
 }
 export interface MethodGroupOptions {
@@ -369,4 +370,8 @@ export interface InfiniteOptions {
   previousParam?: ParamPath;
   getNextPageParam?: string;
   getPreviousPageParam?: string;
+}
+export interface CustomOptions {
+  importPath: string;
+  name?: string;
 }

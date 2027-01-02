@@ -64,6 +64,7 @@ export default defineConfig({
         initialPageParam: ["dog"],
         getNextPageParam: "(_lastPage, _allPages, tags) => (tags.includes('dog') ? ['cat'] : undefined)",
       },
+      customOptions: { importPath: "./useCustomHookOptions", name: "useCustomHookOptions" },
       returnType: "data",
     },
   },

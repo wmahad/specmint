@@ -311,7 +311,19 @@ reactQuery: {
 // addPetMutationKey:  ['addPet', { url: '/pet' }, 'v2']
 ```
 
-`prefix` is one entry or a list, `preset` is `"url"` (default) or `"operationId"`, and a `template` holds `"{default}"` once, where the preset's entries go. An entry after `"{default}"` in a query key stops `invalidateQueries` from matching every call of an operation at once.
+`prefix` is one entry or a list, `preset` is `"url"` (default) or `"operationId"` (camel-cased, as in the generated names), and a `template` holds `"{default}"` once, where the preset's entries go. An entry after `"{default}"` in a query key stops `invalidateQueries` from matching every call of an operation at once.
+
+### Shared hook options
+
+`reactQuery.customOptions: { importPath: "./useCustomHookOptions" }` passes every generated hook's options through a hook of yours. A call's own options win.
+
+```ts
+const options: Partial<HookOptions> = {
+  useGetPetById: { staleTime: 60_000 },
+};
+```
+
+The first run writes a typed starter file, and later runs never overwrite it. When the config no longer names it, `output.clean` keeps an edited one with a warning, unless the cache of earlier runs is gone. `importPath` is relative to the hooks folder, and `name` (default `useCustomHookOptions`) is the function it exports.
 
 ### Several configs, function configs and the API
 

@@ -1249,6 +1249,9 @@
         "infinite": {
           "$ref": "#/$defs/InfiniteSetting"
         },
+        "customOptions": {
+          "$ref": "#/$defs/CustomOptions"
+        },
         "returnType": {
           "$ref": "#/$defs/HookReturnType"
         }
@@ -1409,6 +1412,21 @@
             "type": "string"
           }
         }
+      ]
+    },
+    "CustomOptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "importPath": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "importPath"
       ]
     },
     "HookReturnType": {

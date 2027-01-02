@@ -88,7 +88,7 @@ pub fn is_identifier_name(name: &str) -> bool {
     chars.all(|c| c == '$' || c == '\u{200C}' || c == '\u{200D}' || is_xid_continue(c))
 }
 
-fn is_valid_var_name(name: &str) -> bool {
+pub fn is_valid_var_name(name: &str) -> bool {
     is_identifier_name(name) && !RESERVED_VAR_NAMES.contains(&name)
 }
 

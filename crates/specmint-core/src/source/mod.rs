@@ -246,10 +246,24 @@ impl GenerateFingerprint {
             .cloned()
             .and_then(|files| serde_json::from_value(files).ok())
             .unwrap_or_default();
-        Ok(Fingerprint { hash, files })
+        let starters = value
+            .get("starters")
+            .cloned()
+            .and_then(|starters| serde_json::from_value(starters).ok())
+            .unwrap_or_default();
+        Ok(Fingerprint {
+            hash,
+            files,
+            starters,
+        })
     }
 
-    pub fn write(&self, hash: &str, files: &BTreeMap<String, FileHashes>) -> Result<()> {
+    pub fn write(
+        &self,
+        hash: &str,
+        files: &BTreeMap<String, FileHashes>,
+        starters: &BTreeMap<String, String>,
+    ) -> Result<()> {
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -257,12 +271,16 @@ impl GenerateFingerprint {
             "hash": hash,
             "written_at": chrono_timestamp(),
             "files": files,
+            "starters": starters,
         });
         std::fs::write(&self.path, serde_json::to_vec_pretty(&body)?)?;
         Ok(())
     }
 
-    pub fn remove(&self) -> Result<()> {
+    pub fn reset(&self, starters: &BTreeMap<String, String>) -> Result<()> {
+        if !starters.is_empty() {
+            return self.write("", &BTreeMap::new(), starters);
+        }
         match std::fs::remove_file(&self.path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
             _ => Ok(()),
@@ -274,6 +292,7 @@ impl GenerateFingerprint {
 pub struct Fingerprint {
     pub hash: Option<String>,
     pub files: BTreeMap<String, FileHashes>,
+    pub starters: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

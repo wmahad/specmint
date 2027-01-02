@@ -1,4 +1,5 @@
 mod place;
+mod starter;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -11,16 +12,23 @@ use crate::error::{Error, Result};
 use crate::plugin::OutputFile;
 use crate::source::{FileHashes, LoadedSchema};
 
+pub use starter::{StarterFile, Starters};
+
 pub(crate) use place::file_key;
 pub use place::{check_file_path, from_output, path_between};
 
 const PRESERVE_NAMES: &[&str] = &[".gitkeep"];
 
-pub fn write_outputs(output_dir: &Path, clean: bool, files: &[OutputFile]) -> Result<Vec<PathBuf>> {
+pub fn write_outputs(
+    output_dir: &Path,
+    clean: bool,
+    files: &[OutputFile],
+    starters: &Starters,
+) -> Result<Vec<PathBuf>> {
     std::fs::create_dir_all(output_dir)?;
 
     if clean {
-        clean_dir(output_dir)?;
+        clean_dir(output_dir, true, starters)?;
     }
 
     let mut written = Vec::new();
@@ -35,7 +43,7 @@ pub fn write_outputs(output_dir: &Path, clean: bool, files: &[OutputFile]) -> Re
     Ok(written)
 }
 
-fn clean_dir(dir: &Path) -> Result<()> {
+fn clean_dir(dir: &Path, top: bool, starters: &Starters) -> Result<()> {
     if !dir.exists() {
         return Ok(());
     }
@@ -43,11 +51,18 @@ fn clean_dir(dir: &Path) -> Result<()> {
         let entry = entry?;
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if PRESERVE_NAMES.contains(&name.as_ref()) {
+        if top && PRESERVE_NAMES.contains(&name.as_ref()) {
             continue;
         }
         let path = entry.path();
-        if path.is_dir() {
+        if starters.holds(&path) {
+            continue;
+        }
+        if path.is_dir() && starters.has_any_in(&path) {
+            if entry.file_type()?.is_dir() {
+                clean_dir(&path, false, starters)?;
+            }
+        } else if path.is_dir() {
             std::fs::remove_dir_all(&path).map_err(|e| {
                 Error::Other(anyhow::anyhow!("failed to remove {}: {e}", path.display()))
             })?;
@@ -97,6 +112,7 @@ pub fn compare_outputs(
     clean: bool,
     files: &[OutputFile],
     manifest: &BTreeMap<String, FileHashes>,
+    starters: &Starters,
 ) -> Result<Vec<FileChange>> {
     let mut changes = Vec::new();
     for file in files {
@@ -126,13 +142,17 @@ pub fn compare_outputs(
             .map(|file| output_dir.join(&file.relative_path))
             .collect();
         let mut removed = Vec::new();
-        removed_files(output_dir, true, &generated, &mut removed)?;
+        removed_files(output_dir, true, &generated, starters, &mut removed)?;
         removed.sort();
         changes.extend(removed.into_iter().map(|path| FileChange {
             path,
             status: FileStatus::Removed,
         }));
     }
+    changes.extend(starters.missing().map(|path| FileChange {
+        path: path.clone(),
+        status: FileStatus::Created,
+    }));
     Ok(changes)
 }
 
@@ -140,6 +160,7 @@ fn removed_files(
     dir: &Path,
     top: bool,
     generated: &std::collections::BTreeSet<PathBuf>,
+    starters: &Starters,
     removed: &mut Vec<PathBuf>,
 ) -> Result<()> {
     let entries = match std::fs::read_dir(dir) {
@@ -154,8 +175,11 @@ fn removed_files(
         }
         let path = entry.path();
         if entry.file_type()?.is_dir() {
-            removed_files(&path, false, generated, removed)?;
-        } else if !generated.contains(&path) {
+            removed_files(&path, false, generated, starters, removed)?;
+        } else if !generated.contains(&path)
+            && !starters.holds(&path)
+            && !starters.has_any_in(&path)
+        {
             removed.push(path);
         }
     }
