@@ -435,7 +435,9 @@ fn file_types<'t>(types: &'t OperationTypeNames<'_>) -> Vec<(&'t str, Slot)> {
 impl ClientOptions {
     pub fn from_config(config: &Config) -> Result<Self> {
         let options: Self = config.plugins.section_or_default(ClientPlugin.name())?;
-        if options.output.path.ends_with(".ts") && !options.writes_one_file() {
+        let names_a_file = options.output.path.ends_with(".ts")
+            || options.sdk.is_some() && options.output.path.ends_with(".mts");
+        if names_a_file && !options.writes_one_file() {
             let (holds, fix) = match &options.sdk {
                 Some(_) => (
                     "class",
@@ -476,7 +478,9 @@ impl ClientOptions {
     }
 
     fn writes_one_file(&self) -> bool {
-        self.output.path.ends_with(".ts")
+        [".ts", ".mts"]
+            .iter()
+            .any(|ending| self.output.path.ends_with(ending))
             && self
                 .sdk
                 .as_ref()

@@ -39,6 +39,7 @@ impl BarrelFolder {
             path: place(&self.path),
             internal: self.internal.iter().map(place).collect(),
             public: self.public.iter().map(place).collect(),
+            single_file: self.single_file,
         }
     }
 }
@@ -168,9 +169,9 @@ pub fn build(config: &Config, plugins: &[PluginFiles<'_>]) -> Result<Barrels> {
                         plugin.plugin
                     ));
                 } else {
-                    let internal = plugin.folder.iter().flat_map(|folder| &folder.internal);
-                    let internal: Vec<String> = internal.map(|dir| normalize(dir)).collect();
-                    let public = plugin.folder.iter().flat_map(|folder| &folder.public);
+                    let own = plugin.folder.as_ref().map(|folder| folder.placed(config));
+                    let (internal, public) =
+                        own.map_or_else(Default::default, |own| (own.internal, own.public));
                     let mut files: Vec<String> = plugin
                         .files
                         .iter()
@@ -179,7 +180,7 @@ pub fn build(config: &Config, plugins: &[PluginFiles<'_>]) -> Result<Barrels> {
                         .filter(|path| !internal.iter().any(|dir| inside(path, dir)))
                         .collect();
                     files.sort();
-                    files.extend(public.map(|file| normalize(file)));
+                    files.extend(public);
                     root_entries.sources.extend(
                         files
                             .into_iter()
