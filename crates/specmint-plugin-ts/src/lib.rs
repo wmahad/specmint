@@ -12,6 +12,7 @@ use serde::Deserialize;
 use specmint::adapter::{
     Discriminator, EnumValue, MediaContent, MediaType, MemberTag, OperationNode, ParameterLocation,
     ParameterNode, ParsedSpec, PrimitiveKind, SchemaMap, SchemaNode, declared_property,
+    object_allows_null,
 };
 
 use specmint::config::{
@@ -2973,6 +2974,7 @@ fn rewrite_error_code_refs(schema: &SchemaNode, error_code_name: &str) -> Schema
             nullable,
             description,
             untyped,
+            typeless,
         } => {
             let mut properties = properties.clone();
             if let Some(code_schema) = properties.get("error_code")
@@ -3007,6 +3009,7 @@ fn rewrite_error_code_refs(schema: &SchemaNode, error_code_name: &str) -> Schema
                 nullable: *nullable,
                 description: description.clone(),
                 untyped: *untyped,
+                typeless: *typeless,
             }
         }
         SchemaNode::OneOf {
@@ -3414,6 +3417,10 @@ fn schema_to_type(
             if non_null.is_empty() {
                 return Ok(TsType::Keyword(if saw_null { "null" } else { "never" }));
             }
+            saw_null |= non_null.iter().any(|item| {
+                MemberTag::of(discriminator.as_ref(), item, schema_types.schemas) != MemberTag::Free
+                    && object_allows_null(item, schema_types.schemas)
+            });
             let parts = discriminated_union_parts(
                 &non_null,
                 discriminator.as_ref(),
@@ -3560,6 +3567,7 @@ fn merge_adjacent_allof_objects(items: &[SchemaNode]) -> Vec<SchemaNode> {
                     nullable: left_null,
                     description: left_desc,
                     untyped: left_untyped,
+                    typeless: left_typeless,
                 }),
                 SchemaNode::Object {
                     properties: right_props,
@@ -3570,9 +3578,11 @@ fn merge_adjacent_allof_objects(items: &[SchemaNode]) -> Vec<SchemaNode> {
                     nullable: right_null,
                     description: right_desc,
                     untyped: right_untyped,
+                    typeless: right_typeless,
                 },
             ) => {
                 *left_untyped &= right_untyped;
+                *left_typeless &= right_typeless;
                 for (k, v) in right_props {
                     left_props.insert(k.clone(), v.clone());
                 }
