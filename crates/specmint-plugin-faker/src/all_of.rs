@@ -1,6 +1,6 @@
 use specmint::adapter::{
     Constraints, EnumValue, LengthBounds, NumberBounds, ParsedSpec, PrimitiveKind, SchemaMap,
-    SchemaNode,
+    SchemaNode, common_multiple,
 };
 use specmint::config::TypeMapping;
 use specmint::cycles::Cycles;
@@ -618,25 +618,6 @@ fn both_bounds(own: &NumberBounds, other: &NumberBounds) -> NumberBounds {
     })
 }
 
-fn common_multiple(own: f64, other: f64) -> Option<f64> {
-    if own == other {
-        return Some(own);
-    }
-    let whole = |value: f64| {
-        let near = value.round();
-        ((value - near).abs() < 1e-6 && (1.0..1e15).contains(&near)).then_some(near as u128)
-    };
-    (0..=12).find_map(|digits| {
-        let scale = 10f64.powi(digits);
-        let (own, other) = (whole(own * scale)?, whole(other * scale)?);
-        let (mut divisor, mut rest) = (own, other);
-        while rest != 0 {
-            (divisor, rest) = (rest, divisor % rest);
-        }
-        Some((own / divisor * other) as f64 / scale)
-    })
-}
-
 pub fn conflict_warnings(spec: &ParsedSpec) -> Vec<String> {
     let cycles = Cycles::new(&spec.schemas);
     let mut found = Vec::new();
@@ -778,12 +759,5 @@ mod tests {
             "the patterns `^a` and `b$`"
         );
         assert_eq!(conflict((Text, matching("^a")), (Text, matching("^a"))), "");
-    }
-
-    #[test]
-    fn steps_combine_to_their_least_common_multiple() {
-        assert_eq!(common_multiple(4.0, 6.0), Some(12.0));
-        assert_eq!(common_multiple(0.1, 0.25), Some(0.5));
-        assert_eq!(common_multiple(0.01, 0.01), Some(0.01));
     }
 }

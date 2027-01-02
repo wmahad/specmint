@@ -568,6 +568,28 @@ pub struct NumberBounds {
     pub multiple_of: Option<f64>,
 }
 
+pub fn common_multiple(own: f64, other: f64) -> Option<f64> {
+    let whole = |value: f64| {
+        let near = value.round();
+        ((value - near).abs() <= near * 1e-12 && (1.0..1e15).contains(&near))
+            .then_some(near as u128)
+    };
+    let in_digits = |digits| {
+        let scale = 10f64.powi(digits);
+        let (own, other) = (whole(own * scale)?, whole(other * scale)?);
+        let (mut divisor, mut rest) = (own, other);
+        while rest != 0 {
+            (divisor, rest) = (rest, divisor % rest);
+        }
+        Some((own / divisor * other) as f64 / scale)
+    };
+    let larger_if_multiple = || {
+        let (smaller, larger) = (own.min(other), own.max(other));
+        ((larger / smaller).fract() == 0.0).then_some(larger)
+    };
+    (0..=12).find_map(in_digits).or_else(larger_if_multiple)
+}
+
 impl NumberBounds {
     pub fn with_multiple_of(self, multiple_of: Option<f64>) -> Self {
         Self {

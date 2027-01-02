@@ -1,4 +1,6 @@
-use specmint::adapter::{ParsedSpec, SchemaNode, parse_and_validate, parse_openapi};
+use specmint::adapter::{
+    ParsedSpec, SchemaNode, common_multiple, parse_and_validate, parse_openapi,
+};
 use specmint::config::Validation;
 
 fn yaml(schemas: &str) -> String {
@@ -65,6 +67,10 @@ fn a_member_that_only_constrains_is_folded_into_the_type_beside_it() {
         (
             "{ allOf: [ { type: number }, { multipleOf: 4 }, { multipleOf: 6 } ] }",
             "{ type: number, multipleOf: 12 }",
+        ),
+        (
+            "{ allOf: [ { type: number }, { multipleOf: 0.3 }, { multipleOf: 0.2 } ] }",
+            "{ type: number, multipleOf: 0.6 }",
         ),
     ] {
         assert_same(folded, plain);
@@ -344,7 +350,7 @@ fn a_format_that_differs_or_meets_a_union_is_a_note() {
 fn a_member_with_one_constraint_that_cannot_be_merged_keeps_its_others() {
     let pattern =
         "{ allOf: [ { type: string, pattern: '^(a)\\1' }, { pattern: 'b$', minLength: 3 } ] }";
-    let step = "{ allOf: [ { type: number, multipleOf: 0.3 }, { multipleOf: 0.2, minimum: 1 } ] }";
+    let step = "{ allOf: [ { type: number, multipleOf: 0.3 }, { multipleOf: 0.0000000000007, minimum: 1 } ] }";
     assert_same(
         pattern,
         "{ type: string, pattern: '^(a)\\1', minLength: 3 }",
@@ -616,5 +622,21 @@ fn null_is_allowed_only_when_every_typed_member_allows_it() {
                 assert_eq!(nullable(&folded), nullable(&null), "{members}");
             }
         }
+    }
+}
+
+#[test]
+fn steps_combine_to_their_least_common_multiple() {
+    for (own, other, both) in [
+        (4.0, 6.0, Some(12.0)),
+        (0.1, 0.25, Some(0.5)),
+        (0.3, 0.7, Some(2.1)),
+        (0.01, 0.01, Some(0.01)),
+        (1e18, 10.0, Some(1e18)),
+        (0.3, 0.30000004, Some(2250000.3)),
+        (0.3, 7e-13, None),
+    ] {
+        assert_eq!(common_multiple(own, other), both, "{own} and {other}");
+        assert_eq!(common_multiple(other, own), both, "{other} and {own}");
     }
 }
