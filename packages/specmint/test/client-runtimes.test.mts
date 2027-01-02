@@ -79,6 +79,11 @@ paths:
             schema: { type: object, properties: { tags: { type: array, items: { type: string } } } }
             encoding: { tags: { style: pipeDelimited, explode: false } }
       responses: { "204": { description: none } }
+    delete:
+      operationId: refusePet
+      parameters:
+        - { name: petId, in: path, required: true, schema: { type: integer } }
+      responses: { "400": { description: bad } }
   /pets:
     get:
       operationId: listPets
@@ -296,13 +301,14 @@ for (const returnType of ["full", "data", "plain"]) {
         returnType: mapped && returnType !== "data" ? "full" : "data",
         infinite: { queryParam: "cursor", initialPageParam: null, nextParam: "next" },
       };
+      const swr = { output: { path: "swr" }, returnType: reactQuery.returnType };
       writeFileSync(
         path.join(dir, `${name}.config.json`),
         JSON.stringify({
           input: `${name}.yaml`,
           output: { path: name, extension: { ".ts": ".ts" } },
           adapter: mapped ? { dateType: "date", integerType: "bigint" } : {},
-          plugins: { ts: true, zod: true, client: { importPath: `../../${name}-client.ts`, returnType, validator: "zod" }, reactQuery },
+          plugins: { ts: true, zod: true, client: { importPath: `../../${name}-client.ts`, returnType, validator: "zod" }, reactQuery, swr },
         }),
       );
       const generated = spawnSync(process.execPath, [cli, "--config", `${name}.config.json`, "--force"], { cwd: dir, encoding: "utf8" });

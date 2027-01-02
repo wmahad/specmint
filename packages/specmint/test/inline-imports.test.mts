@@ -25,6 +25,7 @@ const others = {
   msw: { parser: "faker" },
   client: { returnType: "full" },
   reactQuery: { hooks: true, suspense: true, returnType: "full", infinite: { queryParam: "cursor", initialPageParam: "cat", getNextPageParam: "() => undefined" } },
+  swr: { output: { path: "swr" }, returnType: "full" },
 };
 
 function specWith(names: string[], operationIds: string[] = []): string {

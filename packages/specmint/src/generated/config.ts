@@ -148,6 +148,7 @@ export interface Config {
     zod?: boolean | ZodOptions;
     client?: boolean | ClientOptions;
     reactQuery?: boolean | ReactQueryOptions;
+    swr?: boolean | SwrOptions;
   };
 }
 export interface CacheConfig {
@@ -374,4 +375,13 @@ export interface InfiniteOptions {
 export interface CustomOptions {
   importPath: string;
   name?: string;
+}
+export interface SwrOptions {
+  output?: PluginOutput;
+  query?: MethodGroupSetting;
+  mutation?: MethodGroupSetting;
+  queryKey?: KeyOptions;
+  mutationKey?: KeyOptions;
+  customOptions?: CustomOptions;
+  returnType?: HookReturnType;
 }

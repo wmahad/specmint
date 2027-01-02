@@ -1696,6 +1696,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "specmint-plugin-swr"
+version = "0.1.0"
+dependencies = [
+ "schemars",
+ "serde",
+ "serde_json",
+ "specmint",
+ "specmint-hooks",
+ "specmint-plugin-client",
+ "specmint-plugin-ts",
+ "specmint-plugin-zod",
+]
+
+[[package]]
 name = "specmint-plugin-ts"
 version = "0.1.0"
 dependencies = [
@@ -1731,6 +1745,7 @@ dependencies = [
  "specmint-plugin-faker",
  "specmint-plugin-msw",
  "specmint-plugin-react-query",
+ "specmint-plugin-swr",
  "specmint-plugin-ts",
  "specmint-plugin-zod",
  "tempfile",

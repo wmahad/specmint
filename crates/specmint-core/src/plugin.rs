@@ -68,6 +68,10 @@ pub trait Plugin: Send + Sync {
         Ok(None)
     }
 
+    fn own_folder(&self, _config: &Config) -> Result<Option<String>> {
+        Ok(None)
+    }
+
     fn starter_files(&self, _config: &Config) -> Result<Vec<StarterFile>> {
         Ok(Vec::new())
     }
@@ -75,6 +79,27 @@ pub trait Plugin: Send + Sync {
     fn output_files(&self, config: &Config) -> Result<Vec<PathBuf>>;
 
     fn generate(&self, ctx: &PluginContext<'_>) -> Result<Vec<OutputFile>>;
+}
+
+#[derive(Default)]
+struct OwnFolders(HashMap<String, &'static str>);
+
+impl OwnFolders {
+    fn claim(&mut self, output: &OutputConfig, path: &str, plugin: &'static str) -> Result<()> {
+        let Some(other) = self.0.insert(file_key(output, path), plugin) else {
+            return Ok(());
+        };
+        let inside = from_output(output, path);
+        let moved = if inside == plugin { other } else { plugin };
+        let folder = if inside.is_empty() {
+            output.path.display().to_string()
+        } else {
+            inside
+        };
+        Err(Error::config(format!(
+            "plugins.{other} and plugins.{plugin} both write to `{folder}`. Give one its own folder, such as `{moved}: {{ output: {{ path: \"{moved}\" }} }}`."
+        )))
+    }
 }
 
 #[derive(Default)]
@@ -258,6 +283,24 @@ impl PluginRegistry {
         self.plugins.iter().map(|p| p.name())
     }
 
+    pub(crate) fn config_with_every_plugin(&self) -> Result<Config> {
+        let mut plugins: serde_json::Map<String, serde_json::Value> = self
+            .names()
+            .map(|name| (name.to_string(), serde_json::Value::Bool(true)))
+            .collect();
+        let defaults = Config::for_plugins(serde_json::json!({ "plugins": plugins }))?;
+        let mut folders = HashSet::new();
+        for plugin in &self.plugins {
+            let Some(folder) = plugin.own_folder(&defaults)? else {
+                continue;
+            };
+            if !folders.insert(folder) {
+                plugins[plugin.name()] = serde_json::json!({ "output": { "path": plugin.name() } });
+            }
+        }
+        Config::for_plugins(serde_json::json!({ "plugins": plugins }))
+    }
+
     pub fn naming(
         &self,
         config: &Config,
@@ -324,10 +367,14 @@ impl PluginRegistry {
 
     fn check_output_files(&self, config: &Config, selected: &[&dyn Plugin]) -> Result<()> {
         let mut writers = Writers::default();
+        let mut folders = OwnFolders::default();
         for plugin in &self.plugins {
             let is_selected = selected.iter().any(|other| other.name() == plugin.name());
             if !is_selected && !config.plugins.is_on(plugin.name()) {
                 continue;
+            }
+            if let Some(folder) = plugin.own_folder(config)? {
+                folders.claim(&config.output, &folder, plugin.name())?;
             }
             for file in plugin.output_files(config)? {
                 writers.claim(&config.output, &file.to_string_lossy(), plugin.name())?;

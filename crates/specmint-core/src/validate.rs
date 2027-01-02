@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use crate::adapter::{
     SpecNote, SpecProblem, apply_adapter_options, naming_findings, parse_and_validate,
 };
-use crate::config::{CacheConfig, Config, Validation};
+use crate::config::{CacheConfig, Validation};
 use crate::error::{Error, Result};
 use crate::generate::{ConfigSource, checked_input, findings_lines};
 use crate::plugin::{Plugin, PluginContext, PluginRegistry};
@@ -79,11 +79,7 @@ pub fn validate(opts: ValidateOptions) -> Result<ValidateReport> {
         }
         None => {
             let registry = PluginRegistry::new(opts.plugins)?;
-            let every_plugin: serde_json::Map<String, serde_json::Value> = registry
-                .names()
-                .map(|name| (name.to_string(), serde_json::Value::Bool(true)))
-                .collect();
-            let defaults = Config::for_plugins(serde_json::json!({ "plugins": every_plugin }))?;
+            let defaults = registry.config_with_every_plugin()?;
             let (spec, mut adapted) = apply_adapter_options(spec, &defaults)?;
             findings.origins.locate(&mut adapted);
             findings.merge(adapted);

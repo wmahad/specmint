@@ -275,6 +275,21 @@ importers:
         specifier: workspace:*
         version: link:../specmint-plugin-ts
 
+  crates/specmint-plugin-swr:
+    dependencies:
+      crate-specmint-core:
+        specifier: workspace:*
+        version: link:../specmint-core
+      crate-specmint-hooks:
+        specifier: workspace:*
+        version: link:../specmint-hooks
+      crate-specmint-plugin-client:
+        specifier: workspace:*
+        version: link:../specmint-plugin-client
+      crate-specmint-plugin-ts:
+        specifier: workspace:*
+        version: link:../specmint-plugin-ts
+
   crates/specmint-plugin-ts:
     dependencies:
       crate-specmint-core:
@@ -304,6 +319,9 @@ importers:
       crate-specmint-plugin-react-query:
         specifier: workspace:*
         version: link:../specmint-plugin-react-query
+      crate-specmint-plugin-swr:
+        specifier: workspace:*
+        version: link:../specmint-plugin-swr
       crate-specmint-plugin-ts:
         specifier: workspace:*
         version: link:../specmint-plugin-ts
@@ -385,6 +403,9 @@ importers:
       react-dom:
         specifier: 19.3.1
         version: 19.3.1(react@19.3.1)
+      swr:
+        specifier: 2.5.1
+        version: 2.5.1(react@19.3.1)
       tsdown:
         specifier: 0.23.12
         version: 0.23.12(typescript@7.1.2)
@@ -2550,6 +2571,11 @@ packages:
     resolution: {integrity: sha512-yDPMNjp4WyfYBkHnjIRLfca1i6KMyGCtsVgoKe/z1+6vukgaENdgGBZt+ZmKPc4gavvEZ5OgHfHdrazhgNyG7w==}
     engines: {node: '>=12'}
 
+  swr@2.5.1:
+    resolution: {integrity: sha512-BRw55e8r0B7SpDN20CAzoQAHl7y1yP7/Zt7oqUjMv0vSt2u2Xnkm88Ws+VypbV9BXHQVuSuyVq7zMjO16wSExw==}
+    peerDependencies:
+      react: ^16.11.0 || ^17.0.0 || ^18.0.0 || ^19.0.0
+
   tagged-tag@1.0.0:
     resolution: {integrity: sha512-yEFYrVhod+hdNyx7g5Bnkkb0G6si8HJurOoOEgC8B/O0uXLHlaey/65KRv6cuWBNhBgHKAROVpc7QyYqE5gFng==}
     engines: {node: '>=20'}
@@ -2656,6 +2682,11 @@ packages:
 
   uri-js@4.4.1:
     resolution: {integrity: sha512-7rKUyy33Q1yc98pQ1DAmLtwX109F7TIfWlW1Ydo8Wl1ii1SeHieeh0HHfPeL2fMXK6z0s8ecKs9frCuLJvndBg==}
+
+  use-sync-external-store@1.7.0:
+    resolution: {integrity: sha512-6L+EeigHMQhdaIPNIFUKwfWJSwWFQ8gJbJ2DLOs5sDIegTwR9fRxvnM3uciHKjIZhFz+KAv2emhWMRvDmMcY8A==}
+    peerDependencies:
+      react: ^16.8.0 || ^17.0.0 || ^18.0.0 || ^19.0.0
 
   verkit@0.5.0:
     resolution: {integrity: sha512-u4J1hr6Y+C/hit34GwL3eIcUf3wngT8TlYUjK7tk0jxydKLAq3sYvifjdTDA6U3KCKRcQCQDGf/srjxfZF3l7g==}
@@ -4493,6 +4524,12 @@ snapshots:
     dependencies:
       ansi-regex: 6.6.0
 
+  swr@2.5.1(react@19.3.1):
+    dependencies:
+      dequal: 2.0.3
+      react: 19.3.1
+      use-sync-external-store: 1.7.0(react@19.3.1)
+
   tagged-tag@1.0.0: {}
 
   tinyexec@1.5.1: {}
@@ -4603,6 +4640,10 @@ snapshots:
   uri-js@4.4.1:
     dependencies:
       punycode: 2.3.1
+
+  use-sync-external-store@1.7.0(react@19.3.1):
+    dependencies:
+      react: 19.3.1
 
   verkit@0.5.0: {}
 
