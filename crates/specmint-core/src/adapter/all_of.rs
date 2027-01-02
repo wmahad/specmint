@@ -451,7 +451,7 @@ fn integer_step(step: f64) -> Option<i64> {
         })
         .map(|whole| whole.round())
         .or_else(|| decimal_integer_step(step))
-        .filter(|whole| *whole != 1.0)
+        .filter(|whole| *whole != 1.0 && *whole < i64::MAX as f64)
         .map(|whole| whole as i64)
 }
 
