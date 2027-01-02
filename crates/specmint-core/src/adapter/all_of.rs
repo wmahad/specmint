@@ -2,6 +2,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::ptr;
 use std::rc::Rc;
 
+use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
 
 use super::scope::Scope;
@@ -715,6 +716,9 @@ struct Fold<'a> {
     kept_refs: HashMap<*const Map<String, Value>, bool>,
     copies: HashMap<*const Value, Value>,
     null_accepted: HashMap<*const Map<String, Value>, bool>,
+    null_open: HashMap<*const Map<String, Value>, usize>,
+    null_waiting: IndexMap<*const Map<String, Value>, usize>,
+    null_depends_on: usize,
     shapes: HashMap<*const Map<String, Value>, Shape>,
     #[cfg(test)]
     steps: usize,
@@ -732,6 +736,9 @@ impl<'a> Fold<'a> {
             kept_refs: HashMap::new(),
             copies: HashMap::new(),
             null_accepted: HashMap::new(),
+            null_open: HashMap::new(),
+            null_waiting: IndexMap::new(),
+            null_depends_on: usize::MAX,
             shapes: HashMap::new(),
             #[cfg(test)]
             steps: 0,
@@ -1093,11 +1100,20 @@ impl<'a> Fold<'a> {
         let Some(map) = self.target(schema).and_then(Value::as_object) else {
             return false;
         };
-        if let Some(accepts) = self.null_accepted.get(&ptr::from_ref(map)) {
+        let this = ptr::from_ref(map);
+        if let Some(accepts) = self.null_accepted.get(&this) {
             return *accepts;
         }
+        let unfinished = self.null_open.get(&this).or(self.null_waiting.get(&this));
+        if let Some(depends_on) = unfinished {
+            self.null_depends_on = self.null_depends_on.min(*depends_on);
+            return false;
+        }
         self.step();
-        self.null_accepted.insert(map, false);
+        let depth = self.null_open.len();
+        let first_waiting = self.null_waiting.len();
+        let outer = std::mem::replace(&mut self.null_depends_on, usize::MAX);
+        self.null_open.insert(this, depth);
         let list = |name: &str| map.get(name).and_then(Value::as_array);
         let accepts = is_nullable(map)
             || map.get("type").is_some_and(|kind| kind == "null")
@@ -1110,7 +1126,23 @@ impl<'a> Fold<'a> {
             || list("allOf").is_some_and(|members| {
                 !members.is_empty() && members.iter().all(|member| self.accepts_null(member))
             });
-        self.null_accepted.insert(map, accepts);
+        self.null_open.remove(&this);
+        let depends_on = std::mem::replace(&mut self.null_depends_on, outer);
+        if accepts {
+            self.null_waiting.truncate(first_waiting);
+            self.null_accepted.insert(this, true);
+        } else if depends_on >= depth {
+            let settled = self.null_waiting.drain(first_waiting..);
+            self.null_accepted
+                .extend(settled.map(|(schema, _)| (schema, false)));
+            self.null_accepted.insert(this, false);
+        } else {
+            for (_, waits_for) in self.null_waiting.iter_mut().skip(first_waiting) {
+                *waits_for = depends_on.min(*waits_for);
+            }
+            self.null_waiting.insert(this, depends_on);
+            self.null_depends_on = outer.min(depends_on);
+        }
         accepts
     }
 

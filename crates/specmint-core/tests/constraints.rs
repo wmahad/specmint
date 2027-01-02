@@ -274,6 +274,29 @@ fn a_type_that_rules_out_the_null_of_a_union_member_is_a_note() {
 }
 
 #[test]
+fn a_union_cycle_allows_null_in_any_order() {
+    let a = "{ oneOf: [ { $ref: '#/components/schemas/B' }, { type: string, nullable: true } ] }";
+    let b = "{ oneOf: [ { $ref: '#/components/schemas/A' }, { type: boolean } ] }";
+    let x = "{ properties: { p: { type: string } }, oneOf: [ { $ref: '#/components/schemas/B' }, { type: integer } ] }";
+    let first = "{ type: string, oneOf: [ { $ref: '#/components/schemas/A' } ] }";
+    let (plain, _) = read(&[("A", a), ("B", b), ("X", x)]);
+    for schemas in [
+        [("First", first), ("A", a), ("B", b), ("X", x)],
+        [("X", x), ("B", b), ("A", a), ("First", first)],
+        [("B", b), ("First", first), ("X", x), ("A", a)],
+    ] {
+        let (ordered, notes) = read(&schemas);
+        assert_eq!(ordered["X"], plain["X"]);
+        assert!(
+            notes
+                .iter()
+                .any(|(at, note)| at == "First" && note.contains("rules out the `null`")),
+            "{notes:?}"
+        );
+    }
+}
+
+#[test]
 fn a_const_beside_a_type_list_still_decides_the_type() {
     let (schemas, notes) = read(&[
         (
