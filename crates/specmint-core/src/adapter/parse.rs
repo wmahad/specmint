@@ -59,6 +59,7 @@ pub fn parse_and_validate(
         converted
             .problems
             .extend(alias_loops.iter().map(|names| alias_loop_problem(names)));
+        converted.problems.extend(component_loop_problems(&doc));
         converted.merge(discriminator_findings(&doc, &parsed));
         converted.merge(nullable_item_findings(&doc, swagger));
         findings.origins.locate(&mut converted);
@@ -255,34 +256,67 @@ fn convert_spec_reporting(spec: OpenAPI) -> Result<Converted> {
 }
 
 fn break_alias_loops(schemas: &mut SchemaMap) -> Vec<Vec<String>> {
-    let mut loops: Vec<Vec<String>> = Vec::new();
-    let mut followed = HashSet::new();
-    for start in schemas.keys() {
-        let mut chain: Vec<&String> = Vec::new();
-        let mut current = start;
-        while followed.insert(current) {
-            chain.push(current);
-            match schemas.get(current) {
-                Some(SchemaNode::Ref { name }) => current = name,
-                _ => break,
-            }
-        }
-        if let Some(first) = chain.iter().position(|name| *name == current)
-            && matches!(schemas.get(current), Some(SchemaNode::Ref { .. }))
-        {
-            let names = chain[first..].iter().map(|name| (*name).clone());
-            loops.push(names.collect());
-        }
-    }
+    let loops = ref_loops(schemas.keys(), |name| match schemas.get(name) {
+        Some(SchemaNode::Ref { name }) => Some(name),
+        _ => None,
+    });
     for name in loops.iter().flatten() {
         schemas.insert(name.clone(), SchemaNode::Unknown { description: None });
     }
     loops
 }
 
+fn ref_loops<'a>(
+    names: impl Iterator<Item = &'a String>,
+    target: impl Fn(&'a str) -> Option<&'a str>,
+) -> Vec<Vec<String>> {
+    let mut loops = Vec::new();
+    let mut followed: HashSet<&str> = HashSet::new();
+    for start in names {
+        let mut chain: Vec<&str> = Vec::new();
+        let mut next = Some(start.as_str());
+        while let Some(name) = next.filter(|name| followed.insert(name)) {
+            chain.push(name);
+            next = target(name);
+        }
+        if let Some(first) = chain.iter().position(|name| Some(*name) == next) {
+            loops.push(chain[first..].iter().map(ToString::to_string).collect());
+        }
+    }
+    loops
+}
+
+fn component_loop_problems(doc: &Value) -> Vec<SpecProblem> {
+    let sections = doc.get("components").and_then(Value::as_object);
+    sections
+        .into_iter()
+        .flatten()
+        .filter(|(kind, _)| *kind != "schemas" && !kind.starts_with("x-"))
+        .filter_map(|(kind, entries)| Some((kind, entries.as_object()?)))
+        .flat_map(|(kind, entries)| {
+            let loops = ref_loops(entries.keys(), |name| {
+                component_ref_name(entries.get(name)?.get("$ref")?.as_str()?, kind)
+            });
+            loops.into_iter().map(move |names| {
+                let message = match quoted(&names).as_slice() {
+                    [only] => format!("{only} is a $ref to itself, so it is ignored"),
+                    several => format!(
+                        "{} are $refs to each other, so they are ignored",
+                        listed(several)
+                    ),
+                };
+                SpecProblem::new(message, key(&key("components", kind), &names[0]))
+            })
+        })
+        .collect()
+}
+
+fn quoted(names: &[String]) -> Vec<String> {
+    names.iter().map(|name| format!("`{name}`")).collect()
+}
+
 fn alias_loop_problem(names: &[String]) -> SpecProblem {
-    let quoted: Vec<String> = names.iter().map(|name| format!("`{name}`")).collect();
-    let message = match quoted.as_slice() {
+    let message = match quoted(names).as_slice() {
         [only] => format!("schema {only} is a $ref to itself, so it has no type"),
         several => format!(
             "schemas {} are $refs to each other, so they have no type",

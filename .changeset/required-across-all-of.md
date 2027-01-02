@@ -6,4 +6,4 @@ Properties become required in types, zod schemas and factories when `required` n
 
 In a `oneOf`, zod now rejects unknown keys in such a member, as it does for the other members.
 
-Schemas that are only `$ref`s to each other are a spec problem instead of a crash.
+Schemas, parameters and other components that are only `$ref`s to each other are a spec problem instead of a crash.
