@@ -1,7 +1,6 @@
 mod infinite;
 mod page_type;
 
-use indexmap::IndexMap;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -11,9 +10,10 @@ use specmint::error::{Error, Result};
 use specmint::naming::{Declaration, Naming, Scope, Slot, apply_affix_rule_with_suffix, quote};
 use specmint::plugin::PluginContext;
 use specmint::write::file_in;
+pub use specmint_plugin_client::streaming_media_type;
 use specmint_plugin_client::{
     ClientOptions, ClientReturnType, cannot_be_fetched, function_slot, options_required,
-    result_type_arguments, sends_body,
+    result_type_arguments, sends_body, success_codes,
 };
 use specmint_plugin_ts::{
     LocalOperationTypes, OperationTypeNames, OperationTypes, SchemaTypeNames, TsOptions, TypeStyles,
@@ -29,12 +29,6 @@ const DEFAULT_MUTATION_METHODS: [&str; 4] = ["POST", "PUT", "PATCH", "DELETE"];
 
 const HTTP_METHODS: [&str; 8] = [
     "GET", "PUT", "POST", "DELETE", "OPTIONS", "HEAD", "PATCH", "TRACE",
-];
-
-const STREAMING_MEDIA_TYPES: [&str; 3] = [
-    "text/event-stream",
-    "application/x-ndjson",
-    "application/jsonl",
 ];
 
 pub const CLIENT_TYPES: [&str; 4] = [
@@ -700,29 +694,6 @@ fn key_url(path: &str) -> String {
     }
     url.push_str(rest);
     url
-}
-
-fn success_codes<T>(responses: &IndexMap<String, T>) -> Vec<&String> {
-    let success: Vec<&String> = responses
-        .keys()
-        .filter(|code| code.starts_with('2'))
-        .collect();
-    if success.is_empty() {
-        responses
-            .keys()
-            .filter(|code| code.as_str() == "default")
-            .collect()
-    } else {
-        success
-    }
-}
-
-pub fn streaming_media_type(operation: &OperationNode) -> Option<String> {
-    success_codes(&operation.response_content)
-        .into_iter()
-        .flat_map(|code| &operation.response_content[code])
-        .map(|content| content.media_type().essence().to_string())
-        .find(|essence| STREAMING_MEDIA_TYPES.contains(&essence.as_str()))
 }
 
 fn classify<'s>(

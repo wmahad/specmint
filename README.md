@@ -194,6 +194,19 @@ const { data } = await api.pet.getPetById({ path: { petId: 1 } });
 | `name` | the root class in `tag` mode, the class itself in `flat` mode |
 | `naming` | `{ case, prefix, suffix }` for `className`, `groupName` (default suffix `Client`) and `propertyName` |
 
+### Streaming responses
+
+```ts
+client: { streaming: true }
+```
+
+```ts
+const { stream } = await chat({ body, signal, terminator: "[DONE]" });
+for await (const event of stream) console.log(event.data.text);
+```
+
+Operations that answer with `text/event-stream`, `application/x-ndjson` or `application/jsonl` then yield typed items as they arrive. JSON Lines yield the item itself, without the `event.data` wrapper. An operation that can also answer with another content type stays a normal call.
+
 ### Axios and your own client
 
 ```ts

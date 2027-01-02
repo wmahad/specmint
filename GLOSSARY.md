@@ -60,6 +60,10 @@ _Avoid_: service, controller, API class
 The SDK class that holds one instance of each tag's class as a property, all made from one config.
 _Avoid_: facade, entry point
 
+**Streaming operation**:
+An operation whose success response arrives item by item, as server-sent events or JSON Lines. With the client's `streaming` option its function returns a generator of typed items.
+_Avoid_: subscription, live query
+
 **Transport**:
 The part of the client's runtime that sends a request over the network and hands back the response, fetch by default or axios, set by `transport`.
 _Avoid_: adapter, HTTP client, driver
