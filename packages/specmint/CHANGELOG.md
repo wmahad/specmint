@@ -1,5 +1,11 @@
 # specmint
 
+## 0.5.2
+
+### Patch Changes
+
+- 0254ce8: New `swr` plugin: a `useSWR` hook for each query and a `useSWRMutation` hook for each mutation, with key helpers. Hooks take `shouldFetch` to hold a request back, and query hooks take `immutable` to keep cached data as it is.
+
 ## 0.5.1
 
 ### Patch Changes
