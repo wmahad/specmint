@@ -6,6 +6,7 @@ use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
 
 use super::model::common_multiple;
+use super::object_limits::Limited;
 use super::scope::Scope;
 use super::validate::{SpecNote, index, key, resolve_pointer};
 
@@ -53,7 +54,7 @@ const LIMIT_KEYS: [&str; 11] = [
     "pattern",
 ];
 
-const ANNOTATIONS: [&str; 12] = [
+pub(super) const ANNOTATIONS: [&str; 12] = [
     "title",
     "description",
     "default",
@@ -70,10 +71,10 @@ const ANNOTATIONS: [&str; 12] = [
 
 pub(super) const TYPE_LIST_MARK: &str = "x-type-list";
 
-const MOST_COPIED: usize = 10_000;
+pub(super) const MOST_COPIED: usize = 10_000;
 const MOST_EXACT_STEPS: f64 = 1e14;
-const MOST_SPLIT: usize = 1_000;
-const DEEPEST_COPY: usize = 128;
+pub(super) const MOST_SPLIT: usize = 1_000;
+pub(super) const DEEPEST_COPY: usize = 128;
 
 pub(super) struct Folded {
     pub doc: Value,
@@ -81,12 +82,13 @@ pub(super) struct Folded {
 }
 
 pub(super) fn fold_all_of_constraints(doc: &Value) -> Option<Folded> {
-    let mut fold = Fold::of(doc);
-    let folded = fold.rewrite(doc, "", Scope::Document, Position::Elsewhere);
-    (fold.changed || !fold.notes.is_empty()).then_some(Folded {
-        doc: folded,
-        notes: fold.notes,
-    })
+    let mut placing = Fold::of(doc);
+    let placed = placing.place_object_limits(doc, "", Scope::Document);
+    let mut fold = Fold::of(&placed);
+    let folded = fold.rewrite(&placed, "", Scope::Document, Position::Elsewhere);
+    let mut notes = placing.notes;
+    notes.extend(fold.notes);
+    (placing.changed || fold.changed || !notes.is_empty()).then_some(Folded { doc: folded, notes })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,7 +131,7 @@ impl Kind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Shape {
+pub(super) enum Shape {
     Objects,
     Values,
     Mixed,
@@ -600,7 +602,7 @@ fn same(a: &Value, b: &Value) -> bool {
     ptr::eq(a, b) || a == b
 }
 
-fn is_nullable(schema: &Map<String, Value>) -> bool {
+pub(super) fn is_nullable(schema: &Map<String, Value>) -> bool {
     schema.get("nullable") == Some(&Value::Bool(true))
 }
 
@@ -695,10 +697,14 @@ enum Position {
     Elsewhere,
 }
 
-struct Fold<'a> {
+pub(super) struct Fold<'a> {
     source: &'a Value,
-    notes: Vec<SpecNote>,
-    changed: bool,
+    pub(super) notes: Vec<SpecNote>,
+    pub(super) changed: bool,
+    pub(super) limited: HashMap<*const Map<String, Value>, Limited>,
+    pub(super) placed: HashMap<*const Map<String, Value>, (Value, bool)>,
+    pub(super) copying: Vec<*const Value>,
+    pub(super) cut: bool,
     plans: HashMap<*const Map<String, Value>, Option<Rc<Plan<'a>>>>,
     lists: HashMap<*const Value, Rc<Vec<&'a Map<String, Value>>>>,
     sizes: HashMap<*const Map<String, Value>, usize>,
@@ -710,15 +716,19 @@ struct Fold<'a> {
     null_depends_on: usize,
     shapes: HashMap<*const Map<String, Value>, Shape>,
     #[cfg(test)]
-    steps: usize,
+    pub(super) steps: usize,
 }
 
 impl<'a> Fold<'a> {
-    fn of(source: &'a Value) -> Self {
+    pub(super) fn of(source: &'a Value) -> Self {
         Self {
             source,
             notes: Vec::new(),
             changed: false,
+            limited: HashMap::new(),
+            placed: HashMap::new(),
+            copying: Vec::new(),
+            cut: false,
             plans: HashMap::new(),
             lists: HashMap::new(),
             sizes: HashMap::new(),
@@ -734,7 +744,7 @@ impl<'a> Fold<'a> {
         }
     }
 
-    fn step(&mut self) {
+    pub(super) fn step(&mut self) {
         #[cfg(test)]
         {
             self.steps += 1;
@@ -941,7 +951,7 @@ impl<'a> Fold<'a> {
                 Map::from_iter([("allOf".to_string(), json!([self.copy(schema), shared]))])
             }
             Shape::Mixed => {
-                let (union, members) = union_of(self.target(schema)?.as_object()?)?;
+                let (union, members) = self.union_under(schema)?;
                 let members = members
                     .iter()
                     .map(|schema| self.with_properties(schema, shared, left))
@@ -972,7 +982,11 @@ impl<'a> Fold<'a> {
             .unwrap_or(Shape::Unknown)
     }
 
-    fn shape(&mut self, schema: &'a Value, seen: &mut Vec<*const Map<String, Value>>) -> Shape {
+    pub(super) fn shape(
+        &mut self,
+        schema: &'a Value,
+        seen: &mut Vec<*const Map<String, Value>>,
+    ) -> Shape {
         match self.member(schema) {
             Member::Typed(_) => return Shape::Values,
             Member::Values(values) => {
@@ -1007,14 +1021,26 @@ impl<'a> Fold<'a> {
         seen.push(map);
         self.step();
         let shape = if let Some(members) = map.get("allOf").and_then(Value::as_array) {
-            let shapes: Vec<Shape> = members
+            let limited: Vec<(Limited, Shape)> = members
                 .iter()
-                .map(|schema| self.shape(schema, seen))
+                .map(|schema| (self.limited(schema), self.shape(schema, seen)))
                 .collect();
-            [Shape::Objects, Shape::Values]
-                .into_iter()
-                .find(|shape| shapes.contains(shape))
-                .unwrap_or(Shape::Unknown)
+            let shapes: Vec<Shape> = limited
+                .iter()
+                .filter(|(limited, _)| *limited == Limited::Other)
+                .map(|(_, shape)| *shape)
+                .collect();
+            let limits_objects = limited
+                .iter()
+                .any(|(limited, _)| *limited == Limited::ObjectsOnly);
+            match shapes.as_slice() {
+                [] if limits_objects => Shape::Objects,
+                [Shape::Mixed] if !limits_objects => Shape::Mixed,
+                shapes => [Shape::Objects, Shape::Values]
+                    .into_iter()
+                    .find(|shape| shapes.contains(shape))
+                    .unwrap_or(Shape::Unknown),
+            }
         } else if map.contains_key("properties") {
             Shape::Objects
         } else if let Some((_, members)) = union_of(map) {
@@ -1071,7 +1097,7 @@ impl<'a> Fold<'a> {
         }
     }
 
-    fn target(&self, schema: &'a Value) -> Option<&'a Value> {
+    pub(super) fn target(&self, schema: &'a Value) -> Option<&'a Value> {
         let mut seen: Vec<&str> = Vec::new();
         let mut schema = schema;
         while let Some(reference) = schema.get("$ref").and_then(Value::as_str) {
@@ -1084,7 +1110,7 @@ impl<'a> Fold<'a> {
         Some(schema)
     }
 
-    fn accepts_null(&mut self, schema: &'a Value) -> bool {
+    pub(super) fn accepts_null(&mut self, schema: &'a Value) -> bool {
         let Some(map) = self.target(schema).and_then(Value::as_object) else {
             return false;
         };
@@ -1112,7 +1138,8 @@ impl<'a> Fold<'a> {
                 .flatten()
                 .any(|member| self.accepts_null(member))
             || list("allOf").is_some_and(|members| {
-                !members.is_empty() && members.iter().all(|member| self.accepts_null(member))
+                let members: Vec<&'a Value> = members.iter().collect();
+                self.all_accept_null(&members)
             });
         self.null_open.remove(&this);
         let depends_on = std::mem::replace(&mut self.null_depends_on, outer);
@@ -1411,7 +1438,7 @@ impl<'a> Fold<'a> {
     }
 }
 
-fn union_of(map: &Map<String, Value>) -> Option<(&'static str, &Vec<Value>)> {
+pub(super) fn union_of(map: &Map<String, Value>) -> Option<(&'static str, &Vec<Value>)> {
     ["oneOf", "anyOf"]
         .into_iter()
         .find_map(|union| Some((union, map.get(union)?.as_array()?)))
@@ -1443,7 +1470,7 @@ fn unwrapped(schema: Value) -> Value {
     }
 }
 
-fn nodes(value: &Value) -> usize {
+pub(super) fn nodes(value: &Value) -> usize {
     1 + match value {
         Value::Object(map) => map.values().map(nodes).sum(),
         Value::Array(items) => items.iter().map(nodes).sum(),
@@ -1451,7 +1478,7 @@ fn nodes(value: &Value) -> usize {
     }
 }
 
-fn depth(value: &Value) -> usize {
+pub(super) fn depth(value: &Value) -> usize {
     1 + match value {
         Value::Object(map) => map.values().map(depth).max().unwrap_or_default(),
         Value::Array(items) => items.iter().map(depth).max().unwrap_or_default(),
@@ -1470,7 +1497,7 @@ fn beside(map: &Map<String, Value>) -> Option<Member<'_>> {
     (limits != Limits::default()).then_some(Member::Untyped(limits))
 }
 
-fn unwritten(name: &str, location: String) -> SpecNote {
+pub(super) fn unwritten(name: &str, location: String) -> SpecNote {
     SpecNote::new(
         format!(
             "`{name}` narrows an allOf member it cannot be written into, so the generated code does not check it"
