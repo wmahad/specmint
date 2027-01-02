@@ -122,6 +122,7 @@ export type ClientValidator =
       response?: "zod" | false;
     };
 export type ClientTransport = "fetch" | "axios";
+export type SdkMode = "tag" | "flat";
 export type MethodGroupSetting = boolean | MethodGroupOptions;
 export type SuspenseSetting = boolean | SuspenseOptions;
 export type InfiniteSetting = boolean | InfiniteOptions;
@@ -337,6 +338,17 @@ export interface ClientOptions {
   importPath?: string;
   naming?: AffixNamingPatch;
   overrides?: AffixOverride[];
+  sdk?: SdkOptions;
+}
+export interface SdkOptions {
+  mode?: SdkMode;
+  name?: string;
+  naming?: SdkNaming;
+}
+export interface SdkNaming {
+  className?: AffixNamingPatch;
+  groupName?: AffixNamingPatch;
+  propertyName?: AffixNamingPatch;
 }
 export interface ReactQueryOptions {
   output?: PluginOutput;

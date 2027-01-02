@@ -20,6 +20,7 @@ pub struct BarrelFolder {
     pub path: String,
     pub internal: Vec<String>,
     pub public: Vec<String>,
+    pub single_file: bool,
 }
 
 impl BarrelFolder {
@@ -28,6 +29,7 @@ impl BarrelFolder {
             path: path.into(),
             internal: Vec::new(),
             public: Vec::new(),
+            single_file: false,
         }
     }
 
@@ -37,8 +39,13 @@ impl BarrelFolder {
             path: place(&self.path),
             internal: self.internal.iter().map(place).collect(),
             public: self.public.iter().map(place).collect(),
+            single_file: self.single_file,
         }
     }
+}
+
+fn written_folder(folder: &Option<BarrelFolder>) -> Option<&BarrelFolder> {
+    folder.as_ref().filter(|folder| !folder.single_file)
 }
 
 pub struct PluginFolder {
@@ -86,7 +93,7 @@ pub fn top_paths(config: &Config, plugins: &[PluginFolder]) -> Result<Vec<PathBu
     let root = config.output.barrel.0.is_some();
     let mut paths = Vec::new();
     for PluginFolder { plugin, folder } in plugins {
-        let Some(folder) = folder else {
+        let Some(folder) = written_folder(folder) else {
             continue;
         };
         let folder = folder.placed(config);
@@ -103,7 +110,7 @@ pub fn top_paths(config: &Config, plugins: &[PluginFolder]) -> Result<Vec<PathBu
 
 pub fn is_asked_for(config: &Config, plugins: &[PluginFolder]) -> Result<bool> {
     for PluginFolder { plugin, folder } in plugins {
-        if setting(config, plugin, folder.is_some())?.is_some() {
+        if setting(config, plugin, written_folder(folder).is_some())?.is_some() {
             return Ok(true);
         }
     }
@@ -144,10 +151,11 @@ pub fn build(config: &Config, plugins: &[PluginFiles<'_>]) -> Result<Barrels> {
         }
     }
     for plugin in plugins {
-        let Some(options) = setting(config, plugin.plugin, plugin.folder.is_some())? else {
+        let folder = written_folder(&plugin.folder);
+        let Some(options) = setting(config, plugin.plugin, folder.is_some())? else {
             continue;
         };
-        match &plugin.folder {
+        match folder {
             None => {
                 if options.is_nested() {
                     builder.warnings.insert(format!(
@@ -161,13 +169,18 @@ pub fn build(config: &Config, plugins: &[PluginFiles<'_>]) -> Result<Barrels> {
                         plugin.plugin
                     ));
                 } else {
+                    let own = plugin.folder.as_ref().map(|folder| folder.placed(config));
+                    let (internal, public) =
+                        own.map_or_else(Default::default, |own| (own.internal, own.public));
                     let mut files: Vec<String> = plugin
                         .files
                         .iter()
                         .map(|file| placed(config, &file.relative_path))
                         .filter(|path| is_module(path))
+                        .filter(|path| !internal.iter().any(|dir| inside(path, dir)))
                         .collect();
                     files.sort();
+                    files.extend(public);
                     root_entries.sources.extend(
                         files
                             .into_iter()

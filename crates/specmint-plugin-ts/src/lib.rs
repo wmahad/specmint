@@ -934,7 +934,7 @@ impl TypeName {
     pub fn reused_component(&self) -> Option<&str> {
         match &self.slot {
             Slot::Schema(name) => Some(name),
-            Slot::Reserved | Slot::Operation { .. } => None,
+            Slot::Reserved | Slot::Operation { .. } | Slot::OperationTag { .. } => None,
         }
     }
 }

@@ -514,3 +514,15 @@ fn the_root_barrel_keeps_the_client_runtimes_guards_over_zods_type_guards() {
         }
     }
 }
+
+#[test]
+fn a_client_written_as_one_file_is_listed_in_the_root_barrel_beside_its_runtime_exports() {
+    let client = json!({ "sdk": { "mode": "flat", "name": "petStore" }, "output": { "path": "api/client.ts" } });
+    let plugins = json!({ "ts": true, "client": client });
+    let alone = files(&run(TINY, plugins.clone(), None));
+    assert!(!alone.keys().any(|path| path.ends_with("index.ts")));
+    let root = &files(&run(TINY, plugins, Some(BarrelType::Named)))["index.ts"];
+    assert!(root.contains("export { PetStore } from './api/client';"));
+    assert!(root.contains("isResponseError"));
+    assert!(!root.contains(".specmint/serializers"));
+}

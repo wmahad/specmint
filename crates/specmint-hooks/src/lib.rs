@@ -132,6 +132,15 @@ pub fn check_return_type(
     Ok(())
 }
 
+pub fn check_client_functions(plugin: &str, client: &ClientOptions) -> Result<()> {
+    if client.sdk.is_some() {
+        return Err(Error::config(format!(
+            "plugins.{plugin} calls the client's functions, which plugins.client.sdk replaces with classes. Remove plugins.client.sdk or switch {plugin} off; to have both, write them from two named configs."
+        )));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QueryVariant {
     Query,
