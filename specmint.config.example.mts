@@ -56,6 +56,8 @@ export default defineConfig({
       hooks: true,
       query: { methods: ["GET"] },
       mutation: { methods: ["POST", "PUT", "PATCH", "DELETE"] },
+      queryKey: { preset: "url", prefix: ["petstore"] },
+      mutationKey: { template: ["petstore", "{operationId}", "{default}"] },
       suspense: true,
       infinite: {
         queryParam: "tags",
