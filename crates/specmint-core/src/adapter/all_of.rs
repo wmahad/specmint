@@ -710,6 +710,9 @@ impl<'a> Fold<'a> {
                     self.note_clash(map, plan.as_deref(), at);
                     self.note_beside_union(map, at);
                 }
+                if scope.is_node() {
+                    self.place_properties_beside_union(map, &mut written);
+                }
                 match plan {
                     Some(plan) => self.fold(map, &plan, &mut written, at, position),
                     None if position == Position::Schema => self.note_untyped(map, at),
@@ -763,6 +766,18 @@ impl<'a> Fold<'a> {
         else {
             return;
         };
+        let rules_null_out = map.get("type").filter(|_| !is_nullable(map));
+        if let Some(kind) = rules_null_out.and_then(Value::as_str)
+            && !map.contains_key("properties")
+            && members.iter().any(|schema| self.accepts_null(schema))
+        {
+            self.notes.push(SpecNote::new(
+                format!(
+                    "`type: {kind}` rules out the `null` a `{union}` member allows, but the generated code accepts it"
+                ),
+                at.to_string(),
+            ));
+        }
         let limits = Limits::of(map);
         let applies = |limits: Limits, kind: Kind| limits.for_kind(kind).names();
         let names: BTreeSet<&str> = if map.contains_key("type") {
@@ -787,6 +802,127 @@ impl<'a> Fold<'a> {
                 at.to_string(),
             )
         }));
+    }
+
+    fn place_properties_beside_union(
+        &mut self,
+        map: &'a Map<String, Value>,
+        written: &mut Map<String, Value>,
+    ) {
+        let decided = ["type", "enum", "allOf"]
+            .iter()
+            .any(|name| map.contains_key(*name));
+        let has_properties = map
+            .get("properties")
+            .and_then(Value::as_object)
+            .is_some_and(|properties| !properties.is_empty());
+        if decided || !has_properties {
+            return;
+        }
+        let Some((union, members)) = ["oneOf", "anyOf"]
+            .into_iter()
+            .find_map(|union| Some((union, map.get(union)?.as_array()?)))
+        else {
+            return;
+        };
+        let takes: Vec<Option<bool>> = members
+            .iter()
+            .map(|schema| self.takes_properties(schema))
+            .collect();
+        if takes.contains(&None) || !takes.contains(&Some(false)) {
+            if !is_nullable(map) && members.iter().any(|schema| self.accepts_null(schema)) {
+                written.insert("nullable".into(), Value::Bool(true));
+                self.changed = true;
+            }
+            return;
+        }
+        let mut shared = Map::from_iter([("type".to_string(), json!("object"))]);
+        for name in ["properties", "required", "additionalProperties"] {
+            if let Some(value) = written.shift_remove(name) {
+                shared.insert(name.into(), value);
+            }
+        }
+        written.shift_remove("discriminator");
+        let nullable: Vec<bool> = members
+            .iter()
+            .map(|schema| self.accepts_null(schema))
+            .collect();
+        if let Some(Value::Array(members)) = written.get_mut(union) {
+            for ((member, takes), nullable) in members.iter_mut().zip(takes).zip(nullable) {
+                if takes == Some(true) {
+                    let mut both = Map::new();
+                    if nullable {
+                        both.insert("nullable".into(), Value::Bool(true));
+                    }
+                    both.insert("allOf".into(), json!([member.take(), shared.clone()]));
+                    *member = Value::Object(both);
+                }
+            }
+        }
+        self.changed = true;
+    }
+
+    fn takes_properties(&mut self, schema: &'a Value) -> Option<bool> {
+        match self.member(schema) {
+            Member::Typed(_) => Some(false),
+            Member::Values(values) => {
+                (!values.values.iter().any(|value| value.is_object())).then_some(false)
+            }
+            Member::Unlimited => {
+                let schema = self.target(schema)?;
+                Some(schema.get("type").is_none_or(|kind| kind != "null"))
+            }
+            Member::Untyped(_) | Member::Other => None,
+        }
+    }
+
+    fn target(&self, schema: &'a Value) -> Option<&'a Value> {
+        let mut seen: Vec<&str> = Vec::new();
+        let mut schema = schema;
+        while let Some(reference) = schema.get("$ref").and_then(Value::as_str) {
+            if seen.contains(&reference) {
+                return None;
+            }
+            seen.push(reference);
+            schema = resolve_pointer(self.source, reference.strip_prefix('#')?)?;
+        }
+        Some(schema)
+    }
+
+    fn accepts_null(&self, schema: &'a Value) -> bool {
+        self.accepts_null_within(schema, &mut Vec::new())
+    }
+
+    fn accepts_null_within(
+        &self,
+        schema: &'a Value,
+        seen: &mut Vec<*const Map<String, Value>>,
+    ) -> bool {
+        let Some(map) = self.target(schema).and_then(Value::as_object) else {
+            return false;
+        };
+        if seen.contains(&ptr::from_ref(map)) {
+            return false;
+        }
+        seen.push(map);
+        let list = |name: &str| map.get(name).and_then(Value::as_array);
+        is_nullable(map)
+            || map.get("type").is_some_and(|kind| kind == "null")
+            || list("enum").is_some_and(|values| values.contains(&Value::Null))
+            || ["oneOf", "anyOf"]
+                .into_iter()
+                .filter_map(list)
+                .any(|members| {
+                    members
+                        .iter()
+                        .any(|member| self.accepts_null_within(member, seen))
+                })
+            || list("allOf").is_some_and(|members| {
+                !members.is_empty()
+                    && members
+                        .iter()
+                        .all(|member| self.accepts_null_within(member, seen))
+            })
     }
 
     fn note_untyped(&mut self, map: &Map<String, Value>, at: &str) {
@@ -1027,20 +1163,7 @@ impl<'a> Fold<'a> {
     }
 
     fn member(&mut self, schema: &'a Value) -> Member<'a> {
-        let mut seen: Vec<&str> = Vec::new();
-        let mut schema = schema;
-        while let Some(reference) = schema.get("$ref").and_then(Value::as_str) {
-            let target = reference
-                .strip_prefix('#')
-                .filter(|_| !seen.contains(&reference))
-                .and_then(|pointer| resolve_pointer(self.source, pointer));
-            let Some(target) = target else {
-                return Member::Other;
-            };
-            seen.push(reference);
-            schema = target;
-        }
-        let Some(map) = schema.as_object() else {
+        let Some(map) = self.target(schema).and_then(Value::as_object) else {
             return Member::Other;
         };
         if map.contains_key("properties") {

@@ -12,6 +12,7 @@ use serde::Deserialize;
 use specmint::adapter::{
     Discriminator, EnumValue, MediaContent, MediaType, MemberTag, OperationNode, ParameterLocation,
     ParameterNode, ParsedSpec, PrimitiveKind, SchemaMap, SchemaNode, declared_property,
+    object_allows_null,
 };
 
 use specmint::config::{
@@ -3412,6 +3413,10 @@ fn schema_to_type(
             if non_null.is_empty() {
                 return Ok(TsType::Keyword(if saw_null { "null" } else { "never" }));
             }
+            saw_null |= non_null.iter().any(|item| {
+                MemberTag::of(discriminator.as_ref(), item, schema_types.schemas) != MemberTag::Free
+                    && object_allows_null(item, schema_types.schemas)
+            });
             let parts = discriminated_union_parts(
                 &non_null,
                 discriminator.as_ref(),

@@ -21,6 +21,37 @@ impl MemberTag {
     }
 }
 
+pub fn object_allows_null(schema: &SchemaNode, schemas: &SchemaMap) -> bool {
+    allows_null_within(schema, schemas, &mut Vec::new())
+}
+
+fn allows_null_within<'s>(
+    schema: &'s SchemaNode,
+    schemas: &'s SchemaMap,
+    seen: &mut Vec<&'s str>,
+) -> bool {
+    match schema {
+        SchemaNode::Ref { name } if seen.contains(&name.as_str()) => false,
+        SchemaNode::Ref { name } => {
+            seen.push(name);
+            let allows = schemas
+                .get(name)
+                .is_some_and(|target| allows_null_within(target, schemas, seen));
+            seen.pop();
+            allows
+        }
+        SchemaNode::Object { nullable, .. } => *nullable,
+        SchemaNode::AllOf { items, nullable } => {
+            *nullable
+                || (!items.is_empty()
+                    && items
+                        .iter()
+                        .all(|item| allows_null_within(item, schemas, seen)))
+        }
+        _ => false,
+    }
+}
+
 impl Discriminator {
     pub fn member_tag(&self, member: &SchemaNode, schemas: &SchemaMap) -> MemberTag {
         let property = self.property_name.as_str();

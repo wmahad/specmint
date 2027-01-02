@@ -10,7 +10,9 @@ mod scope;
 mod swagger;
 mod validate;
 
-pub use discriminator::{MemberTag, declared_property, fixed_values, propagate_discriminators};
+pub use discriminator::{
+    MemberTag, declared_property, fixed_values, object_allows_null, propagate_discriminators,
+};
 pub use filter::SpecFilter;
 pub use model::*;
 pub use options::{apply_adapter_options, without_default_port};

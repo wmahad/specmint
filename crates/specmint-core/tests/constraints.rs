@@ -231,3 +231,38 @@ fn items_nullable_beside_a_member_without_a_type_are_a_note() {
         );
     }
 }
+
+#[test]
+fn a_type_that_rules_out_the_null_of_a_union_member_is_a_note() {
+    for union in ["oneOf", "anyOf"] {
+        let maybe = "{ type: object, nullable: true, properties: { a: { type: string } } }";
+        let pet = "{ $ref: '#/components/schemas/Pet' }";
+        let message = format!(
+            "`type: object` rules out the `null` a `{union}` member allows, but the generated code accepts it"
+        );
+        for (schema, noted) in [
+            (
+                format!("{{ type: object, {union}: [ {maybe}, {pet} ] }}"),
+                true,
+            ),
+            (
+                format!("{{ type: object, nullable: true, {union}: [ {maybe}, {pet} ] }}"),
+                false,
+            ),
+            (format!("{{ type: object, {union}: [ {pet} ] }}"), false),
+            (format!("{{ {union}: [ {maybe}, {pet} ] }}"), false),
+            (
+                format!(
+                    "{{ type: object, properties: {{ b: {{ type: string }} }}, {union}: [ {maybe}, {pet} ] }}"
+                ),
+                false,
+            ),
+        ] {
+            let expected: Vec<_> = noted
+                .then(|| ("S".to_string(), message.clone()))
+                .into_iter()
+                .collect();
+            assert_eq!(notes(&schema), expected, "{schema}");
+        }
+    }
+}
