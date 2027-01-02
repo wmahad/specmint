@@ -238,5 +238,94 @@
       }
     },
     "error": "config: plugins.reactQuery.returnType `full` needs the client's whole result, but plugins.client.returnType is `data`, which resolves to the body alone. Set plugins.client.returnType to `full` or `plain`, or plugins.reactQuery.returnType to `data`."
+  },
+  {
+    "plugins": {
+      "ts": true,
+      "client": true,
+      "vueQuery": {
+        "hooks": true
+      }
+    },
+    "error": null
+  },
+  {
+    "plugins": {
+      "ts": true,
+      "client": {
+        "returnType": "plain"
+      },
+      "vueQuery": {
+        "returnType": "full"
+      }
+    },
+    "error": null
+  },
+  {
+    "plugins": {
+      "ts": true,
+      "vueQuery": true
+    },
+    "error": "plugin[vueQuery]: needs the `client` plugin, which is off. Switch on `client`."
+  },
+  {
+    "plugins": {
+      "ts": true,
+      "client": false,
+      "vueQuery": {
+        "hooks": true
+      }
+    },
+    "error": "plugin[vueQuery]: needs the `client` plugin, which is off. Switch on `client`."
+  },
+  {
+    "plugins": {
+      "vueQuery": true
+    },
+    "error": "plugin[vueQuery]: needs the `ts` plugin, which is off. Switch on `ts`."
+  },
+  {
+    "plugins": {
+      "client": true,
+      "vueQuery": true
+    },
+    "error": "plugin[client]: needs the `ts` plugin, which is off. Switch on `ts`."
+  },
+  {
+    "plugins": {
+      "ts": true,
+      "client": {
+        "returnType": "data"
+      },
+      "vueQuery": {
+        "hooks": true,
+        "returnType": "full"
+      }
+    },
+    "error": "config: plugins.vueQuery.returnType `full` needs the client's whole result, but plugins.client.returnType is `data`, which resolves to the body alone. Set plugins.client.returnType to `full` or `plain`, or plugins.vueQuery.returnType to `data`."
+  },
+  {
+    "plugins": {
+      "ts": true,
+      "client": true,
+      "reactQuery": {
+        "hooks": true
+      },
+      "vueQuery": {
+        "hooks": true
+      }
+    },
+    "error": null
+  },
+  {
+    "plugins": {
+      "ts": true,
+      "client": true,
+      "vueQuery": {
+        "hooks": true,
+        "suspense": true
+      }
+    },
+    "error": "config: plugins.vueQuery.suspense: Vue Query has no suspense hooks; remove it, and await the `suspense()` function that every query hook returns instead"
   }
 ]

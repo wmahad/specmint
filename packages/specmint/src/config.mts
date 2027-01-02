@@ -6,10 +6,11 @@ import type {
   MswOptions,
   ReactQueryOptions,
   TsOptions,
+  VueQueryOptions,
   ZodOptions,
 } from "./generated/config.ts";
 
-export type { ClientOptions, FakerOptions, MswOptions, ReactQueryOptions, TsOptions, ZodOptions };
+export type { ClientOptions, FakerOptions, MswOptions, ReactQueryOptions, TsOptions, VueQueryOptions, ZodOptions };
 export type Filter = Omit<GeneratedFilter, "pattern"> & { pattern: string | RegExp };
 export type Config = Omit<GeneratedConfig, "include" | "exclude"> & { include?: Filter[]; exclude?: Filter[] };
 export type SpecmintConfig = Config;
@@ -72,6 +73,23 @@ type HookReturnTypeOf<P, Name extends string> = Name extends keyof P
 type FullNeedsClientResult<Plugin extends string> =
   `config: plugins.${Plugin}.returnType \`full\` needs the client's whole result, but plugins.client.returnType is \`data\`, which resolves to the body alone. Set plugins.client.returnType to \`full\` or \`plain\`, or plugins.${Plugin}.returnType to \`data\`.`;
 
+type HookPluginError<P, Name extends string> = [IsOn<P, Name>, IsOn<P, "ts">] extends [true, false]
+  ? NeedsTs<Name>
+  : [IsOn<P, Name>, IsOn<P, "client">] extends [true, false]
+    ? NeedsClient<Name>
+    : [IsOn<P, Name>, HookReturnTypeOf<P, Name>, ClientReturnTypeOf<P>] extends [true, "full", "data"]
+      ? FullNeedsClientResult<Name>
+      : never;
+
+type VueQueryHasNoSuspense =
+  "config: plugins.vueQuery.suspense: Vue Query has no suspense hooks; remove it, and await the `suspense()` function that every query hook returns instead";
+
+type VueQuerySuspenseError<P> = "vueQuery" extends keyof P
+  ? P["vueQuery" & keyof P] extends { suspense: unknown }
+    ? VueQueryHasNoSuspense
+    : never
+  : never;
+
 type MswNeedsFaker =
   'plugin[msw]: needs the `faker` plugin, which is off. Switch on `faker`, or set plugins.msw.parser to "data".';
 
@@ -87,13 +105,11 @@ export type PluginDependencyError<C> =
             ? NeedsTs<"client">
             : [IsOn<P, "client">, ClientValidates<P>, IsOn<P, "zod">] extends [true, true, false]
               ? ClientNeedsZod
-              : [IsOn<P, "reactQuery">, IsOn<P, "ts">] extends [true, false]
-                ? NeedsTs<"reactQuery">
-                : [IsOn<P, "reactQuery">, IsOn<P, "client">] extends [true, false]
-                  ? NeedsClient<"reactQuery">
-                  : [IsOn<P, "reactQuery">, HookReturnTypeOf<P, "reactQuery">, ClientReturnTypeOf<P>] extends [true, "full", "data"]
-                    ? FullNeedsClientResult<"reactQuery">
-                  : never
+              : [HookPluginError<P, "reactQuery">] extends [never]
+                ? [HookPluginError<P, "vueQuery">] extends [never]
+                  ? VueQuerySuspenseError<P>
+                  : HookPluginError<P, "vueQuery">
+                : HookPluginError<P, "reactQuery">
     : never;
 
 type KnownPlugins = NonNullable<Config["plugins"]>;

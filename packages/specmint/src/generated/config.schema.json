@@ -97,6 +97,16 @@
               "$ref": "#/$defs/ReactQueryOptions"
             }
           ]
+        },
+        "vueQuery": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/VueQueryOptions"
+            }
+          ]
         }
       },
       "additionalProperties": false
@@ -1435,6 +1445,40 @@
         "data",
         "full"
       ]
+    },
+    "VueQueryOptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "output": {
+          "$ref": "#/$defs/PluginOutput"
+        },
+        "hooks": {
+          "type": "boolean",
+          "default": false
+        },
+        "query": {
+          "$ref": "#/$defs/MethodGroupSetting"
+        },
+        "mutation": {
+          "$ref": "#/$defs/MethodGroupSetting"
+        },
+        "queryKey": {
+          "$ref": "#/$defs/KeyOptions"
+        },
+        "mutationKey": {
+          "$ref": "#/$defs/KeyOptions"
+        },
+        "infinite": {
+          "$ref": "#/$defs/InfiniteSetting"
+        },
+        "customOptions": {
+          "$ref": "#/$defs/CustomOptions"
+        },
+        "returnType": {
+          "$ref": "#/$defs/HookReturnType"
+        }
+      }
     }
   }
 }

@@ -71,7 +71,7 @@ fn written(plugins: Value, barrel: Value) -> BTreeMap<String, String> {
 fn with_paths(paths: &[(&str, &str)], place: impl Fn(&str) -> String) -> Value {
     let mut plugins = json!({
         "ts": true, "faker": true, "zod": true, "msw": { "parser": "faker" },
-        "client": true, "reactQuery": { "hooks": true },
+        "client": true, "reactQuery": { "hooks": true }, "vueQuery": { "hooks": true },
     });
     for (plugin, path) in paths {
         if !plugins[plugin].is_object() {
@@ -92,6 +92,7 @@ fn an_absolute_output_path_writes_what_its_relative_one_writes() {
         &[("client", "api")],
         &[("client", "")],
         &[("reactQuery", "rq/hooks")],
+        &[("vueQuery", "vue/hooks")],
         &[
             ("ts", "a/types.ts"),
             ("faker", "a/b/factories.ts"),

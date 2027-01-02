@@ -148,6 +148,7 @@ export interface Config {
     zod?: boolean | ZodOptions;
     client?: boolean | ClientOptions;
     reactQuery?: boolean | ReactQueryOptions;
+    vueQuery?: boolean | VueQueryOptions;
   };
 }
 export interface CacheConfig {
@@ -374,4 +375,15 @@ export interface InfiniteOptions {
 export interface CustomOptions {
   importPath: string;
   name?: string;
+}
+export interface VueQueryOptions {
+  output?: PluginOutput;
+  hooks?: boolean;
+  query?: MethodGroupSetting;
+  mutation?: MethodGroupSetting;
+  queryKey?: KeyOptions;
+  mutationKey?: KeyOptions;
+  infinite?: InfiniteSetting;
+  customOptions?: CustomOptions;
+  returnType?: HookReturnType;
 }

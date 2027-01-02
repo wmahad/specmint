@@ -53,6 +53,7 @@
     "@happy-dom/global-registrator": "21.0.4",
     "@napi-rs/cli": "^3.13.0",
     "@tanstack/react-query": "5.108.9",
+    "@tanstack/vue-query": "5.108.9",
     "@testing-library/dom": "10.4.2",
     "@testing-library/react": "16.3.3",
     "@types/node": "26.6.12",
@@ -74,6 +75,7 @@
     "react-dom": "19.3.1",
     "tsdown": "0.23.12",
     "typescript": "7.1.2",
+    "vue": "3.5.48",
     "yaml": "^2.9.1",
     "zod": "4.6.7"
   },

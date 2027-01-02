@@ -21,6 +21,7 @@ export type {
   SpecmintConfig,
   TsOptions,
   UserConfig,
+  VueQueryOptions,
   ZodOptions,
 } from "./config.mts";
 

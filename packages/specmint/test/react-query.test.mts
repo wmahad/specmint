@@ -706,7 +706,7 @@ test("every hook variant type-checks with exactOptionalPropertyTypes", () => {
   assert.match(paged, /useListToysSuspenseInfinite/);
 });
 
-test("the example config generates hooks without a reactQuery warning, and they type-check", () => {
+test("the example config generates hooks without a reactQuery or vueQuery warning, and they type-check", () => {
   const example = readFileSync(path.join(packageDir, "..", "..", "specmint.config.example.mts"), "utf8");
   const local = example
     .replace('"specmint/config"', JSON.stringify(pathToFileURL(path.join(packageDir, "dist", "config.mjs")).href))
@@ -719,10 +719,10 @@ test("the example config generates hooks without a reactQuery warning, and they 
   writeFileSync(path.join(project, "specmint.config.mts"), local);
   const generated = spawnSync(process.execPath, [cli, "--force"], { cwd: project, encoding: "utf8" });
   assert.equal(generated.status, 0, generated.stderr);
-  assert.doesNotMatch(generated.stderr, /reactQuery|infinite|queryParam/);
+  assert.doesNotMatch(generated.stderr, /reactQuery|vueQuery|infinite|queryParam/);
   assert.match(readFileSync(path.join(project, "src", "gen", "hooks", "findPetsByTags.ts"), "utf8"), /useFindPetsByTagsSuspenseInfinite/);
   writeFileSync(path.join(dir, "empty.mts"), "export {};\n");
-  typeCheck("empty.mts", "example/src/gen/hooks");
+  typeCheck("empty.mts", "example/src/gen/hooks", "example/src/gen/vue-hooks");
 });
 
 test("without hooks only the key helpers and factories are written", () => {
