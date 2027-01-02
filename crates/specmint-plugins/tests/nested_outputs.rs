@@ -161,3 +161,55 @@ fn a_plugin_that_writes_one_file_takes_only_a_ts_or_mts_path() {
         }
     }
 }
+
+#[test]
+fn two_plugins_writing_one_file_are_an_error_however_each_path_is_written() {
+    let registry = specmint::plugin::PluginRegistry::new(specmint_plugins::builtin()).unwrap();
+    for (first, second) in [("faker", "msw"), ("ts", "faker"), ("ts", "zod")] {
+        for (one, other) in [
+            ("same.ts", "same.ts"),
+            ("same.ts", "/repo/gen/same.ts"),
+            ("/repo/gen/same.ts", "./a/../same.ts"),
+            ("/repo/gen/same.ts", "/repo/gen/same.ts"),
+            ("../same.ts", "/repo/same.ts"),
+        ] {
+            let mut plugins = json!({ "ts": true, "faker": true });
+            plugins[first] = json!({ "output": { "path": one } });
+            plugins[second] = json!({ "output": { "path": other } });
+            let mut config = config(json!({ "plugins": plugins }));
+            config.output.path = PathBuf::from(FOLDER);
+            let error = registry
+                .select(&config, None, None)
+                .err()
+                .unwrap_or_else(|| panic!("{first} at {one}, {second} at {other}"))
+                .to_string();
+            assert!(
+                error.contains(&format!("plugins.{first} and plugins.{second} both write")),
+                "{error}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_file_in_another_plugins_folder_that_it_also_writes_is_an_error() {
+    let all = specmint_plugins::builtin();
+    let all: Vec<&dyn specmint::plugin::Plugin> =
+        all.iter().map(|plugin| plugin.as_ref()).collect();
+    for path in ["api/getTree.ts", "/repo/gen/api/getTree.ts"] {
+        let mut config = config(json!({ "plugins": {
+            "ts": true,
+            "faker": { "output": { "path": path } },
+            "client": { "output": { "path": "api" } },
+        } }));
+        config.output.path = PathBuf::from(FOLDER);
+        let error = emitted(&all, &spec(RECURSIVE), &config, true)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            error.contains("plugins.faker and plugins.client both write api/getTree.ts"),
+            "{error}"
+        );
+    }
+}

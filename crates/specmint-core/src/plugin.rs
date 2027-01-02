@@ -7,6 +7,7 @@ use crate::barrel::{self, BarrelFolder, PluginFiles, PluginFolder};
 use crate::config::{BannerAndFooter, Config, GenerateMode};
 use crate::error::{Error, Result};
 use crate::naming::{Declaration, Naming};
+use crate::write::from_output;
 
 pub struct OutputFile {
     pub relative_path: PathBuf,
@@ -70,6 +71,22 @@ pub trait Plugin: Send + Sync {
     fn output_files(&self, config: &Config) -> Result<Vec<PathBuf>>;
 
     fn generate(&self, ctx: &PluginContext<'_>) -> Result<Vec<OutputFile>>;
+}
+
+pub(crate) fn claim(
+    writers: &mut HashMap<String, &'static str>,
+    path: String,
+    plugin: &'static str,
+) -> Result<()> {
+    match writers.get(&path) {
+        Some(other) if *other != plugin => Err(Error::config(format!(
+            "plugins.{other} and plugins.{plugin} both write {path}; give one of them another output.path"
+        ))),
+        _ => {
+            writers.insert(path, plugin);
+            Ok(())
+        }
+    }
 }
 
 pub fn naming_for<'p>(
@@ -277,7 +294,23 @@ impl PluginRegistry {
             }
         }
         check_active_dependencies(&selected, &off, config)?;
+        self.check_output_files(config, &selected)?;
         Ok(Selection { plugins: selected })
+    }
+
+    fn check_output_files(&self, config: &Config, selected: &[&dyn Plugin]) -> Result<()> {
+        let mut writers = HashMap::new();
+        for plugin in &self.plugins {
+            let is_selected = selected.iter().any(|other| other.name() == plugin.name());
+            if !is_selected && !config.plugins.is_on(plugin.name()) {
+                continue;
+            }
+            for file in plugin.output_files(config)? {
+                let path = from_output(&config.output, &file.to_string_lossy());
+                claim(&mut writers, path, plugin.name())?;
+            }
+        }
+        Ok(())
     }
 
     fn check_known(&self, name: &str) -> Result<()> {

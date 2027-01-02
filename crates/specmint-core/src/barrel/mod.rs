@@ -1,6 +1,6 @@
 mod exports;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 
 use indexmap::{IndexMap, IndexSet};
@@ -8,7 +8,7 @@ use indexmap::{IndexMap, IndexSet};
 use crate::config::{BarrelType, Config, PluginBarrel, PluginBarrelOptions};
 use crate::error::{Error, Result};
 use crate::naming::{quote, to_case};
-use crate::plugin::OutputFile;
+use crate::plugin::{OutputFile, claim};
 use crate::write::{from_output, import_between, tidy};
 
 use exports::{Kind, Listing, Resolver};
@@ -111,10 +111,14 @@ pub fn is_asked_for(config: &Config, plugins: &[PluginFolder]) -> Result<bool> {
 }
 
 pub fn build(config: &Config, plugins: &[PluginFiles<'_>]) -> Result<Barrels> {
-    let mut written: BTreeMap<String, &'static str> = BTreeMap::new();
+    let mut written: HashMap<String, &'static str> = HashMap::new();
     for plugin in plugins {
         for file in plugin.files {
-            written.insert(placed(config, &file.relative_path), plugin.plugin);
+            claim(
+                &mut written,
+                placed(config, &file.relative_path),
+                plugin.plugin,
+            )?;
         }
     }
     let mut builder = Builder {
@@ -234,7 +238,7 @@ struct Builder<'a> {
     resolver: Resolver,
     warnings: IndexSet<String>,
     files: Vec<BarrelFile>,
-    written: BTreeMap<String, &'static str>,
+    written: HashMap<String, &'static str>,
     runtime_values: BTreeMap<String, String>,
 }
 
