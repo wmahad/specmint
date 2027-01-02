@@ -6,7 +6,9 @@ use openapiv3::{
 };
 use serde_json::{Map, Value};
 
-use crate::adapter::all_of::{Folded, fold_all_of_constraints};
+use crate::adapter::all_of::{
+    Folded, TYPE_LIST_MARK, fold_all_of_constraints, only_constrains, write_whole_limits,
+};
 use crate::adapter::discriminator::{Inheritance, narrow_inherited_children};
 use crate::adapter::model::*;
 use crate::adapter::reuse::ComponentShapes;
@@ -521,6 +523,7 @@ fn rewrite_to_3_0(schema: &mut Map<String, Value>) {
     rewrite_const_to_enum(schema);
     rewrite_type_list(schema);
     rewrite_numeric_exclusive_bounds(schema);
+    write_whole_limits(schema);
 }
 
 fn rewrite_const_to_enum(schema: &mut Map<String, Value>) {
@@ -564,15 +567,38 @@ fn rewrite_type_list(schema: &mut Map<String, Value>) {
         return;
     }
     schema.shift_remove("type");
-    if ["enum", "allOf", "oneOf", "anyOf"]
+    let decided = ["enum", "oneOf", "anyOf"]
         .iter()
-        .any(|keyword| schema.contains_key(*keyword))
-    {
+        .any(|keyword| schema.contains_key(*keyword));
+    let constraints = match schema.get("allOf") {
+        None => None,
+        Some(Value::Array(all)) if !decided && all.iter().all(only_constrains) => {
+            schema.shift_remove("allOf")
+        }
+        Some(_) => return,
+    };
+    if decided {
         return;
+    }
+    let mut member = Map::new();
+    if let Some(Value::Array(mut all)) = constraints {
+        for described in all.iter_mut().filter_map(Value::as_object_mut) {
+            if let Some(description) = described.shift_remove("description") {
+                schema.entry("description").or_insert(description);
+            }
+        }
+        all.retain(|constraint| constraint.as_object().is_some_and(|all| !all.is_empty()));
+        if !all.is_empty() {
+            member.insert("allOf".into(), Value::Array(all));
+        }
     }
     let mut members: Vec<Map<String, Value>> = kinds
         .iter()
-        .map(|kind| Map::from_iter([("type".to_string(), Value::from(kind.as_str()))]))
+        .map(|kind| {
+            let mut member = member.clone();
+            member.insert("type".into(), Value::from(kind.as_str()));
+            member
+        })
         .collect();
     let keywords: Vec<String> = schema.keys().cloned().collect();
     for keyword in keywords {
@@ -591,6 +617,7 @@ fn rewrite_type_list(schema: &mut Map<String, Value>) {
     }
     let members = members.into_iter().map(Value::Object).collect();
     schema.insert("anyOf".into(), Value::Array(members));
+    schema.insert(TYPE_LIST_MARK.into(), Value::Bool(true));
 }
 
 fn keyword_types(keyword: &str, value: &Value) -> &'static [&'static str] {
@@ -1480,9 +1507,12 @@ fn convert_any_schema(
         max_properties: any_schema.max_properties,
     };
     let mut object = convert_object(&object_type, hint_name, nullable, description)?;
-    if let SchemaNode::Object { untyped, .. } = &mut object {
-        *untyped = any_schema.typ.is_none()
-            && any_schema.properties.is_empty()
+    if let SchemaNode::Object {
+        untyped, typeless, ..
+    } = &mut object
+    {
+        *typeless = any_schema.typ.is_none() && any_schema.properties.is_empty();
+        *untyped = *typeless
             && any_schema.required.is_empty()
             && any_schema.additional_properties.is_none();
     }
@@ -1572,6 +1602,7 @@ fn convert_object(
         nullable,
         description,
         untyped: false,
+        typeless: false,
     })
 }
 

@@ -160,10 +160,14 @@ fn flat_mode_can_write_one_file_which_gets_no_folder_barrel() {
     );
     assert_eq!(paths(&files), ["api/client.ts"]);
     assert!(files["api/client.ts"].contains("from '../.specmint/client';"));
-    assert_eq!(
-        config_error(json!({ "sdk": {}, "output": { "path": "client.ts" } })),
-        "config: plugins.client.output.path is a directory, one file per class goes in it, but it is `client.ts`; set plugins.client.sdk.mode to \"flat\" for one file"
-    );
+    for path in ["client.ts", "client.mts"] {
+        assert_eq!(
+            config_error(json!({ "sdk": {}, "output": { "path": path } })),
+            format!(
+                "config: plugins.client.output.path is a directory, one file per class goes in it, but it is `{path}`; set plugins.client.sdk.mode to \"flat\" for one file"
+            )
+        );
+    }
 }
 
 #[test]

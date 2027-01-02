@@ -1,3 +1,4 @@
+mod all_of;
 mod faker_expr;
 mod helpers;
 mod locale;
@@ -13,6 +14,7 @@ use indexmap::IndexSet;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::all_of::{Combined, may_be_never};
 use crate::faker_expr::{FakerCtx, TypePath, ValueOptions, enum_literal_list, faker_expr};
 use crate::helpers::{Helper, Helpers};
 pub use crate::locale::FakerLocale;
@@ -21,13 +23,14 @@ use specmint::adapter::{SchemaMap, SchemaNode};
 use specmint::config::{
     AffixNamingPatch, AffixNamingRule, CaseStyle, Config, OutputConfig, OverrideKind, PluginOutput,
 };
-use specmint::cycles::{Cycles, resolve_ref_name};
+use specmint::cycles::{CycleKind, Cycles, resolve_ref_name};
 use specmint::error::Result;
 use specmint::naming::{
     AffixNames, AffixOverride, Declaration, Naming, Scope, Slot, apply_affix_rule_with_suffix,
     quote,
 };
 use specmint::plugin::{OutputFile, Plugin, PluginContext};
+use specmint::write::check_file_path;
 use specmint_plugin_ts::{
     EnumShape, OperationTypeNames, OperationTypes, SchemaTypeNames, TsOptions, TypeName,
     blob_schema_names, body_types_binary_as_blob, request_body_as_typed, shared_binary_types,
@@ -174,7 +177,9 @@ impl Default for FakerOptions {
 
 impl FakerOptions {
     pub fn from_config(config: &Config) -> Result<Self> {
-        config.plugins.section_or_default(FakerPlugin.name())
+        let options: Self = config.plugins.section_or_default(FakerPlugin.name())?;
+        check_file_path(FakerPlugin.name(), &options.output.path)?;
+        Ok(options)
     }
 
     fn value_options(&self) -> ValueOptions {
@@ -289,6 +294,7 @@ impl Plugin for FakerPlugin {
                 ctx.spec,
                 options.regex_generator,
             ))
+            .chain(all_of::conflict_warnings(ctx.spec))
             .collect())
     }
 
@@ -586,6 +592,12 @@ pub(crate) fn factory_param(
             Some(SchemaNode::Ref { .. }) | None => FactoryParam::Partial,
             Some(target) => factory_param(target, schemas, mode),
         },
+        SchemaNode::AllOf { items, nullable }
+            if Combined::of(items, *nullable, schemas)
+                .is_some_and(|combined| !combined.has_objects()) =>
+        {
+            FactoryParam::Whole
+        }
         SchemaNode::Array { .. } | SchemaNode::Primitive { .. } | SchemaNode::Unknown { .. } => {
             FactoryParam::Whole
         }
@@ -732,11 +744,22 @@ fn write_schema_factory(
                 }
                 other => faker_expr(other, naming, schemas, faker_ctx),
             };
-            let array_of = ctx.helpers.name(Helper::ArrayOf);
-            let _ = writeln!(
-                out,
-                "  const defaults: {type_name} = {array_of}(() => ({item_expr}));"
-            );
+            let leads_back = match items.as_ref() {
+                SchemaNode::Ref { name } => {
+                    ctx.cycles.is_circular_without_objects(name)
+                        && root_schema_name.is_some_and(|root| {
+                            ctx.cycles.property_kind(root, items) != CycleKind::None
+                        })
+                }
+                _ => false,
+            };
+            let defaults = if leads_back {
+                "[]".to_string()
+            } else {
+                let array_of = ctx.helpers.name(Helper::ArrayOf);
+                format!("{array_of}(() => ({item_expr}))")
+            };
+            let _ = writeln!(out, "  const defaults: {type_name} = {defaults};");
             let _ = writeln!(out, "  return data === undefined ? defaults : data;");
             let _ = writeln!(out, "}}");
         }
@@ -773,8 +796,18 @@ fn write_schema_factory(
                 } else {
                     let _ = writeln!(out, "  const defaults = {defaults} satisfies {type_name};");
                 }
+                let through = match schema {
+                    SchemaNode::Object { properties, .. }
+                        if properties.values().any(|property| {
+                            may_be_never(property, schemas, ctx.schema_types.mapping())
+                        }) =>
+                    {
+                        "unknown as "
+                    }
+                    _ => "",
+                };
                 let merged = format!(
-                    "(data === undefined ? defaults : {{ ...defaults, ...data }}) as {result}"
+                    "(data === undefined ? defaults : {{ ...defaults, ...data }}) as {through}{result}"
                 );
                 match pagination {
                     Some((synced, paths)) => {

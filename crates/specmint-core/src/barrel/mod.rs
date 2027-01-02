@@ -8,8 +8,8 @@ use indexmap::{IndexMap, IndexSet};
 use crate::config::{BarrelType, Config, PluginBarrel, PluginBarrelOptions};
 use crate::error::{Error, Result};
 use crate::naming::{quote, to_case};
-use crate::plugin::OutputFile;
-use crate::write::import_between;
+use crate::plugin::{OutputFile, Writers};
+use crate::write::{from_output, import_between};
 
 use exports::{Kind, Listing, Resolver};
 
@@ -26,10 +26,20 @@ pub struct BarrelFolder {
 impl BarrelFolder {
     pub fn new(path: impl Into<String>) -> Self {
         Self {
-            path: normalize(&path.into()),
+            path: path.into(),
             internal: Vec::new(),
             public: Vec::new(),
             single_file: false,
+        }
+    }
+
+    fn placed(&self, config: &Config) -> Self {
+        let place = |path: &String| from_output(&config.output, path);
+        Self {
+            path: place(&self.path),
+            internal: self.internal.iter().map(place).collect(),
+            public: self.public.iter().map(place).collect(),
+            single_file: self.single_file,
         }
     }
 }
@@ -86,6 +96,7 @@ pub fn top_paths(config: &Config, plugins: &[PluginFolder]) -> Result<Vec<PathBu
         let Some(folder) = written_folder(folder) else {
             continue;
         };
+        let folder = folder.placed(config);
         if setting(config, plugin, true)?.is_none() || (root && folder.path.is_empty()) {
             continue;
         }
@@ -107,19 +118,24 @@ pub fn is_asked_for(config: &Config, plugins: &[PluginFolder]) -> Result<bool> {
 }
 
 pub fn build(config: &Config, plugins: &[PluginFiles<'_>]) -> Result<Barrels> {
-    let mut written: BTreeMap<String, &'static str> = BTreeMap::new();
+    let mut written = Writers::default();
     for plugin in plugins {
         for file in plugin.files {
-            written.insert(path_string(&file.relative_path), plugin.plugin);
+            written.claim(
+                &config.output,
+                &file.relative_path.to_string_lossy(),
+                plugin.plugin,
+            )?;
         }
     }
     let mut builder = Builder {
         config,
         resolver: Resolver::new(
+            &config.output,
             plugins
                 .iter()
                 .flat_map(|plugin| plugin.files)
-                .map(|file| (path_string(&file.relative_path), file.contents.clone()))
+                .map(|file| (placed(config, &file.relative_path), file.contents.clone()))
                 .collect(),
         ),
         warnings: IndexSet::new(),
@@ -131,7 +147,7 @@ pub fn build(config: &Config, plugins: &[PluginFiles<'_>]) -> Result<Barrels> {
     let mut root_entries = Entries::default();
     for plugin in plugins {
         for file in plugin.folder.iter().flat_map(|folder| &folder.public) {
-            builder.add_runtime_values(&normalize(file));
+            builder.add_runtime_values(&from_output(&config.output, file));
         }
     }
     for plugin in plugins {
@@ -153,18 +169,18 @@ pub fn build(config: &Config, plugins: &[PluginFiles<'_>]) -> Result<Barrels> {
                         plugin.plugin
                     ));
                 } else {
-                    let internal = plugin.folder.iter().flat_map(|folder| &folder.internal);
-                    let internal: Vec<String> = internal.map(|dir| normalize(dir)).collect();
-                    let public = plugin.folder.iter().flat_map(|folder| &folder.public);
+                    let own = plugin.folder.as_ref().map(|folder| folder.placed(config));
+                    let (internal, public) =
+                        own.map_or_else(Default::default, |own| (own.internal, own.public));
                     let mut files: Vec<String> = plugin
                         .files
                         .iter()
-                        .map(|file| path_string(&file.relative_path))
+                        .map(|file| placed(config, &file.relative_path))
                         .filter(|path| is_module(path))
                         .filter(|path| !internal.iter().any(|dir| inside(path, dir)))
                         .collect();
                     files.sort();
-                    files.extend(public.map(|file| normalize(file)));
+                    files.extend(public);
                     root_entries.sources.extend(
                         files
                             .into_iter()
@@ -173,6 +189,7 @@ pub fn build(config: &Config, plugins: &[PluginFiles<'_>]) -> Result<Barrels> {
                 }
             }
             Some(folder) => {
+                let folder = &folder.placed(config);
                 let absorbed = root.is_some() && folder.path.is_empty();
                 let top = builder.folder_barrels(plugin, folder, options, absorbed)?;
                 match top {
@@ -232,10 +249,10 @@ struct Taken {
 
 struct Builder<'a> {
     config: &'a Config,
-    resolver: Resolver,
+    resolver: Resolver<'a>,
     warnings: IndexSet<String>,
     files: Vec<BarrelFile>,
-    written: BTreeMap<String, &'static str>,
+    written: Writers,
     runtime_values: BTreeMap<String, String>,
 }
 
@@ -279,13 +296,13 @@ impl Builder<'_> {
         options: PluginBarrelOptions,
         absorbed: bool,
     ) -> Result<Option<Entries>> {
-        let internal: Vec<String> = folder.internal.iter().map(|dir| normalize(dir)).collect();
+        let config = self.config;
         let leaves: Vec<String> = plugin
             .files
             .iter()
-            .map(|file| path_string(&file.relative_path))
+            .map(|file| placed(config, &file.relative_path))
             .filter(|path| is_module(path) && inside(path, &folder.path))
-            .filter(|path| !internal.iter().any(|dir| inside(path, dir)))
+            .filter(|path| !folder.internal.iter().any(|dir| inside(path, dir)))
             .filter(|path| file_name(path) != BARREL_FILE)
             .collect();
         let mut dirs: BTreeSet<String> = BTreeSet::new();
@@ -338,7 +355,7 @@ impl Builder<'_> {
                 Vec::new()
             };
             if *dir == folder.path {
-                sources.extend(folder.public.iter().map(|file| normalize(file)));
+                sources.extend(folder.public.iter().cloned());
             }
             let entries = Entries {
                 sources: sources
@@ -362,18 +379,26 @@ impl Builder<'_> {
         path: String,
         entries: Entries,
     ) -> Result<()> {
-        if let Some(other) = self.written.get(&path) {
+        if let Some((other, others)) = self.written.writer_of(&self.config.output, &path) {
             let writer = match plugin {
                 Some(plugin) => format!("the {plugin} barrel"),
                 None => "the root barrel".to_string(),
             };
+            let spelled = if others == path {
+                String::new()
+            } else {
+                format!(" as {path}, one file where case is ignored, as on macOS and Windows")
+            };
             return Err(Error::config(format!(
-                "{other} writes {path}, which {writer} also writes; give {other} another output.path or set its output.barrel to false"
+                "{other} writes {others}, which {writer} also writes{spelled}; give {other} another output.path or set its output.barrel to false"
             )));
         }
         let contents = self.render(&path, entries);
-        self.written
-            .insert(path.clone(), plugin.unwrap_or("the root barrel"));
+        self.written.claim(
+            &self.config.output,
+            &path,
+            plugin.unwrap_or("the root barrel"),
+        )?;
         self.resolver.add(path.clone(), contents.clone());
         self.files.push(BarrelFile {
             plugin,
@@ -536,18 +561,13 @@ pub fn namespace_name(folder: &str) -> String {
 }
 
 fn is_module(path: &str) -> bool {
-    path.ends_with(".ts") && !path.ends_with(".d.ts")
+    [(".ts", ".d.ts"), (".mts", ".d.mts")]
+        .iter()
+        .any(|(module, declaration)| path.ends_with(module) && !path.ends_with(declaration))
 }
 
-fn path_string(path: &std::path::Path) -> String {
-    normalize(&path.to_string_lossy())
-}
-
-fn normalize(path: &str) -> String {
-    path.split(['/', '\\'])
-        .filter(|part| !part.is_empty() && *part != ".")
-        .collect::<Vec<_>>()
-        .join("/")
+fn placed(config: &Config, path: &std::path::Path) -> String {
+    from_output(&config.output, &path.to_string_lossy())
 }
 
 fn join(dir: &str, name: &str) -> String {
