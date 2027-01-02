@@ -1057,3 +1057,80 @@ test("full-result hooks resolve to the status, headers and body", async () => {
   assert.deepEqual(result.data, { id: 7, name: "Ada", photoUrls: [] });
   client.clear();
 });
+
+test("object page params type-check wherever an infinite query is written, for each optionalType", () => {
+  writeFileSync(path.join(dir, "empty.mts"), "export {};\n");
+  const text = { type: "string" };
+  const ref = (name: string) => ({ $ref: `#/components/schemas/${name}` });
+  const object = (properties: object, extra: object = {}) => ({ type: "object", properties, ...extra });
+  const map = { type: "object", additionalProperties: text };
+  const shapes: Record<string, object> = {
+    k: object({ k: text }),
+    j: object({ j: text }),
+    kj: object({ k: text, j: text }),
+    requiredK: object({ k: text }, { required: ["k"] }),
+    map,
+    mapAndK: object({ k: text }, { additionalProperties: text }),
+    nested: object({ a: object({ j: text }) }),
+    mapOfK: { type: "object", additionalProperties: object({ k: text }) },
+    union: { oneOf: [object({ k: text }), object({ j: text })] },
+    refs: { allOf: [ref("K"), ref("J")] },
+    mapRef: { allOf: [ref("Map"), ref("K")] },
+    unionAndObject: { allOf: [ref("Union"), ref("K")] },
+    textAndEnum: { allOf: [ref("Text"), ref("Level")] },
+  };
+  const operations = Object.entries(shapes).flatMap(([from, parameter]) =>
+    Object.entries(shapes).map(([to, next]) => [`${from}Into_${to}`, parameter, next] as const),
+  );
+  writeFileSync(
+    path.join(dir, "objects.json"),
+    JSON.stringify({
+      openapi: "3.0.3",
+      info: { title: "objects", version: "1" },
+      paths: Object.fromEntries(
+        operations.map(([id, parameter, next]) => [
+          `/${id}`,
+          {
+            get: {
+              operationId: id,
+              parameters: [{ name: "cursor", in: "query", schema: parameter }],
+              responses: { "200": { description: "ok", content: { "application/json": { schema: object({ next }) } } } },
+            },
+          },
+        ]),
+      ),
+      components: {
+        schemas: {
+          K: object({ k: text }),
+          J: object({ j: text }),
+          Map: map,
+          Union: { nullable: true, oneOf: [text, { type: "integer" }] },
+          Text: { type: "string", nullable: true },
+          Level: { type: "string", nullable: true, enum: ["a", "b", null] },
+        },
+      },
+    }),
+  );
+  const roots: string[] = [];
+  const written = new Map<string, string[]>();
+  for (const optionalType of ["questionToken", "undefined", "questionTokenAndUndefined"]) {
+    for (const syntaxType of ["type", "interface"]) {
+      const root = `objects-${optionalType}-${syntaxType}`;
+      const stderr = generateWith(root, "objects.json", {
+        ts: { optionalType, syntaxType },
+        reactQuery: { infinite: { queryParam: "cursor", initialPageParam: null, nextParam: "next" } },
+      });
+      const skipped = new Set([...stderr.matchAll(/writes no infinite query for (\w+):/g)].map((match) => match[1]));
+      written.set(root, operations.map(([id]) => id).filter((id) => !skipped.has(id)));
+      roots.push(root);
+    }
+  }
+  typeCheckWith(["--exactOptionalPropertyTypes"], "empty.mts", ...roots);
+  for (const [root, ids] of written) {
+    for (const shape of Object.keys(shapes)) assert.ok(ids.includes(`${shape}Into_${shape}`), `${root} writes no ${shape}Into_${shape}`);
+    assert.ok(!ids.includes("kInto_j"), `${root} writes kInto_j`);
+  }
+  assert.ok(written.get("objects-questionToken-type")?.includes("mapInto_k"));
+  assert.ok(written.get("objects-questionToken-type")?.includes("kInto_map"));
+  assert.ok(!written.get("objects-undefined-type")?.includes("mapInto_k"));
+});
