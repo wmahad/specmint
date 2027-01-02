@@ -30,6 +30,7 @@ use specmint::naming::{
     quote,
 };
 use specmint::plugin::{OutputFile, Plugin, PluginContext};
+use specmint::write::check_file_path;
 use specmint_plugin_ts::{
     EnumShape, OperationTypeNames, OperationTypes, SchemaTypeNames, TsOptions, TypeName,
     blob_schema_names, body_types_binary_as_blob, request_body_as_typed, shared_binary_types,
@@ -176,7 +177,9 @@ impl Default for FakerOptions {
 
 impl FakerOptions {
     pub fn from_config(config: &Config) -> Result<Self> {
-        config.plugins.section_or_default(FakerPlugin.name())
+        let options: Self = config.plugins.section_or_default(FakerPlugin.name())?;
+        check_file_path(FakerPlugin.name(), &options.output.path)?;
+        Ok(options)
     }
 
     fn value_options(&self) -> ValueOptions {

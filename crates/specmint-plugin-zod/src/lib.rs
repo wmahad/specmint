@@ -24,6 +24,7 @@ use specmint::naming::{
     quote, regex_literal,
 };
 use specmint::plugin::{OutputFile, Plugin, PluginContext};
+use specmint::write::check_file_path;
 use specmint_plugin_ts::{
     BodyShape, EnumShape, OperationTypes, SchemaTypeNames, TsOptions, TsPlugin, blob_schema_names,
     request_body_without_read_only,
@@ -243,6 +244,7 @@ impl ZodOptions {
                 "plugins.zod: `mini: true` writes the functional forms of zod/mini, such as z.catchall and z.extend, which `zod` does not export; import from `zod/mini`, or set mini to false",
             ));
         }
+        check_file_path(ZodPlugin.name(), &options.output.path)?;
         Ok(options)
     }
 
