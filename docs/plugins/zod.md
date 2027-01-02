@@ -1,6 +1,6 @@
 # zod
 
-Writes `zod.ts`: a Zod v4 schema per schema and operation type, with the spec's constraints as checks. Needs `ts`.
+Writes `zod.ts`: a Zod v4 schema per schema and operation type, with the spec's constraints as checks. Needs `ts`, and `zod` in your project.
 
 | Option | Default | |
 | --- | --- | --- |
@@ -10,7 +10,7 @@ Writes `zod.ts`: a Zod v4 schema per schema and operation type, with the spec's 
 | `coercion` | `false` | `true`, or `{ dates, strings, numbers }`. `dates` needs `adapter.dateType: "date"` |
 | `oneOfType` | `"union"` | `"xor"` writes `z.xor([...])` |
 | `mini` | `false` | Write for `zod/mini` |
-| `importPath` | `"zod"` | Module to import `z` from |
+| `importPath` | `"zod"`, or `"zod/mini"` with `mini` | Module to import `z` from |
 | `compile` | `false` | `true` or `{ strict: true }` wraps schemas in `z.compile`. Zod 4.5 or later |
 | `guidType` | `"uuid"` | `"guid"` |
 | `regexType` | `"literal"` | `"constructor"` writes `new RegExp(...)` |

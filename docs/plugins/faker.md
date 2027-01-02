@@ -1,6 +1,6 @@
 # faker
 
-Writes `factories.ts`: a `createPet()` factory per schema and operation type. Needs `ts`, and `@faker-js/faker` in your project.
+Writes `factories.ts`: a `createPet()` factory per schema and operation type. Needs `ts`, and `@faker-js/faker` in your project, plus `dayjs`, `moment` or `randexp` if you choose one below.
 
 ```ts
 const pet = createPet({ name: "Rex" });

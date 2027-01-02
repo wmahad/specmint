@@ -1,6 +1,6 @@
 # msw
 
-Writes `handlers.ts`: an [MSW](https://mswjs.io) handler per operation. Needs `ts`, and `faker` too with `parser: "faker"`.
+Writes `handlers.ts`: an [MSW](https://mswjs.io) handler per operation. Needs `ts`, the `faker` plugin with `parser: "faker"`, and `msw` in your project.
 
 | Option | Default | |
 | --- | --- | --- |

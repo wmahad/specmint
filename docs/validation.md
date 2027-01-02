@@ -17,7 +17,7 @@ Every run checks the spec and says where each finding is, such as `paths["/pets"
 | --- | --- |
 | `true` (default) | Prints a warning and generates; the files may not compile |
 | `"strict"` | Fails and writes nothing |
-| `false` | No checks |
+| `false` | Spec problems are not reported |
 
 `specmint validate` exits 1 on any spec problem, so it fits in CI.
 

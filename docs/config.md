@@ -42,11 +42,11 @@ OpenAPI 3.0 is supported, and Swagger 2.0 is converted to it.
 | `lint` | `false` | `"auto"`, `"eslint"`, `"biome"`, `"oxlint"` or `"bun"` |
 | `postGenerate` | `[]` | Shell commands to run afterwards: a string or `{ name, command }` |
 | `defaultBanner` | `"simple"` | `"full"` adds the spec's source, title and version, `false` writes none |
-| `banner`, `footer` | | Your own text; `{title}`, `{version}` and `{source}` are filled in |
+| `banner`, `footer` | | Your own text, with `{title}`, `{version}` and `{source}` filled in. `banner` replaces the default one, `// @ts-nocheck` included |
 
 The default banner includes `// @ts-nocheck`, so your type checker skips generated files.
 
-Each plugin also takes `output: { path, banner, footer, barrel }`. Its `path` resolves from the output folder, and its `barrel` is `false` or `{ type, nested, namespace }`.
+Each plugin also takes `output: { path, banner, footer, barrel }`, where only `path` is required. It resolves from the output folder, and `barrel` is `false` or `{ type, nested, namespace }`.
 
 A run is skipped when nothing has changed, formatting and linting included. After editing a formatter's or linter's own config, use `--force`.
 

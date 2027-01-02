@@ -19,7 +19,7 @@ const { data } = await getPetById({ path: { petId: 1 } });
 
 ## Results and errors
 
-A call resolves to `{ status, data, error, contentType, headers, request, response }`, narrowed by `status`. An error status throws a `ResponseError`, and a failed validation a `ValidationError`. With `throwOnError: false`, on the call or by default, both are returned as `error`.
+By default a call resolves to `{ status, data, error, contentType, headers, request, response }`, narrowed by `status`. An error status throws a `ResponseError`, and a failed validation a `ValidationError`. With `throwOnError: false`, on the call or by default, an error status and a response that fails validation are returned as `error`. A request that fails validation always throws.
 
 ## Base URL and auth
 
