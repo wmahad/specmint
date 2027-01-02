@@ -8,7 +8,7 @@ Generate TypeScript from an OpenAPI spec: types, Zod schemas, a typed client, Re
 pnpm add -D specmint   # or npm i -D specmint, yarn add -D specmint
 ```
 
-Needs Node 22.18 or newer. The native binary is an optional dependency, so don't install with `--no-optional` or `--omit=optional`.
+Needs Node 22.18 or newer.
 
 ## Use
 
