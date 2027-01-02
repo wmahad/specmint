@@ -35,6 +35,7 @@ const cases: [name: string, schema: string, type: string, accepted: Name[]][] = 
   ["PropertiesTyped", `{ type: object, ${named}, oneOf: ${pets} }`, "(NonNullable<A> | B) & { x: string }", ["ax", "bx"]],
   ["Tagged", `{ oneOf: ${pets}, ${tagged("A")} }`, '(A & { kind: "a" }) | (B & { kind: "b" }) | null', ["null", "a", "b"]],
   ["TaggedAnyOf", `{ anyOf: ${pets}, ${tagged("A")} }`, '(A & { kind: "a" }) | (B & { kind: "b" }) | null', ["null", "a", "b", "ax", "bx"]],
+  ["TaggedFields", `{ oneOf: [ ${ref("Cat")}, ${ref("Hog")} ], discriminator: { propertyName: kind } }`, '(Cat & { kind: "Cat" }) | (Hog & { kind: "Hog" }) | null', ["null"]],
   ["TaggedOpen", `{ oneOf: [ ${ref("Open")}, ${ref("B")} ], ${tagged("Open")} }`, '(Open & { kind: "a" }) | (B & { kind: "b" }) | null', ["null", "a", "b", "ax"]],
   ["TaggedProperties", `{ ${named}, oneOf: ${pets}, ${tagged("A")} }`, '((A & { kind: "a" }) | (B & { kind: "b" })) & { x: string } | null', ["null", "ax", "bx"]],
   ["PropertiesTwice", `{ ${named}, oneOf: [ { allOf: [ ${ref("A")}, ${ref("A")} ] }, ${ref("B")} ] }`, "(A | B) & { x: string } | null", ["null", "ax", "bx"]],
@@ -60,6 +61,8 @@ components:
     A: { type: object, nullable: true, required: [kind], properties: { kind: { type: string } } }
     B: { type: object, required: [kind], properties: { kind: { type: string } } }
     AOrB: { oneOf: ${pets} }
+    Cat: { type: object, nullable: true, required: [kind, meow], properties: { kind: { type: string }, meow: { type: string } } }
+    Hog: { type: object, required: [kind, oink], properties: { kind: { type: string }, oink: { type: string } } }
     Open: { type: object, nullable: true, required: [kind], properties: { kind: { type: string } }, additionalProperties: { type: string } }
 ${cases.map(([name, schema]) => `    ${name}: ${schema}`).join("\n")}
 `,
@@ -99,7 +102,7 @@ for (const mode of Object.keys(modes)) {
 }
 
 test("the types allow the same null as the schemas", () => {
-  const names = ["A", "B", "AOrB", "Open", ...cases.map(([name]) => name)];
+  const names = ["A", "B", "AOrB", "Cat", "Hog", "Open", ...cases.map(([name]) => name)];
   writeFileSync(
     path.join(dir, "check.ts"),
     [

@@ -5,7 +5,7 @@ use crate::syntax::{CLASS_PUNCTUATION, Translated, expand, translate, unicode_es
 use crate::{DateParser, FactoryNames, FactoryParam, RegexGenerator, TypeMode, factory_param};
 use specmint::adapter::{
     Constraints, Discriminator, EnumValue, MemberTag, NumberBounds, PrimitiveKind, SchemaMap,
-    SchemaNode, fixed_values,
+    SchemaNode, fixed_values, object_allows_null,
 };
 use specmint::config::Mapped;
 use specmint::cycles::{CycleKind, Cycles, resolve_ref_name, schema_is_array};
@@ -422,7 +422,16 @@ fn union_branches(
                 other => faker_expr(other, naming, schemas, member_ctx),
             };
             match entry {
-                Some(TagEntry::Set(entry)) => format!("() => ({{ ...{expr}, {entry} }})"),
+                Some(TagEntry::Set(entry)) => {
+                    let allows_null =
+                        matches!(item, SchemaNode::Ref { .. }) && object_allows_null(item, schemas);
+                    let spread = match (allows_null, expr.contains(" as ")) {
+                        (false, _) => expr,
+                        (true, false) => format!("{expr}!"),
+                        (true, true) => format!("({expr})!"),
+                    };
+                    format!("() => ({{ ...{spread}, {entry} }})")
+                }
                 Some(TagEntry::Assert(ty)) => format!("() => ({expr} as {ty})"),
                 None => format!("() => ({expr})"),
             }
