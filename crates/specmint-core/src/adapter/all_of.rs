@@ -71,10 +71,10 @@ pub(super) const ANNOTATIONS: [&str; 12] = [
 
 pub(super) const TYPE_LIST_MARK: &str = "x-type-list";
 
-const MOST_COPIED: usize = 10_000;
+pub(super) const MOST_COPIED: usize = 10_000;
 const MOST_EXACT_STEPS: f64 = 1e14;
 pub(super) const MOST_SPLIT: usize = 1_000;
-const DEEPEST_COPY: usize = 128;
+pub(super) const DEEPEST_COPY: usize = 128;
 
 pub(super) struct Folded {
     pub doc: Value,
@@ -602,7 +602,7 @@ fn same(a: &Value, b: &Value) -> bool {
     ptr::eq(a, b) || a == b
 }
 
-fn is_nullable(schema: &Map<String, Value>) -> bool {
+pub(super) fn is_nullable(schema: &Map<String, Value>) -> bool {
     schema.get("nullable") == Some(&Value::Bool(true))
 }
 
@@ -702,6 +702,9 @@ pub(super) struct Fold<'a> {
     pub(super) notes: Vec<SpecNote>,
     pub(super) changed: bool,
     pub(super) limited: HashMap<*const Map<String, Value>, Limited>,
+    pub(super) placed: HashMap<*const Map<String, Value>, (Value, bool)>,
+    pub(super) copying: Vec<*const Value>,
+    pub(super) cut: bool,
     plans: HashMap<*const Map<String, Value>, Option<Rc<Plan<'a>>>>,
     lists: HashMap<*const Value, Rc<Vec<&'a Map<String, Value>>>>,
     sizes: HashMap<*const Map<String, Value>, usize>,
@@ -713,16 +716,19 @@ pub(super) struct Fold<'a> {
     null_depends_on: usize,
     shapes: HashMap<*const Map<String, Value>, Shape>,
     #[cfg(test)]
-    steps: usize,
+    pub(super) steps: usize,
 }
 
 impl<'a> Fold<'a> {
-    fn of(source: &'a Value) -> Self {
+    pub(super) fn of(source: &'a Value) -> Self {
         Self {
             source,
             notes: Vec::new(),
             changed: false,
             limited: HashMap::new(),
+            placed: HashMap::new(),
+            copying: Vec::new(),
+            cut: false,
             plans: HashMap::new(),
             lists: HashMap::new(),
             sizes: HashMap::new(),
@@ -1132,7 +1138,8 @@ impl<'a> Fold<'a> {
                 .flatten()
                 .any(|member| self.accepts_null(member))
             || list("allOf").is_some_and(|members| {
-                !members.is_empty() && members.iter().all(|member| self.accepts_null(member))
+                let members: Vec<&'a Value> = members.iter().collect();
+                self.all_accept_null(&members)
             });
         self.null_open.remove(&this);
         let depends_on = std::mem::replace(&mut self.null_depends_on, outer);
@@ -1463,7 +1470,7 @@ fn unwrapped(schema: Value) -> Value {
     }
 }
 
-fn nodes(value: &Value) -> usize {
+pub(super) fn nodes(value: &Value) -> usize {
     1 + match value {
         Value::Object(map) => map.values().map(nodes).sum(),
         Value::Array(items) => items.iter().map(nodes).sum(),
@@ -1471,7 +1478,7 @@ fn nodes(value: &Value) -> usize {
     }
 }
 
-fn depth(value: &Value) -> usize {
+pub(super) fn depth(value: &Value) -> usize {
     1 + match value {
         Value::Object(map) => map.values().map(depth).max().unwrap_or_default(),
         Value::Array(items) => items.iter().map(depth).max().unwrap_or_default(),

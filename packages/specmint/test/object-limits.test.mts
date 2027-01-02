@@ -25,6 +25,16 @@ const cases: [name: string, schema: string, type: string, accepted: unknown[], r
   ["ExtraReq", `{ allOf: [ ${objectA}, { required: [a], additionalProperties: { type: string } } ] }`, "{ a: string; [key: string]: string; }", [{ a: "x", b: "y" }], [{}, { a: "x", b: 1 }]],
   ["RefExtra", `{ allOf: [ ${ref("Cat")}, ${ref("Texts")} ] }`, "Cat & Texts", [{ b: "x" }], [{ b: 1 }]],
   ["NestedReq", `{ allOf: [ ${ref("Pet")}, { allOf: [ { required: [name] }, { description: d } ] } ] }`, "Pet & { name: string; [key: string]: unknown; }", [named], [pet]],
+  ["NullReq", `{ allOf: [ ${ref("NullPet")}, { required: [name] } ] }`, "NullPet & { name: string; } | null", [null, named], [pet]],
+  ["NullRefReq", `{ allOf: [ ${ref("NullPet")}, ${ref("Req")} ] }`, "NullPet & { name: string; } | null", [null, named], [pet]],
+  ["NullInlineReq", `{ allOf: [ { type: object, nullable: true, properties: { a: { type: string } } }, { required: [a] } ] }`, "{ a: string; } | null", [null, { a: "x" }], [{}]],
+  ["NullChainReq", `{ allOf: [ ${ref("NullReq")}, { description: d }, { required: [kind] } ] }`, "NullReq & { kind: string; } | null", [null, { ...named, kind: "k" }], [named, pet]],
+  ["NullExtra", `{ allOf: [ ${ref("NullCat")}, ${ref("Texts")} ] }`, "NullCat & Texts | null", [null, { b: "x" }], [{ b: 1 }]],
+  ["NullUnionExtra", `{ allOf: [ ${ref("NullCatOrPet")}, { additionalProperties: true } ] }`, "NullCatOrPet & unknown | null", [null, { b: "x" }], ["x"]],
+  ["NullMixedReq", `{ allOf: [ ${ref("NullPetOrText")}, { required: [name] } ] }`, "NullPet & { name: string; } | null | string", [null, "x", named], [pet]],
+  ["NullText", `{ allOf: [ { type: string, nullable: true }, { required: [a] } ] }`, "string | null", [null, "x"], [{}]],
+  ["HalfNullReq", `{ allOf: [ ${ref("NullPet")}, ${ref("Cat")}, { required: [name] } ] }`, "NullPet & Cat & { name: string; }", [named], [null, pet]],
+  ["TypedNullReq", `{ type: object, allOf: [ ${ref("NullPet")}, { required: [name] } ] }`, "NullPet & { name: string; }", [named], [null, pet]],
   ["TextReq", "{ allOf: [ { type: string, minLength: 2 }, { required: [a] } ] }", "string", ["xx"], ["x", {}]],
   ["TextRefReq", `{ allOf: [ { type: string }, ${ref("Req")} ] }`, "string", ["x"], [{}]],
   ["IntegerExtra", "{ allOf: [ { additionalProperties: { type: string } }, { type: integer } ] }", "number", [1], [{}]],
@@ -51,6 +61,11 @@ paths:
       operationId: addPet
       requestBody: { required: true, content: { application/json: { schema: { allOf: [ ${ref("Pet")}, { required: [name] } ] } } } }
       responses: { "200": { description: ok, content: { application/json: { schema: { allOf: [ { type: string }, { required: [a] } ] } } } } }
+  /drafts:
+    post:
+      operationId: addDraft
+      requestBody: { required: true, content: { application/json: { schema: { allOf: [ ${ref("NullPet")}, { required: [name] } ] } } } }
+      responses: { "204": { description: ok } }
 components:
   schemas:
     Pet: { type: object, required: [id], properties: { id: { type: integer }, name: { type: string, description: The name }, kind: { type: string } } }
@@ -58,6 +73,10 @@ components:
     Tree: { type: object, properties: { kids: { type: array, items: ${ref("Tree")} } } }
     Cat: { type: object, properties: { b: { type: string } } }
     Texts: { additionalProperties: { type: string } }
+    NullPet: { type: object, nullable: true, properties: { id: { type: integer }, name: { type: string }, kind: { type: string } } }
+    NullCat: { type: object, nullable: true, properties: { b: { type: string } } }
+    NullCatOrPet: { nullable: true, anyOf: [ ${ref("Cat")}, ${ref("Pet")} ] }
+    NullPetOrText: { oneOf: [ ${ref("NullPet")}, { type: string } ] }
     PetOrText: { oneOf: [ ${ref("Pet")}, { type: string } ] }
 ${cases.map(([name, schema]) => `    ${name}: ${schema}`).join("\n")}
 `;
@@ -103,6 +122,9 @@ for (const mini of [false, true]) {
       }
     }
     assert.deepEqual(failures, []);
+    for (const [value, accepted] of [[null, true], [named, true], [pet, false]] as const) {
+      assert.equal(schemas.addDraftBodySchema.safeParse(value).success, accepted, JSON.stringify(value));
+    }
     const operation = Object.fromEntries(Object.entries(schemas).filter(([name]) => name.startsWith("addPet"))) as Record<string, { safeParse: (value: unknown) => { success: boolean } }>;
     const accepting = (value: unknown) => Object.keys(operation).filter((name) => operation[name]?.safeParse(value).success);
     assert.notDeepEqual(accepting(named), [], Object.keys(operation).join());
@@ -128,4 +150,27 @@ components:
   writeFileSync(path.join(root, "specmint.config.json"), JSON.stringify({ input: "spec.yaml", output: { path: "gen" }, plugins: { ts: true } }));
   const generated = spawnSync(process.execPath, [cli, "--force"], { cwd: root, encoding: "utf8" });
   assert.match(generated.stderr, /`required` narrows an allOf member .* \(at components\.schemas\.Either\.allOf\[1\]\)/);
+});
+
+test("a 3.1 type list with null keeps null through a member without a type", async () => {
+  const root = path.join(dir, "list");
+  mkdirSync(root);
+  writeFileSync(
+    path.join(root, "spec.yaml"),
+    `
+openapi: 3.1.0
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:
+    Draft: { type: [object, "null"], properties: { name: { type: string } } }
+    Named: { allOf: [ ${ref("Draft")}, { required: [name] } ] }
+`,
+  );
+  writeFileSync(path.join(root, "specmint.config.json"), JSON.stringify({ input: "spec.yaml", output: { path: "gen", extension: { ".ts": ".ts" } }, plugins: { ts: true, zod: true } }));
+  const generated = spawnSync(process.execPath, [cli, "--force"], { cwd: root, encoding: "utf8" });
+  assert.equal(generated.status, 0, generated.stderr);
+  assert.match(readFileSync(path.join(root, "gen", "types.ts"), "utf8").replace(/\s+/g, " "), /export type Named = Draft & \{ name: string; \} \| null;/);
+  const { namedSchema } = await import(pathToFileURL(path.join(root, "gen", "zod.ts")).href);
+  assert.deepEqual([null, { name: "x" }, {}].map((value) => namedSchema.safeParse(value).success), [true, true, false]);
 });
