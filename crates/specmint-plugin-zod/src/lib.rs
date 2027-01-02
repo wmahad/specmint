@@ -18,7 +18,7 @@ use specmint::config::{
     TypeMapping, UnknownType,
 };
 use specmint::cycles::{CycleKind, Cycles, collect_refs};
-use specmint::error::Result;
+use specmint::error::{Error, Result};
 use specmint::naming::{
     Declaration, Naming, Scope, Slot, apply_affix_rule, apply_affix_rule_with_suffix, object_key,
     quote, regex_literal,
@@ -40,8 +40,10 @@ pub struct ZodPlugin;
 pub struct ZodOptions {
     #[serde(default = "default_output")]
     pub output: PluginOutput,
-    #[serde(default = "default_import_path")]
-    pub import_path: String,
+    #[serde(default)]
+    pub import_path: Option<String>,
+    #[serde(default)]
+    pub mini: bool,
     #[serde(default)]
     pub inferred: bool,
     #[serde(default)]
@@ -54,6 +56,77 @@ pub struct ZodOptions {
     pub regex_type: RegexType,
     #[serde(default)]
     pub one_of_type: OneOfType,
+    #[serde(default)]
+    pub compile: Compile,
+    #[serde(default)]
+    pub type_guards: TypeGuards,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum Compile {
+    All(bool),
+    Options(CompileOptions),
+}
+
+impl Default for Compile {
+    fn default() -> Self {
+        Self::All(false)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct CompileOptions {
+    #[serde(default)]
+    pub strict: bool,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum TypeGuards {
+    All(bool),
+    Pick(TypeGuardsPick),
+}
+
+impl Default for TypeGuards {
+    fn default() -> Self {
+        Self::All(false)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct TypeGuardsPick {
+    #[serde(default = "yes")]
+    pub is: bool,
+    #[serde(default = "yes")]
+    pub assert: bool,
+}
+
+impl Default for TypeGuardsPick {
+    fn default() -> Self {
+        Self {
+            is: true,
+            assert: true,
+        }
+    }
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl TypeGuards {
+    fn pick(self) -> TypeGuardsPick {
+        match self {
+            Self::All(all) => TypeGuardsPick {
+                is: all,
+                assert: all,
+            },
+            Self::Pick(pick) => pick,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, JsonSchema, PartialEq, Eq)]
@@ -131,11 +204,10 @@ fn default_output() -> PluginOutput {
 
 const RESERVED_NAMES: [&str; 4] = ["z", "Blob", "Record", "RegExp"];
 
-const ZOD_PACKAGE_PATHS: [&str; 2] = ["zod", "zod/mini"];
+const PROTOTYPE_KEY: &str = "__proto__";
 
-fn default_import_path() -> String {
-    ZOD_PACKAGE_PATHS[0].into()
-}
+const ZOD_PATH: &str = "zod";
+const ZOD_MINI_PATH: &str = "zod/mini";
 
 fn inferred_type_name(type_name: &str) -> String {
     format!("{type_name}SchemaType")
@@ -145,22 +217,64 @@ impl Default for ZodOptions {
     fn default() -> Self {
         Self {
             output: default_output(),
-            import_path: default_import_path(),
+            import_path: None,
+            mini: false,
             inferred: false,
             naming: AffixNamingPatch::default(),
             coercion: Coercion::default(),
             guid_type: GuidType::default(),
             regex_type: RegexType::default(),
             one_of_type: OneOfType::default(),
+            compile: Compile::default(),
+            type_guards: TypeGuards::default(),
         }
     }
+}
+
+struct GuardNames {
+    is: Option<String>,
+    assert: Option<String>,
 }
 
 impl ZodOptions {
     pub fn from_config(config: &Config) -> Result<Self> {
         let options: Self = config.plugins.section_or_default(ZodPlugin.name())?;
+        if options.mini && options.import_path() == ZOD_PATH {
+            return Err(Error::config(
+                "plugins.zod: `mini: true` writes the functional forms of zod/mini, such as z.catchall and z.extend, which `zod` does not export; import from `zod/mini`, or set mini to false",
+            ));
+        }
         check_file_path(ZodPlugin.name(), &options.output.path)?;
         Ok(options)
+    }
+
+    fn import_path(&self) -> &str {
+        self.import_path
+            .as_deref()
+            .unwrap_or(if self.mini { ZOD_MINI_PATH } else { ZOD_PATH })
+    }
+
+    fn guard_names(&self, naming: &Naming, schema_name: &str) -> GuardNames {
+        let pick = self.type_guards.pick();
+        let type_name = naming.schema_type_name(schema_name);
+        GuardNames {
+            is: pick.is.then(|| format!("is{type_name}")),
+            assert: pick.assert.then(|| format!("assert{type_name}")),
+        }
+    }
+
+    fn compiled(&self, expr: String) -> String {
+        match self.compile {
+            Compile::All(false) => expr,
+            Compile::Options(CompileOptions { strict: true }) => {
+                format!("z.compile({expr}, {{ strict: true }})")
+            }
+            _ => format!("z.compile({expr})"),
+        }
+    }
+
+    fn compiles(&self) -> bool {
+        self.compile != Compile::All(false)
     }
 
     pub fn schema_name(&self, type_name: &str) -> String {
@@ -180,7 +294,7 @@ impl ZodOptions {
     }
 
     fn is_mini(&self, output: &OutputConfig) -> bool {
-        specmint::write::import_specifier(output, &self.import_path) == ZOD_PACKAGE_PATHS[1]
+        self.mini || specmint::write::import_specifier(output, self.import_path()) == ZOD_MINI_PATH
     }
 
     fn type_annotation(&self, output: &OutputConfig) -> &'static str {
@@ -192,8 +306,8 @@ impl ZodOptions {
     }
 
     fn import_line(&self, output: &OutputConfig) -> String {
-        let path = specmint::write::import_specifier(output, &self.import_path);
-        if ZOD_PACKAGE_PATHS.contains(&path.as_str()) {
+        let path = specmint::write::import_specifier(output, self.import_path());
+        if [ZOD_PATH, ZOD_MINI_PATH].contains(&path.as_str()) {
             format!("import * as z from {};", quote(&path))
         } else {
             format!("import {{ z }} from {};", quote(&path))
@@ -232,8 +346,12 @@ impl Plugin for ZodPlugin {
                 declarations.push(Declaration::new(
                     scope.clone(),
                     inferred_type_name(&ctx.naming.schema_value_name(name)),
-                    slot,
+                    slot.clone(),
                 ));
+            }
+            let guards = options.guard_names(ctx.naming, name);
+            for guard in guards.is.into_iter().chain(guards.assert) {
+                declarations.push(Declaration::new(scope.clone(), guard, slot.clone()));
             }
         }
         let twins = request_twins(ctx.naming, ctx.spec, &options);
@@ -278,20 +396,37 @@ impl Plugin for ZodPlugin {
             .map(|(_, findings)| findings)
             .unwrap_or_default();
         let path = &options.output.path;
+        let mut uncompiled: IndexMap<Refusal, Vec<String>> = IndexMap::new();
         let mut warnings: Vec<String> = findings
             .into_iter()
-            .map(|finding| match finding {
-                Finding::OpenUnion(name) => format!(
+            .filter_map(|finding| match finding {
+                Finding::OpenUnion(name) => Some(format!(
                     "{name} has a oneOf in an allOf whose other parts are not plain objects, so {path} writes its members open: it accepts a value that matches more than one of them"
-                ),
-                Finding::RecursiveUnion { schema, target } => format!(
+                )),
+                Finding::RecursiveUnion { schema, target } => Some(format!(
                     "{schema} has {target} in an allOf, a recursive oneOf that {path} cannot merge the other allOf parts into, so its strict members can reject a valid value with their keys"
-                ),
-                Finding::OpenMember { schema, member, reason } => format!(
+                )),
+                Finding::OpenMember { schema, member, reason } => Some(format!(
                     "{schema} has a oneOf whose member {member} {reason}, so {path} writes that member open: it accepts keys no member declares and a value that matches more than one member"
-                ),
+                )),
+                Finding::SharedTag { schema, property, tag } => Some(format!(
+                    "{schema} has more than one member whose {property} can be {tag}, which z.discriminatedUnion rejects, so {path} writes it as a union without the discriminator"
+                )),
+                Finding::Uncompiled { schema, refusal } => {
+                    uncompiled.entry(refusal).or_default().push(schema);
+                    None
+                }
             })
             .collect();
+        warnings.extend(uncompiled.iter().map(|(refusal, names)| {
+            let one = names.len() == 1;
+            format!(
+                "{} {}, which z.compile cannot compile, so {path} leaves {} uncompiled",
+                listed(names),
+                refusal.wording(one),
+                if one { "it" } else { "them" }
+            )
+        }));
         if options.coercion.pick().dates
             && ctx.config.adapter.date_type == specmint::config::DateType::String
         {
@@ -341,6 +476,13 @@ impl Plugin for ZodPlugin {
     }
 }
 
+fn listed(names: &[String]) -> String {
+    match names.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => names.join(""),
+    }
+}
+
 fn has_proto_property(schema: &SchemaNode) -> bool {
     match schema {
         SchemaNode::Object {
@@ -348,7 +490,7 @@ fn has_proto_property(schema: &SchemaNode) -> bool {
             additional_properties,
             ..
         } => {
-            properties.contains_key("__proto__")
+            properties.contains_key(PROTOTYPE_KEY)
                 || properties.values().any(has_proto_property)
                 || additional_properties
                     .as_deref()
@@ -492,6 +634,15 @@ enum Finding {
         member: String,
         reason: OpenReason,
     },
+    SharedTag {
+        schema: String,
+        property: String,
+        tag: String,
+    },
+    Uncompiled {
+        schema: String,
+        refusal: Refusal,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -589,13 +740,19 @@ fn render_zod(plugin: &PluginContext<'_>, zod: &ZodOptions) -> Result<(String, V
     out.push('\n');
 
     let twins = request_twins(naming, spec, zod);
-    let originals = spec.schemas.iter().map(|(name, schema)| {
+    let mut refusals: HashMap<String, Refusal> = HashMap::new();
+    let order = if zod.compiles() {
+        dependency_order(&spec.schemas)
+    } else {
+        spec.schemas.keys().collect()
+    };
+    let originals = order.iter().map(|name| {
         let zod_name = zod.schema_name_for(naming, name);
-        (name, schema, zod_name, None)
+        (*name, &spec.schemas[*name], zod_name, None)
     });
-    let uncoerced = twins.iter().map(|(name, twin)| {
-        let schema = &spec.schemas[name];
-        (name, schema, twin.name.clone(), Some(&twins))
+    let uncoerced = order.iter().filter_map(|name| {
+        let twin = twins.get(*name)?;
+        Some((*name, &spec.schemas[*name], twin.name.clone(), Some(&twins)))
     });
     for (name, schema, zod_name, request) in originals.chain(uncoerced) {
         let ctx = ZodCtx {
@@ -614,17 +771,56 @@ fn render_zod(plugin: &PluginContext<'_>, zod: &ZodOptions) -> Result<(String, V
             mapping: plugin.config.adapter.type_mapping(),
             request,
         };
-        let expr = schema_to_zod(schema, ctx)?;
-        let annotation = if annotated.contains(&String::as_str(name)) {
+        let refusal = refusal(schema, &ctx);
+        let alias = matches!(schema, SchemaNode::Ref { .. });
+        let refs_are_declared_first = zod.compiles() && refusal != Some(Refusal::Recursive);
+        let expr = schema_to_zod(
+            schema,
+            ZodCtx {
+                eager_refs: refs_are_declared_first,
+                ..ctx
+            },
+        )?;
+        let is_annotated = annotated.contains(&String::as_str(name));
+        let annotation = if is_annotated {
             format!(": {}<{}>", zod.type_annotation(output), local_name(name))
         } else {
             String::new()
         };
+        let label = match request {
+            Some(_) => zod_name.clone(),
+            None => name.clone(),
+        };
+        let expr = compile_expr(expr, refusal, alias, label, &zod_name, &mut refusals, &ctx);
         let _ = writeln!(out, "export const {zod_name}{annotation} = {expr};");
-        if zod.inferred && request.is_none() {
+        if request.is_some() {
+            out.push('\n');
+            continue;
+        }
+        if zod.inferred {
             let type_name = inferred_type_name(&naming.schema_value_name(name));
             let _ = writeln!(out, "export type {type_name} = z.infer<typeof {zod_name}>;");
         }
+        let narrows_to_annotation = is_annotated
+            && !closure(vec![name.clone()], &spec.schemas)
+                .iter()
+                .map(|reached| &spec.schemas[reached.as_str()])
+                .any(|schema| {
+                    coerces(schema, zod.coercion.pick())
+                        || schema.any_node(&|node| ctx.mapping.of(node).is_some())
+                });
+        let target = if narrows_to_annotation {
+            local_name(name).to_string()
+        } else {
+            format!("z.input<typeof {zod_name}>")
+        };
+        write_guards(
+            &mut out,
+            zod.guard_names(naming, name),
+            &zod_name,
+            &target,
+            ctx.mini,
+        );
         out.push('\n');
     }
 
@@ -648,6 +844,17 @@ fn render_zod(plugin: &PluginContext<'_>, zod: &ZodOptions) -> Result<(String, V
                 request: None,
             };
             let expr = entry_to_zod(&entry.value, ts.strip_readonly, &twins, ctx)?;
+            let refusal = entry_refusal(&entry.value, &twins, &refusals, ctx);
+            let alias = is_identifier(&expr);
+            let expr = compile_expr(
+                expr,
+                refusal,
+                alias,
+                entry.name.clone(),
+                &entry.name,
+                &mut refusals,
+                &ctx,
+            );
             let _ = writeln!(out, "export const {} = {expr};", entry.name);
             if zod.inferred {
                 let type_name = inferred_type_name(&entry.type_name);
@@ -662,6 +869,195 @@ fn render_zod(plugin: &PluginContext<'_>, zod: &ZodOptions) -> Result<(String, V
     }
 
     Ok((out, findings.into_inner()))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Refusal {
+    Recursive,
+    Coerced,
+    Exclusive,
+    PrototypeKey,
+}
+
+impl Refusal {
+    fn wording(self, one: bool) -> &'static str {
+        match (self, one) {
+            (Self::Recursive, true) => "is recursive or reaches a recursive schema",
+            (Self::Recursive, false) => "are recursive or reach a recursive schema",
+            (Self::Coerced, true) => "coerces its value",
+            (Self::Coerced, false) => "coerce their value",
+            (Self::Exclusive, true) => "is a z.xor union",
+            (Self::Exclusive, false) => "are z.xor unions",
+            (Self::PrototypeKey, true) => "has a property named `__proto__`",
+            (Self::PrototypeKey, false) => "have a property named `__proto__`",
+        }
+    }
+}
+
+fn dependency_order(schemas: &SchemaMap) -> Vec<&String> {
+    fn visit<'s>(
+        name: &'s String,
+        schemas: &'s SchemaMap,
+        seen: &mut HashSet<&'s str>,
+        order: &mut Vec<&'s String>,
+    ) {
+        if !seen.insert(name) {
+            return;
+        }
+        for reference in collect_refs(&schemas[name]) {
+            if let Some((target, _)) = schemas.get_key_value(reference.as_str()) {
+                visit(target, schemas, seen, order);
+            }
+        }
+        order.push(name);
+    }
+    let mut seen = HashSet::new();
+    let mut order = Vec::new();
+    for name in schemas.keys() {
+        visit(name, schemas, &mut seen, &mut order);
+    }
+    order
+}
+
+fn is_identifier(expr: &str) -> bool {
+    expr.chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+}
+
+fn compile_expr(
+    expr: String,
+    refusal: Option<Refusal>,
+    alias: bool,
+    label: String,
+    zod_name: &str,
+    refusals: &mut HashMap<String, Refusal>,
+    ctx: &ZodCtx<'_>,
+) -> String {
+    if let Some(refusal) = refusal {
+        refusals.insert(zod_name.to_string(), refusal);
+    }
+    if !ctx.zod.compiles() || alias {
+        return expr;
+    }
+    match refusal {
+        Some(refusal) => {
+            ctx.report(Finding::Uncompiled {
+                schema: label,
+                refusal,
+            });
+            expr
+        }
+        None => ctx.zod.compiled(expr),
+    }
+}
+
+fn write_guards(
+    out: &mut String,
+    GuardNames { is, assert }: GuardNames,
+    zod_name: &str,
+    target: &str,
+    mini: bool,
+) {
+    let (validate, parse) = if mini {
+        (
+            format!("z.validate({zod_name}, data)"),
+            format!("z.parse({zod_name}, data)"),
+        )
+    } else {
+        (
+            format!("{zod_name}.validate(data)"),
+            format!("{zod_name}.parse(data)"),
+        )
+    };
+    if let Some(is) = is {
+        let _ = writeln!(
+            out,
+            "export const {is} = (data: unknown): data is {target} => {validate};"
+        );
+    }
+    if let Some(assert) = assert {
+        let _ = writeln!(
+            out,
+            "export function {assert}(data: unknown): asserts data is {target} {{\n  if (!{validate}) {{\n    {parse};\n  }}\n}}"
+        );
+    }
+}
+
+fn reaches_cycle(schema: &SchemaNode, ctx: &ZodCtx<'_>) -> bool {
+    closure(
+        collect_refs(schema).into_iter().collect(),
+        ctx.cycles.schemas(),
+    )
+    .iter()
+    .any(|name| ctx.cycles.is_circular(name))
+}
+
+fn refusal(schema: &SchemaNode, ctx: &ZodCtx<'_>) -> Option<Refusal> {
+    if reaches_cycle(schema, ctx) {
+        return Some(Refusal::Recursive);
+    }
+    root_refusal(schema, ctx)
+}
+
+fn root_refusal<'s>(schema: &'s SchemaNode, ctx: &ZodCtx<'s>) -> Option<Refusal> {
+    match schema {
+        SchemaNode::Ref { name } => {
+            let (_, target) = ctx.cycles.resolved_schema(name)?;
+            root_refusal(target, ctx)
+        }
+        SchemaNode::Primitive { .. } => (ctx.mapping.of(schema).is_none()
+            && coerces(schema, ctx.coercion()))
+        .then_some(Refusal::Coerced),
+        SchemaNode::Object { properties, .. } => properties
+            .contains_key(PROTOTYPE_KEY)
+            .then_some(Refusal::PrototypeKey),
+        SchemaNode::OneOf { items, .. } | SchemaNode::AnyOf { items, .. } => {
+            if items.len() > 1 && union_kind(schema, ctx).1 == UnionKind::Xor {
+                return Some(Refusal::Exclusive);
+            }
+            items.iter().find_map(|item| root_refusal(item, ctx))
+        }
+        SchemaNode::AllOf { items, .. } => match items.as_slice() {
+            [only] => root_refusal(only, ctx),
+            _ => absorbing_part(items, ctx).and_then(|index| root_refusal(&items[index], ctx)),
+        },
+        _ => None,
+    }
+}
+
+fn entry_refusal<'a>(
+    value: &Value<'_>,
+    twins: &'a Twins,
+    refusals: &HashMap<String, Refusal>,
+    ctx: ZodCtx<'a>,
+) -> Option<Refusal> {
+    let request = ZodCtx {
+        request: Some(twins),
+        ..ctx
+    };
+    let refused = |name: &String| refusals.get(name).copied();
+    match value {
+        Value::Alias(name) => refused(name),
+        Value::Union(names) => names.iter().find_map(refused),
+        Value::Object(fields) => fields
+            .iter()
+            .filter_map(|(_, name)| refused(name))
+            .find(|refusal| *refusal == Refusal::Recursive),
+        Value::Headers(headers) => headers
+            .iter()
+            .any(|header| reaches_cycle(&header.schema, &ctx))
+            .then_some(Refusal::Recursive),
+        Value::Schema(Shape::Plain(schema, parameter)) => {
+            refusal(schema, if parameter.is_some() { &request } else { &ctx })
+        }
+        Value::Schema(Shape::Response(BodyShape::Schema(schema) | BodyShape::Form(schema))) => {
+            refusal(schema, &ctx)
+        }
+        Value::Schema(Shape::Request(BodyShape::Schema(schema) | BodyShape::Form(schema))) => {
+            refusal(schema, &request)
+        }
+        Value::Schema(_) => None,
+    }
 }
 
 fn entry_to_zod<'a>(
@@ -985,6 +1381,7 @@ fn schema_to_zod(schema: &SchemaNode, ctx: ZodCtx<'_>) -> Result<String> {
             }
             expr
         }
+        SchemaNode::Object { untyped: true, .. } => unknown_expr(ctx.mapping.unknown),
         SchemaNode::Object { .. } => object_to_zod(schema, ObjectStyle::Open, &[], ctx)?,
         SchemaNode::AllOf { items, nullable } => all_of_to_zod(items, *nullable, ctx)?,
         SchemaNode::OneOf { .. } | SchemaNode::AnyOf { .. } => union_to_zod(schema, ctx)?,
@@ -1011,6 +1408,17 @@ fn union_to_zod(schema: &SchemaNode, ctx: ZodCtx<'_>) -> Result<String> {
         return Ok("z.never()".into());
     }
     let (tags, kind) = union_kind(schema, &ctx);
+    if items.len() > 1
+        && let Some(discriminator) = discriminator
+        && every_member_is_tagged(items, &tags, discriminator, &ctx)
+        && let Some(tag) = shared_tag(items, &tags, discriminator, &ctx)
+    {
+        ctx.report(Finding::SharedTag {
+            schema: ctx.component.to_string(),
+            property: discriminator.property_name.clone(),
+            tag,
+        });
+    }
     if kind == UnionKind::OpenStrictUnion && items.iter().any(|item| strictable(item, &ctx)) {
         ctx.report(Finding::OpenUnion(ctx.component.to_string()));
     }
@@ -1409,7 +1817,14 @@ fn catchall_expr(expr: String, additional: String, ctx: &ZodCtx<'_>) -> String {
     }
 }
 
+fn object_name<'s>(name: &'s str, ctx: &ZodCtx<'s>) -> &'s str {
+    ctx.cycles
+        .resolved_schema(name)
+        .map_or(name, |(target, _)| target)
+}
+
 fn extended_ref(name: &str, shape: &str, ctx: ZodCtx<'_>) -> String {
+    let name = object_name(name, &ctx);
     if ctx.mini {
         let base = ctx.component_name(name);
         lazy(format!("z.extend({base}, {shape})"), ctx)
@@ -1419,6 +1834,7 @@ fn extended_ref(name: &str, shape: &str, ctx: ZodCtx<'_>) -> String {
 }
 
 fn chained_strict_ref(name: &str, shape: Option<&str>, ctx: ZodCtx<'_>) -> Option<String> {
+    let name = object_name(name, &ctx);
     let extend = shape
         .map(|shape| format!(".extend({shape})"))
         .unwrap_or_default();
@@ -1536,18 +1952,12 @@ fn union_kind<'s>(schema: &'s SchemaNode, ctx: &ZodCtx<'s>) -> (Vec<MemberTag>, 
         _ => return (Vec::new(), UnionKind::Union),
     };
     let tags = member_tags(items, discriminator.as_ref(), ctx);
-    if let Some(discriminator) = discriminator {
+    if let Some(discriminator) = discriminator
+        && every_member_is_tagged(items, &tags, discriminator, ctx)
+        && shared_tag(items, &tags, discriminator, ctx).is_none()
+    {
         let property = discriminator.property_name.as_str();
-        let discriminable = |(item, tag): (&'s SchemaNode, &MemberTag)| match tag {
-            MemberTag::Free => {
-                object_arm(item, ctx).is_some_and(|arm| arm.discriminates(property, ctx))
-            }
-            MemberTag::Narrow(_) => extendable(item, ctx),
-            MemberTag::Conflict(_) => false,
-        };
-        if items.iter().zip(&tags).all(discriminable) {
-            return (tags, UnionKind::Discriminated(property));
-        }
+        return (tags, UnionKind::Discriminated(property));
     }
     if !exclusive {
         return (tags, UnionKind::Union);
@@ -1560,6 +1970,41 @@ fn union_kind<'s>(schema: &'s SchemaNode, ctx: &ZodCtx<'s>) -> (Vec<MemberTag>, 
         OneOfType::Union => UnionKind::OpenStrictUnion,
     };
     (tags, kind)
+}
+
+fn every_member_is_tagged<'s>(
+    items: &'s [SchemaNode],
+    tags: &[MemberTag],
+    discriminator: &Discriminator,
+    ctx: &ZodCtx<'s>,
+) -> bool {
+    items.iter().zip(tags).all(|(item, tag)| match tag {
+        MemberTag::Free => object_arm(item, ctx)
+            .is_some_and(|arm| arm.discriminates(&discriminator.property_name, ctx)),
+        MemberTag::Narrow(_) => extendable(item, ctx),
+        MemberTag::Conflict(_) => false,
+    })
+}
+
+fn shared_tag<'s>(
+    items: &'s [SchemaNode],
+    tags: &[MemberTag],
+    discriminator: &Discriminator,
+    ctx: &ZodCtx<'s>,
+) -> Option<String> {
+    let mut claimed: HashSet<String> = HashSet::new();
+    items.iter().zip(tags).find_map(|(item, tag)| {
+        let values: HashSet<String> = match tag {
+            MemberTag::Narrow(values) => values.iter().map(EnumValue::literal).collect(),
+            _ => object_arm(item, ctx)
+                .map(|arm| arm.accepted_tags(&discriminator.property_name, ctx))
+                .unwrap_or_default(),
+        };
+        let mut shared: Vec<String> = values.intersection(&claimed).cloned().collect();
+        shared.sort();
+        claimed.extend(values);
+        shared.into_iter().next()
+    })
 }
 
 fn extendable<'s>(item: &'s SchemaNode, ctx: &ZodCtx<'s>) -> bool {
@@ -1606,10 +2051,7 @@ fn strict_ref(
     {
         return strict;
     }
-    let target = ctx
-        .cycles
-        .resolved_schema(name)
-        .map_or(name, |(target, _)| target);
+    let target = object_name(name, &ctx);
     let own = Spread::of(component_shape(target, object, ctx), object);
     strict_spreads(spreads, vec![own], tag, ctx)
 }
@@ -1662,6 +2104,25 @@ impl<'s> ObjectArm<'s> {
                 .is_some_and(|property| matches!(property, SchemaNode::Enum { .. }))
     }
 
+    fn accepted_tags(&self, property: &str, ctx: &ZodCtx<'s>) -> HashSet<String> {
+        let SchemaNode::Object { properties, .. } = self.object else {
+            return HashSet::new();
+        };
+        let Some(SchemaNode::Enum {
+            values, nullable, ..
+        }) = properties
+            .get(property)
+            .and_then(|property| resolve(property, ctx))
+        else {
+            return HashSet::new();
+        };
+        values
+            .iter()
+            .map(EnumValue::literal)
+            .chain(nullable.then(|| "null".to_string()))
+            .collect()
+    }
+
     fn closed(&self) -> bool {
         matches!(
             self.object,
@@ -1680,7 +2141,7 @@ fn object_arm<'s>(item: &'s SchemaNode, ctx: &ZodCtx<'s>) -> Option<ObjectArm<'s
         _ => None,
     };
     resolve(item, ctx)
-        .filter(|object| matches!(object, SchemaNode::Object { .. }))
+        .filter(|object| matches!(object, SchemaNode::Object { untyped: false, .. }))
         .map(|object| ObjectArm { object, via_ref })
 }
 
@@ -1824,7 +2285,7 @@ impl Leaf<'_> {
 
 fn merge_leaves<'s>(part: &'s SchemaNode, ctx: &ZodCtx<'s>) -> Option<Vec<Leaf<'s>>> {
     match part {
-        SchemaNode::Unknown { .. } => Some(Vec::new()),
+        SchemaNode::Unknown { .. } | SchemaNode::Object { untyped: true, .. } => Some(Vec::new()),
         SchemaNode::AllOf {
             items,
             nullable: false,

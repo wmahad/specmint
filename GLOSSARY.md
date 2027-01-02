@@ -84,6 +84,10 @@ _Avoid_: raw response, envelope
 An operation a hook plugin runs on demand: a key helper, a mutation options factory and, with hooks, a `useX` hook. POST, PUT, PATCH and DELETE by default.
 _Avoid_: action, command
 
+**Type guard**:
+A generated `isPet` function that says whether a value passes a schema and narrows the value's type when it does, with its `assertPet` partner, which throws the validation error instead.
+_Avoid_: validator, predicate, checker
+
 **Filter**:
 An `include` or `exclude` entry, `{ type, pattern }`, that picks which operations and schemas every plugin generates.
 _Avoid_: rule, selector, match

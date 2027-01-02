@@ -229,8 +229,10 @@ impl Plugin for MswPlugin {
             declare("createHandlers".to_string(), Slot::Reserved);
             declare("handlers".to_string(), Slot::Reserved);
         }
-        let operation_types = OperationTypes::new(ctx.naming, ctx.spec);
-        let local = TsOptions::from_config(ctx.config)?.local_operation_types(
+        let ts = TsOptions::from_config(ctx.config)?;
+        let operation_types = OperationTypes::new(ctx.naming, ctx.spec)
+            .in_namespace(ts.type_namespace(|| Ok(Vec::new()))?);
+        let local = ts.local_operation_types(
             ctx.naming,
             ctx.spec,
             &operation_types,
@@ -290,7 +292,9 @@ impl Plugin for MswPlugin {
 
     fn generate(&self, ctx: &PluginContext<'_>) -> Result<Vec<OutputFile>> {
         let options = MswOptions::from_config(ctx.config)?;
-        let body = render_msw(ctx, &options)?;
+        let namespace =
+            TsOptions::from_config(ctx.config)?.type_namespace(|| self.declared_names(ctx))?;
+        let body = render_msw(ctx, &options, namespace)?;
         Ok(vec![OutputFile {
             relative_path: PathBuf::from(options.output.path),
             contents: body,
@@ -346,7 +350,11 @@ fn typed_example(literal: &str, asserted: bool, type_name: &str) -> String {
     }
 }
 
-fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
+fn render_msw(
+    ctx: &PluginContext<'_>,
+    msw_cfg: &MswOptions,
+    namespace: Option<String>,
+) -> Result<String> {
     let spec = ctx.spec;
     let naming = ctx.naming;
     let use_faker = msw_cfg.parser == MswParser::Faker;
@@ -362,7 +370,7 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
     let mut factory_imports: IndexSet<String> = IndexSet::new();
     let mut handler_names: Vec<String> = Vec::new();
 
-    let operation_types = OperationTypes::new(naming, spec);
+    let operation_types = OperationTypes::new(naming, spec).in_namespace(namespace);
     if operation_types.iter().next().is_none() {
         return Ok(String::new());
     }
@@ -637,25 +645,30 @@ fn render_msw(ctx: &PluginContext<'_>, msw_cfg: &MswOptions) -> Result<String> {
         &operation_types,
         imported_types.iter().map(String::as_str),
     )?;
-    let imported_types: IndexSet<String> = local
-        .imports(
-            imported_types
-                .iter()
-                .map(|name| (name.as_str(), Slot::Reserved)),
-        )
-        .map(|(name, _)| name)
-        .collect();
+    let used = || {
+        imported_types
+            .iter()
+            .map(|name| (name.as_str(), Slot::Reserved))
+    };
+    let named: IndexSet<String> = local.imports(used()).map(|(name, _)| name).collect();
     out.insert_str(0, &local.source);
 
     let mut header = String::new();
     let _ = writeln!(header, "import {{ delay, http, HttpResponse }} from 'msw';");
     let _ = writeln!(header, "import type {{ HttpHandler }} from 'msw';");
-    if !imported_types.is_empty() {
+    if !named.is_empty() {
         let _ = writeln!(header, "import type {{");
-        for name in &imported_types {
+        for name in &named {
             let _ = writeln!(header, "  {name},");
         }
         let _ = writeln!(header, "}} from {};", quote(&types_file));
+    }
+    if let Some(namespace) = local.namespace(used()) {
+        let _ = writeln!(
+            header,
+            "import type * as {namespace} from {};",
+            quote(&types_file)
+        );
     }
     if !factory_imports.is_empty() {
         let _ = writeln!(header, "import {{");

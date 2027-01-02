@@ -674,8 +674,9 @@ impl Plugin for ClientPlugin {
                 .into_iter()
                 .map(|name| Declaration::new(barrel.clone(), name, Slot::Reserved)),
         );
-        let operation_types = OperationTypes::new(ctx.naming, ctx.spec);
         let ts = TsOptions::from_config(ctx.config)?;
+        let operation_types = OperationTypes::new(ctx.naming, ctx.spec)
+            .in_namespace(ts.type_namespace(|| Ok(Vec::new()))?);
         let validation = Validation::new(ctx, &options, &operation_types)?;
         for (index, types) in generated_operations(&operation_types) {
             let name = names.declared(ctx.naming, index, &types.operation().operation_id);
@@ -817,7 +818,8 @@ impl Plugin for ClientPlugin {
         let ts = TsOptions::from_config(ctx.config)?;
         let ts_file = ts.output.path.clone();
         let names = options.function_names()?;
-        let operation_types = OperationTypes::new(ctx.naming, ctx.spec);
+        let operation_types = OperationTypes::new(ctx.naming, ctx.spec)
+            .in_namespace(ts.type_namespace(|| self.declared_names(ctx))?);
         let validation = Validation::new(ctx, &options, &operation_types)?;
         for (position, types) in generated_operations(&operation_types) {
             let name = names.declared(ctx.naming, position, &types.operation().operation_id);
@@ -1633,6 +1635,13 @@ fn render_operation(types: &OperationTypeNames<'_>, render: &OperationRender<'_>
             out,
             "import type {{ {} }} from {};",
             Vec::from_iter(type_imports).join(", "),
+            quote(render.ts_file)
+        );
+    }
+    if let Some(namespace) = render.local.namespace(file_types(types)) {
+        let _ = writeln!(
+            out,
+            "import type * as {namespace} from {};",
             quote(render.ts_file)
         );
     }

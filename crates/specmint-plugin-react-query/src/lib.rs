@@ -15,6 +15,7 @@ use specmint_hooks::{
     MethodGroupSetting, QueryVariant, SuspenseSetting, check_return_type,
 };
 use specmint_plugin_client::ClientOptions;
+use specmint_plugin_ts::TsOptions;
 
 pub struct ReactQueryPlugin;
 
@@ -169,17 +170,20 @@ impl Plugin for ReactQueryPlugin {
 
     fn declared_names(&self, ctx: &PluginContext<'_>) -> Result<Vec<Declaration>> {
         let options = ReactQueryOptions::from_config(ctx.config)?;
-        HookCore::new(ctx, options.settings()?)?.declarations(&reserved(), options.hooks)
+        let namespace = TsOptions::from_config(ctx.config)?.type_namespace(|| Ok(Vec::new()))?;
+        HookCore::new(ctx, options.settings()?, namespace)?.declarations(&reserved(), options.hooks)
     }
 
     fn warnings(&self, ctx: &PluginContext<'_>, _selected: &[&str]) -> Result<Vec<String>> {
         let options = ReactQueryOptions::from_config(ctx.config)?;
-        Ok(HookCore::new(ctx, options.settings()?)?.warnings(options.hooks))
+        Ok(HookCore::new(ctx, options.settings()?, None)?.warnings(options.hooks))
     }
 
     fn generate(&self, ctx: &PluginContext<'_>) -> Result<Vec<OutputFile>> {
         let options = ReactQueryOptions::from_config(ctx.config)?;
-        let core = HookCore::new(ctx, options.settings()?)?;
+        let namespace =
+            TsOptions::from_config(ctx.config)?.type_namespace(|| self.declared_names(ctx))?;
+        let core = HookCore::new(ctx, options.settings()?, namespace)?;
         let output = &ctx.config.output;
         let mut files = Vec::new();
         for operation in core.operations()? {
@@ -316,6 +320,9 @@ impl Render<'_, '_, '_> {
         }
         if let Some((name, _)) = self.operation.value_import() {
             let _ = writeln!(out, "import {{ {name} }} from {ts_file};");
+        }
+        if let Some(import) = self.operation.namespace_import() {
+            let _ = writeln!(out, "{import} from {ts_file};");
         }
         let _ = writeln!(out, "import {{ {} }} from {library};", values.join(", "));
         let _ = writeln!(

@@ -280,20 +280,25 @@ fn inline_operation_types_are_written_where_factories_handlers_and_the_client_us
     );
     assert!(!types.contains("CreatePet"), "{types}");
     assert!(
-        factories.contains("\ntype CreatePetStatus201 = Pet;")
+        factories.contains("\ntype CreatePetStatus201 = types.Pet;")
             && factories.contains("\ntype CreatePetBody = {"),
         "{factories}"
     );
     assert!(
-        handlers.contains("\ntype CreatePetStatus201 = Pet;") && handlers.contains("  Pet,\n"),
+        handlers.contains("\ntype CreatePetStatus201 = types.Pet;"),
         "{handlers}"
     );
     assert!(
-        client
-            .contains("import type { Pet, AccountTypeEnumKey, AdditivesEnumKey } from '../types';")
-            && client.contains("\ntype CreatePetOptions = {")
+        client.contains("\ntype CreatePetOptions = {")
             && client.contains("\ntype CreatePetResponses = {"),
         "{client}"
     );
-    assert_imports_resolve(&files, &["factories.ts", "handlers.ts"]);
+    for (file, import) in [
+        (factories, "import type * as types from './types';"),
+        (handlers, "import type * as types from './types';"),
+        (client, "import type * as types from '../types';"),
+    ] {
+        assert!(file.contains(import), "{file}");
+        assert!(!file.contains("} from './types'") && !file.contains("} from '../types'"));
+    }
 }

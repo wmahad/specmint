@@ -50,6 +50,9 @@ pub fn config_schema() -> serde_json::Value {
 fn without_null(schema: &mut serde_json::Value) {
     match schema {
         serde_json::Value::Object(map) => {
+            if map.get("default") == Some(&serde_json::Value::Null) {
+                map.shift_remove("default");
+            }
             if let Some(serde_json::Value::Array(types)) = map.get_mut("type") {
                 types.retain(|t| t != "null");
                 if let [only] = types.as_slice() {
