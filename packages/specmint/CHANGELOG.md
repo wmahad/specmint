@@ -1,5 +1,63 @@
 # specmint
 
+## 0.5.0
+
+### Minor Changes
+
+- 00f2392: The factory of an `allOf` of numbers, strings, booleans, enums or arrays returns one value that fits every member, instead of an object. When the members exclude each other, such as a `uuid` with an `email`, the value fits the first member and the run prints a warning.
+  
+  Also fixed:
+  
+  - The factory of an array that contains itself, such as `Tree: Tree[]`, returns `[]` instead of overflowing the stack.
+  - Two `multipleOf` steps with decimals are merged: 0.2 beside 0.3 is `multipleOf: 0.6`.
+- 0e23edd: With `plugins.ts.operations: "inline"`, generated files import schema types through a namespace, `import type * as types from '../types'`, and write `types.Pet`. Schemas named like something those files use, such as `Options`, `Error` or `HttpResponse`, no longer break them.
+  
+  **Update your imports:** schemas that got a `_2` suffix only because of such a name go back to the spec's name. `Blob` and `Record` keep the suffix. Output with the default `operations` is unchanged.
+- 7a71d26: Output paths:
+  
+  - A plugin's `output.path` can be absolute. Imports and barrels are the ones the same relative path gives.
+  - Two plugins that write the same file are now a config error, also when the paths differ only in upper and lower case, and also when `--plugins` or `--mode` leaves one of them out. Before, the later file could replace the other.
+  - A `ts`, `zod`, `faker` or `msw` path that does not end in `.ts` or `.mts` is now a config error.
+  - Imports of `.mts` files resolve with every `output.extension`, and a root barrel re-exports them.
+  - Paths that leave the output folder are written in their shortest form, `'../shared/types'` instead of `'./../shared/types'`.
+- 9f1e76f: The zod plugin takes three of kubb v5's options:
+  
+  - `mini: true` writes Zod Mini schemas and imports `zod/mini`.
+  - `compile: true`, or `{ strict: true }`, wraps schemas in `z.compile(...)` (Zod 4.5). Schemas Zod cannot compile are left as they are and named in a warning.
+  - `typeGuards: true`, or `{ is, assert }`, writes `isPet` and `assertPet` beside each schema (Zod 4.6).
+  
+  Fixes, with or without these options:
+  
+  - An `allOf` member without a type, such as `{ minimum: 1 }` or `{ description }`, no longer makes zod reject every value: its limits are written into the type beside it. A limit that cannot be written there is a note.
+  - `null` is allowed in an `allOf` only when every typed member allows it, or with `nullable: true` beside it.
+  - A schema with no type or properties, typed `unknown`, is `z.unknown()` instead of an object.
+  - A discriminated union whose members share a tag is a plain union with a warning. It threw on every parse.
+  - Deeply nested inline schemas no longer take exponentially long to generate.
+  - In a root barrel, the client runtime's functions win over a type guard or factory of the same name, with a warning.
+
+### Patch Changes
+
+- 8bc6a66: Limits written on a schema are kept or reported:
+  
+  - zod schemas check `multipleOf`, as in `z.int().multipleOf(3)`. They ignored it before, so values that break it are now rejected. Factories keep to it for integers mapped to `bigint` too.
+  - An integer with a fractional limit (`minimum: 2.5`) or one beyond 64 bits (`maximum: 18446744073709551615`, common on `uint64`) is typed `number` instead of `unknown`, and its zod schema accepts integers again.
+  - In a spec that uses 3.1 type lists, `type: [string, integer]` beside an `allOf` that only describes or limits is `string | number` instead of `unknown`.
+  - New notes for limits no value satisfies together (`minLength: 5` with `maxLength: 2`), for a limit beside `oneOf` or `anyOf`, which generated code does not check, and for array items that are nullable through an `allOf` with a member that has no type.
+- 50925ed: A union keeps the `null` its schema allows:
+  
+  - `properties` beside a `oneOf` or `anyOf`, with no `type`, no longer drop the `null` of a nullable member from types and zod schemas.
+  - A union with a `discriminator` and a nullable member has `| null` in its type, as its zod schema already did. That zod schema now checks the member's tag too, where it accepted any value, unless the member is recursive, and its factory type-checks.
+  - `properties` beside a `oneOf` or `anyOf` no longer apply to members that are not objects: `oneOf: [integer, Pet]` is `number | (Pet & { ... })`, also when the members are unions themselves, and its factory returns values its zod schema accepts. As in any other `oneOf`, the object members are strict in zod, so they now reject keys they do not declare.
+  - A new note when a `type` beside a union rules out the `null` a member allows, which the generated code accepts.
+- 72033d4: Types, zod schemas and factories agree on schemas that mix types with keywords for objects:
+  
+  - `allOf: [Pet, { required: [name] }]` makes `name` required, where zod accepted a missing one.
+  - A string, number, enum or array beside `{ required }` or `{ additionalProperties }` in an `allOf` keeps its own type and schema, where zod rejected every value.
+  - A written `type` wins over keywords for another type: `{ type: string, required: [a] }` and `{ type: integer, minLength: 2 }` are `string` and `number` instead of `unknown`.
+  - When a required property leads back to its own `allOf`, `required` is checked only some levels deep, and a note says so.
+  
+  Generating no longer takes exponentially long when an `allOf` or `oneOf` reaches the same schema by more than one path, and a recursive union that refers to itself through an alias no longer crashes the zod plugin.
+
 ## 0.4.1
 
 ### Patch Changes
