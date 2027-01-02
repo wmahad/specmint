@@ -29,7 +29,7 @@ Done when every comment has one category.
 - **Decision record**: move it into an ADR under `docs/adr/` with the `domain-modeling` skill, grouped with records about the same choice, then delete it. In a test, a reason for an expected value moves into that assert's message instead.
 - **Tool text**: move it into the tool's own attribute (`#[arg(help = ...)]`), then delete the comment.
 
-When a name no longer says what its code does once the comment is gone, rename it. Doc comments that users see (napi JSDoc, hover docs on config types, notes in an example config) are comments too: what they say belongs in the README. Done when no comment is left, each excuse has an issue, and each decision record has an ADR or assert message.
+When a name no longer says what its code does once the comment is gone, rename it. Doc comments that users see (napi JSDoc, hover docs on config types, notes in an example config) are comments too: what they say belongs in `docs/`. Done when no comment is left, each excuse has an issue, and each decision record has an ADR or assert message.
 
 ## 4. Ratchet
 

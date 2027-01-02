@@ -13,3 +13,7 @@ The five default triage labels: `needs-triage`, `needs-info`, `ready-for-agent`,
 ### Domain docs
 
 Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root, created as needed. See `docs/agents/domain.md`.
+
+## User docs
+
+Options are documented in `docs/`, not in `README.md`: one table row, plus a short example when the row isn't enough. Edge cases belong in the run's warnings or an ADR. `README.md` stays around 80 lines.
