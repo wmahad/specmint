@@ -1,4 +1,5 @@
 mod custom_options;
+mod file;
 mod infinite;
 mod keys;
 mod page_type;
@@ -23,6 +24,7 @@ use specmint_plugin_ts::{
 
 use custom_options::CUSTOM_OPTIONS;
 pub use custom_options::{CustomHook, CustomOptions, HOOK_OPTIONS};
+pub use file::{CLIENT_CONFIG, HookFile, HookOptionsTypes};
 use infinite::PagingInput;
 pub use infinite::{Infinite, InfiniteOptions, InfiniteSetting, Paging, ParamPath};
 pub use keys::{KeyEntry, KeyFormat, KeyOptions, KeyPrefix, KeyPreset, not_null};

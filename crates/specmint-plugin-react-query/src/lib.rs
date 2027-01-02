@@ -7,13 +7,13 @@ use serde::Deserialize;
 use specmint::barrel::BarrelFolder;
 use specmint::config::{Config, PluginOutput};
 use specmint::error::Result;
-use specmint::naming::{Declaration, quote};
+use specmint::naming::Declaration;
 use specmint::plugin::{OutputFile, Plugin, PluginContext};
-use specmint::write::{StarterFile, import_between};
+use specmint::write::StarterFile;
 use specmint_hooks::{
-    CustomHook, CustomOptions, HOOK_OPTIONS, HookCore, HookKind, HookOperation, HookReturnType,
-    HookSettings, InfiniteSetting, KeyOptions, MethodGroupSetting, QueryVariant, SuspenseSetting,
-    check_return_type,
+    CLIENT_CONFIG, CustomOptions, HookCore, HookFile, HookKind, HookOperation, HookOptionsTypes,
+    HookReturnType, HookSettings, InfiniteSetting, KeyOptions, MethodGroupSetting, QueryVariant,
+    SuspenseSetting, check_return_type,
 };
 use specmint_plugin_client::ClientOptions;
 use specmint_plugin_ts::TsOptions;
@@ -67,8 +67,6 @@ const LOCALS: [&str; 11] = [
 ];
 
 const TYPE_PARAMETERS: [&str; 3] = ["TData", "TQueryKey", "TContext"];
-
-const CLIENT_CONFIG: &str = "Omit<Options<Record<never, never>>, 'throwOnError' | 'contentType'>";
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -203,64 +201,32 @@ impl Plugin for ReactQueryPlugin {
         let namespace =
             TsOptions::from_config(ctx.config)?.type_namespace(|| self.declared_names(ctx))?;
         let core = HookCore::new(ctx, options.settings()?, namespace)?;
-        let output = &ctx.config.output;
-        let mut files = Vec::new();
-        let operations = core.operations()?;
-        let hook_options = core.settings.file(&format!("{HOOK_OPTIONS}.ts"));
-        let custom = core
-            .settings
-            .custom_options
-            .as_ref()
-            .filter(|_| options.hooks);
-        for operation in &operations {
-            let file = core.settings.file(&format!("{}.ts", operation.names.file));
-            let client_file = core
-                .client
-                .file(&format!("{}.ts", operation.client_function));
-            let render = Render {
-                operation,
-                hooks: options.hooks,
-                runtime: core.client.runtime_import(output, &file),
-                client: import_between(output, &file, &client_file),
-                ts_file: import_between(output, &file, &core.ts_file),
-                custom: custom.map(|hook| CustomImport {
-                    hook,
-                    from: hook.import(output),
-                    hook_options: import_between(output, &file, &hook_options),
-                }),
-            };
-            files.push(OutputFile {
-                relative_path: PathBuf::from(file),
-                contents: render.file(),
-            });
-        }
-        if custom.is_some() {
-            files.push(OutputFile {
-                contents: hook_options_file(&operations, |operation| {
-                    let file = core.settings.file(&format!("{}.ts", operation.names.file));
-                    import_between(output, &hook_options, &file)
-                }),
-                relative_path: PathBuf::from(hook_options),
-            });
-        }
-        Ok(files)
+        core.files(
+            &ctx.config.output,
+            options.hooks,
+            &HOOK_OPTIONS_TYPES,
+            |operation, file| {
+                Render {
+                    operation,
+                    file,
+                    hooks: options.hooks,
+                }
+                .contents()
+            },
+        )
     }
 }
 
 struct Render<'r, 't, 'a> {
     operation: &'r HookOperation<'t, 'a>,
+    file: &'r HookFile<'r>,
     hooks: bool,
-    runtime: String,
-    client: String,
-    ts_file: String,
-    custom: Option<CustomImport<'r>>,
 }
 
-struct CustomImport<'r> {
-    hook: &'r CustomHook,
-    from: String,
-    hook_options: String,
-}
+const HOOK_OPTIONS_TYPES: HookOptionsTypes = HookOptionsTypes {
+    query: QUERY_HOOK_OPTIONS,
+    mutation: MUTATION_HOOK_OPTIONS,
+};
 
 const QUERY_HOOK_OPTIONS: &str = "type QueryHookOptions<THook> = THook extends (options: never, hookOptions?: { query?: infer TOptions }) => unknown
   ? Omit<NonNullable<TOptions>, 'client' | 'queryKey' | 'select'>
@@ -271,53 +237,6 @@ const MUTATION_HOOK_OPTIONS: &str = "type MutationHookOptions<THook> = THook ext
   ? Omit<NonNullable<TOptions>, 'client' | 'mutationKey'>
   : never;
 ";
-
-fn hook_options_file(
-    operations: &[HookOperation<'_, '_>],
-    import: impl Fn(&HookOperation<'_, '_>) -> String,
-) -> String {
-    let mut out = String::new();
-    let mut entries = String::new();
-    for operation in operations {
-        let (hooks, helper) = match operation.kind {
-            HookKind::Query => (
-                operation
-                    .variants(true)
-                    .into_iter()
-                    .map(|variant| operation.names.query(variant).hook.as_str())
-                    .collect(),
-                "QueryHookOptions",
-            ),
-            HookKind::Mutation => (
-                vec![operation.names.mutation.hook.as_str()],
-                "MutationHookOptions",
-            ),
-        };
-        let _ = writeln!(
-            out,
-            "import type {{ {} }} from {};",
-            hooks.join(", "),
-            quote(&import(operation))
-        );
-        for hook in hooks {
-            let _ = writeln!(entries, "  {hook}: {helper}<typeof {hook}>;");
-        }
-    }
-    for (kind, helper) in [
-        (HookKind::Query, QUERY_HOOK_OPTIONS),
-        (HookKind::Mutation, MUTATION_HOOK_OPTIONS),
-    ] {
-        if operations.iter().any(|operation| operation.kind == kind) {
-            out.push('\n');
-            out.push_str(helper);
-        }
-    }
-    if !out.is_empty() {
-        out.push('\n');
-    }
-    let _ = writeln!(out, "export type {HOOK_OPTIONS} = {{\n{entries}}};");
-    out
-}
 
 struct Hook {
     function: &'static str,
@@ -390,65 +309,13 @@ impl Render<'_, '_, '_> {
         (types, values)
     }
 
-    fn file(&self) -> String {
+    fn contents(&self) -> String {
         let (types, values) = self.imports();
-        let library = quote(&self.operation.import_path);
-        let runtime = quote(&self.runtime);
-        let client = quote(&self.client);
-        let mut out = String::new();
-        if !types.is_empty() {
-            let _ = writeln!(
-                out,
-                "import type {{ {} }} from {library};",
-                types.join(", ")
-            );
-        }
-        let _ = writeln!(
-            out,
-            "import type {{ {} }} from {runtime};",
-            self.operation.client_types().join(", ")
+        let mut out = self.file.imports(
+            self.operation,
+            &types,
+            &format!("{{ {} }}", values.join(", ")),
         );
-        let ts_file = quote(&self.ts_file);
-        let type_imports: Vec<String> = self
-            .operation
-            .type_imports()
-            .into_iter()
-            .map(|(name, _)| name)
-            .collect();
-        if !type_imports.is_empty() {
-            let _ = writeln!(
-                out,
-                "import type {{ {} }} from {ts_file};",
-                type_imports.join(", ")
-            );
-        }
-        if let Some((name, _)) = self.operation.value_import() {
-            let _ = writeln!(out, "import {{ {name} }} from {ts_file};");
-        }
-        if let Some(import) = self.operation.namespace_import() {
-            let _ = writeln!(out, "{import} from {ts_file};");
-        }
-        let _ = writeln!(out, "import {{ {} }} from {library};", values.join(", "));
-        let _ = writeln!(
-            out,
-            "import {{ {} }} from {client};",
-            self.operation.client_function
-        );
-        if let Some(custom) = &self.custom {
-            let _ = writeln!(
-                out,
-                "import type {{ {HOOK_OPTIONS} }} from {};",
-                quote(&custom.hook_options)
-            );
-            let _ = writeln!(
-                out,
-                "import {{ {} }} from {};",
-                custom.hook.name,
-                quote(&custom.from)
-            );
-        }
-        out.push('\n');
-        out.push_str(&self.operation.local_types.source);
         match self.operation.kind {
             HookKind::Query => {
                 out.push_str(self.operation.key_helper());
@@ -464,21 +331,6 @@ impl Render<'_, '_, '_> {
             HookKind::Mutation => self.mutation(&mut out),
         }
         out
-    }
-
-    fn custom_options(&self, out: &mut String, hook: &str) -> &'static str {
-        let Some(custom) = &self.custom else {
-            return "";
-        };
-        let _ = writeln!(
-            out,
-            "  const customOptions: {HOOK_OPTIONS}[{}] | undefined = {};",
-            quote(hook),
-            custom
-                .hook
-                .call(hook, &self.operation.operation().operation_id)
-        );
-        "...customOptions, "
     }
 
     fn query(&self, out: &mut String, variant: QueryVariant) {
@@ -546,7 +398,7 @@ impl Render<'_, '_, '_> {
             "  const factory = {}<TData, TQueryKey>({{ ...config, ...options }});",
             names.options
         );
-        let custom = self.custom_options(out, &names.hook);
+        let custom = self.file.custom_options(out, operation, &names.hook);
         out.push_str(
             "  const queryKey = (queryConfig.queryKey ?? factory.queryKey) as TQueryKey;\n",
         );
@@ -591,8 +443,8 @@ impl Render<'_, '_, '_> {
         out.push_str(
             "  const { mutation: { client: queryClient, ...mutationConfig } = {}, client: config } = hookOptions;\n",
         );
-        let custom = self.custom_options(out, &names.hook);
-        let cast = if self.custom.is_some() {
+        let custom = self.file.custom_options(out, operation, &names.hook);
+        let cast = if self.file.has_custom_options() {
             format!(" as UseMutationOptions<{data}, {error}, {variables}, TContext>")
         } else {
             String::new()
