@@ -57,6 +57,11 @@ fn an_integer_keeps_its_type_whatever_numbers_limit_it() {
         ("multipleOf: 0.5", ""),
         ("multipleOf: 1.5", "multipleOf: 3"),
         ("multipleOf: 0.3", "multipleOf: 3"),
+        ("multipleOf: 0.3333333333333333", ""),
+        ("multipleOf: 1.23456789", "multipleOf: 123456789"),
+        ("multipleOf: 0.000000015", "multipleOf: 3"),
+        ("multipleOf: 1.00001", "multipleOf: 100001"),
+        ("minimum: 1e20", "minimum: 9223372036854775807"),
     ] {
         let (written, whole) = (
             format!("{{ type: integer, {written} }}"),
@@ -264,5 +269,71 @@ fn a_type_that_rules_out_the_null_of_a_union_member_is_a_note() {
                 .collect();
             assert_eq!(notes(&schema), expected, "{schema}");
         }
+    }
+}
+
+#[test]
+fn a_const_beside_a_type_list_still_decides_the_type() {
+    let (schemas, notes) = read(&[
+        (
+            "One",
+            "{ type: [string, integer], allOf: [ { const: 1 } ] }",
+        ),
+        ("Alone", "{ allOf: [ { const: 1 } ] }"),
+    ]);
+    assert_eq!(schemas["One"], schemas["Alone"]);
+    assert_eq!(notes, []);
+}
+
+#[test]
+fn limits_only_null_or_another_type_satisfies_are_not_called_impossible() {
+    let only_null = "only `null` satisfies `minLength` and `maxLength` together";
+    for schema in [
+        "{ type: string, nullable: true, minLength: 5, maxLength: 2 }",
+        "{ type: [string, 'null'], minLength: 5, maxLength: 2 }",
+        "{ nullable: true, allOf: [ { type: string, minLength: 5 }, { maxLength: 2 } ] }",
+    ] {
+        assert_eq!(
+            notes(schema),
+            [("S".to_string(), only_null.to_string())],
+            "{schema}"
+        );
+    }
+    for schema in [
+        "{ type: [string, integer], minLength: 5, maxLength: 2 }",
+        "{ type: [string, integer], minLength: 5, allOf: [ { maxLength: 2 } ] }",
+        "{ type: number, multipleOf: 0.0000001, minimum: 123456789, exclusiveMinimum: true, maximum: 123456789.0000004 }",
+        "{ type: integer, minimum: 10000000000000000, exclusiveMinimum: true, maximum: 10000000000000010 }",
+    ] {
+        assert_eq!(notes(schema), [], "{schema}");
+    }
+}
+
+#[test]
+fn a_limit_beside_a_union_of_values_or_unions_counts_only_their_types() {
+    let limits = "minimum: 3, multipleOf: 2, minLength: 2, pattern: a, minItems: 1";
+    let text: &[&str] = &["minLength", "pattern"];
+    let number: &[&str] = &["minimum", "multipleOf"];
+    for (member, applying) in [
+        ("{ type: string, enum: [a, b] }", text),
+        ("{ type: integer, enum: [1, 2] }", number),
+        ("{ const: 3 }", number),
+        (
+            "{ oneOf: [ { type: boolean }, { $ref: '#/components/schemas/Pet' } ] }",
+            &[],
+        ),
+        ("{ anyOf: [ { type: boolean }, { type: string } ] }", text),
+        (
+            "{ oneOf: [ { type: boolean }, { $ref: '#/components/schemas/S' } ] }",
+            &[],
+        ),
+    ] {
+        let found: Vec<String> = notes(&format!(
+            "{{ {limits}, oneOf: [ {member}, {{ type: boolean }} ] }}"
+        ))
+        .into_iter()
+        .map(|(_, message)| message.split('`').nth(1).unwrap().to_string())
+        .collect();
+        assert_eq!(found, applying, "{member}");
     }
 }

@@ -576,10 +576,7 @@ fn nullable_items_message(items: &Value, keyword: &str) -> String {
     } else if lists("enum", Value::Null) {
         ("list `null` in their `enum`".to_string(), instead)
     } else if items.get("allOf").is_some() {
-        (
-            "allow `null` through every `allOf` member".to_string(),
-            instead,
-        )
+        ("allow `null` through their `allOf`".to_string(), instead)
     } else {
         let union = if items.get("oneOf").is_some() {
             "oneOf"

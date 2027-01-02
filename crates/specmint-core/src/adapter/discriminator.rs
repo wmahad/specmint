@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use indexmap::IndexMap;
 
 use crate::adapter::model::*;
@@ -22,22 +24,24 @@ impl MemberTag {
 }
 
 pub fn object_allows_null(schema: &SchemaNode, schemas: &SchemaMap) -> bool {
-    allows_null_within(schema, schemas, &mut Vec::new())
+    allows_null_within(schema, schemas, &mut HashMap::new())
 }
 
 fn allows_null_within<'s>(
     schema: &'s SchemaNode,
     schemas: &'s SchemaMap,
-    seen: &mut Vec<&'s str>,
+    known: &mut HashMap<&'s str, bool>,
 ) -> bool {
     match schema {
-        SchemaNode::Ref { name } if seen.contains(&name.as_str()) => false,
         SchemaNode::Ref { name } => {
-            seen.push(name);
+            if let Some(allows) = known.get(name.as_str()) {
+                return *allows;
+            }
+            known.insert(name, false);
             let allows = schemas
                 .get(name)
-                .is_some_and(|target| allows_null_within(target, schemas, seen));
-            seen.pop();
+                .is_some_and(|target| allows_null_within(target, schemas, known));
+            known.insert(name, allows);
             allows
         }
         SchemaNode::Object { nullable, .. } => *nullable,
@@ -46,7 +50,7 @@ fn allows_null_within<'s>(
                 || (!items.is_empty()
                     && items
                         .iter()
-                        .all(|item| allows_null_within(item, schemas, seen)))
+                        .all(|item| allows_null_within(item, schemas, known)))
         }
         _ => false,
     }

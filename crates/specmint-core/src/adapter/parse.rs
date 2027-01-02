@@ -6,7 +6,9 @@ use openapiv3::{
 };
 use serde_json::{Map, Value};
 
-use crate::adapter::all_of::{Folded, fold_all_of_constraints, integer_step, only_constrains};
+use crate::adapter::all_of::{
+    Folded, TYPE_LIST_MARK, fold_all_of_constraints, only_constrains, write_whole_limits,
+};
 use crate::adapter::discriminator::{Inheritance, narrow_inherited_children};
 use crate::adapter::model::*;
 use crate::adapter::reuse::ComponentShapes;
@@ -521,50 +523,7 @@ fn rewrite_to_3_0(schema: &mut Map<String, Value>) {
     rewrite_const_to_enum(schema);
     rewrite_type_list(schema);
     rewrite_numeric_exclusive_bounds(schema);
-    rewrite_integer_limits(schema);
-}
-
-fn rewrite_integer_limits(schema: &mut Map<String, Value>) {
-    if schema.get("type").is_none_or(|kind| kind != "integer") {
-        return;
-    }
-    for (limit, exclusive, round, outermost) in [
-        (
-            "minimum",
-            "exclusiveMinimum",
-            f64::ceil as fn(f64) -> f64,
-            i64::MIN,
-        ),
-        ("maximum", "exclusiveMaximum", f64::floor, i64::MAX),
-    ] {
-        let Some(bound) = schema
-            .get(limit)
-            .filter(|bound| !bound.is_i64())
-            .and_then(Value::as_f64)
-        else {
-            continue;
-        };
-        let whole = round(bound);
-        if whole != bound {
-            schema.shift_remove(exclusive);
-        }
-        if whole as i64 == outermost {
-            schema.shift_remove(limit);
-            schema.shift_remove(exclusive);
-        } else {
-            schema.insert(limit.into(), Value::from(whole as i64));
-        }
-    }
-    let step = schema
-        .get("multipleOf")
-        .filter(|step| !step.is_i64())
-        .and_then(Value::as_f64);
-    if let Some(step) = step {
-        match integer_step(step) {
-            Some(step) => schema.insert("multipleOf".into(), Value::from(step)),
-            None => schema.shift_remove("multipleOf"),
-        };
-    }
+    write_whole_limits(schema);
 }
 
 fn rewrite_const_to_enum(schema: &mut Map<String, Value>) {
@@ -658,6 +617,7 @@ fn rewrite_type_list(schema: &mut Map<String, Value>) {
     }
     let members = members.into_iter().map(Value::Object).collect();
     schema.insert("anyOf".into(), Value::Array(members));
+    schema.insert(TYPE_LIST_MARK.into(), Value::Bool(true));
 }
 
 fn keyword_types(keyword: &str, value: &Value) -> &'static [&'static str] {

@@ -37,6 +37,7 @@ const cases: [name: string, schema: string, type: string, accepted: Name[]][] = 
   ["TaggedAnyOf", `{ anyOf: ${pets}, ${tagged("A")} }`, '(A & { kind: "a" }) | (B & { kind: "b" }) | null', ["null", "a", "b", "ax", "bx"]],
   ["TaggedOpen", `{ oneOf: [ ${ref("Open")}, ${ref("B")} ], ${tagged("Open")} }`, '(Open & { kind: "a" }) | (B & { kind: "b" }) | null', ["null", "a", "b", "ax"]],
   ["TaggedProperties", `{ ${named}, oneOf: ${pets}, ${tagged("A")} }`, '((A & { kind: "a" }) | (B & { kind: "b" })) & { x: string } | null', ["null", "ax", "bx"]],
+  ["PropertiesTwice", `{ ${named}, oneOf: [ { allOf: [ ${ref("A")}, ${ref("A")} ] }, ${ref("B")} ] }`, "(A | B) & { x: string } | null", ["null", "ax", "bx"]],
   ["Scalars", `{ ${named}, oneOf: [ { type: integer }, { type: boolean } ] }`, "number | boolean", ["number", "boolean"]],
   ["Mixed", `{ ${named}, oneOf: [ { type: integer }, ${ref("B")} ] }`, "number | (B & { x: string })", ["number", "ax", "bx"]],
   ["MixedNull", `{ ${named}, anyOf: [ { type: integer }, ${ref("A")} ] }`, "number | (A & { x: string }) | null", ["null", "number", "ax", "bx"]],
