@@ -1079,9 +1079,20 @@ test("object page params type-check wherever an infinite query is written, for e
     unionAndObject: { allOf: [ref("Union"), ref("K")] },
     textAndEnum: { allOf: [ref("Text"), ref("Level")] },
   };
-  const operations = Object.entries(shapes).flatMap(([from, parameter]) =>
-    Object.entries(shapes).map(([to, next]) => [`${from}Into_${to}`, parameter, next] as const),
-  );
+  const mapOf = (additionalProperties: object) => ({ type: "object", additionalProperties });
+  const onlyNull = { allOf: [object({ j: text }), { allOf: [{ type: "string", nullable: true }, ref("Two")] }], nullable: true };
+  const mixedMap = { allOf: [{ oneOf: [{ type: "integer", enum: [1, 2] }, map] }, map], nullable: true };
+  const operations = [
+    ...Object.entries(shapes).flatMap(([from, parameter]) =>
+      Object.entries(shapes).map(([to, next]) => [`${from}Into_${to}`, parameter, next] as const),
+    ),
+    ["onlyNull", onlyNull, onlyNull] as const,
+    ["mapOfKIntoMapField", object({ a: map }), mapOf(object({ k: text }))] as const,
+    ["mapOfCatIntoTree", { oneOf: [{ allOf: [ref("Tree"), object({ k: text })] }, mapOf(object({ k: text }))] }, mapOf(ref("Cat"))] as const,
+    ["mixedMapIntoK", object({ k: text }), mixedMap] as const,
+    ["mapAndOtherKIntoK", object({ k: object({ j: text }) }), { allOf: [ref("Map"), object({ k: { type: "integer" } })] }] as const,
+    ["partsIntoWhole", object({ a: { allOf: [ref("K"), ref("J")] } }), object({ a: object({ j: text }) })] as const,
+  ];
   writeFileSync(
     path.join(dir, "objects.json"),
     JSON.stringify({
@@ -1104,6 +1115,9 @@ test("object page params type-check wherever an infinite query is written, for e
           K: object({ k: text }),
           J: object({ j: text }),
           Map: map,
+          Two: { type: "integer", enum: [1, 2] },
+          Tree: object({ left: ref("Tree"), right: ref("Tree") }),
+          Cat: object({ name: text }),
           Union: { nullable: true, oneOf: [text, { type: "integer" }] },
           Text: { type: "string", nullable: true },
           Level: { type: "string", nullable: true, enum: ["a", "b", null] },
@@ -1129,6 +1143,10 @@ test("object page params type-check wherever an infinite query is written, for e
   for (const [root, ids] of written) {
     for (const shape of Object.keys(shapes)) assert.ok(ids.includes(`${shape}Into_${shape}`), `${root} writes no ${shape}Into_${shape}`);
     assert.ok(!ids.includes("kInto_j"), `${root} writes kInto_j`);
+    for (const id of ["onlyNull", "mixedMapIntoK", "mapAndOtherKIntoK"]) assert.ok(!ids.includes(id), `${root} writes ${id}`);
+    for (const id of ["mapOfKIntoMapField", "mapOfCatIntoTree", "partsIntoWhole"]) {
+      assert.equal(ids.includes(id), !root.startsWith("objects-undefined"), `${root} ${id}`);
+    }
   }
   assert.ok(written.get("objects-questionToken-type")?.includes("mapInto_k"));
   assert.ok(written.get("objects-questionToken-type")?.includes("kInto_map"));
