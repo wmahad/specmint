@@ -229,11 +229,14 @@ impl Plugin for FakerPlugin {
         let styles = types.styles()?;
         let schema_types = SchemaTypeNames::new(ctx.naming, &styles, &ctx.spec.schemas);
         let operation_types = OperationTypes::new(ctx.naming, ctx.spec);
+        let is_namespaced = types.type_namespace(|| Ok(Vec::new()))?.is_some();
         let scope = Scope::File(options.output.path.clone());
         let reserved = PRELUDE_NAMES
             .iter()
             .map(|name| (name.to_string(), Slot::Reserved));
-        let imports = type_imports(&ctx.spec.schemas, &schema_types, &operation_types);
+        let imports = type_imports(&ctx.spec.schemas, &schema_types, &operation_types)
+            .into_iter()
+            .filter(|(_, slot)| !(is_namespaced && matches!(slot, Slot::Schema(_))));
         let schema_factories = ctx.spec.schemas.keys().map(|name| {
             (
                 factory_names.schema(ctx.naming, name),
@@ -294,7 +297,9 @@ impl Plugin for FakerPlugin {
 
     fn generate(&self, ctx: &PluginContext<'_>) -> Result<Vec<OutputFile>> {
         let options = FakerOptions::from_config(ctx.config)?;
-        let body = render_factories(ctx, &options)?;
+        let namespace =
+            TsOptions::from_config(ctx.config)?.type_namespace(|| self.declared_names(ctx))?;
+        let body = render_factories(ctx, &options, namespace)?;
         Ok(vec![OutputFile {
             relative_path: PathBuf::from(options.output.path),
             contents: body,
@@ -302,13 +307,19 @@ impl Plugin for FakerPlugin {
     }
 }
 
-fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<String> {
+fn render_factories(
+    ctx: &PluginContext<'_>,
+    cfg: &FakerOptions,
+    namespace: Option<String>,
+) -> Result<String> {
     let spec = ctx.spec;
     let naming = ctx.naming;
     let types = TsOptions::from_config(ctx.config)?;
     let types_file = types.import_path(&ctx.config.output, &cfg.output.path);
     let type_styles = types.styles()?;
-    let schema_types = SchemaTypeNames::new(naming, &type_styles, &spec.schemas);
+    let operation_types = OperationTypes::new(naming, spec).in_namespace(namespace);
+    let schema_types = SchemaTypeNames::new(naming, &type_styles, &spec.schemas)
+        .in_namespace(operation_types.namespace());
     let schemas: &SchemaMap = &spec.schemas;
     let cycles = Cycles::new(schemas);
     let factory_names = cfg.names()?;
@@ -323,7 +334,6 @@ fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<Strin
         schema_types: &schema_types,
     };
 
-    let operation_types = OperationTypes::new(naming, spec);
     let local = types.local_operation_types(
         naming,
         spec,
@@ -331,13 +341,11 @@ fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<Strin
         operation_type_names(&operation_types).map(|type_name| type_name.name.as_str()),
     )?;
     let used = type_imports(schemas, &schema_types, &operation_types);
-    let type_names: IndexSet<String> = local
-        .imports(
-            used.iter()
-                .map(|(name, slot)| (name.as_str(), slot.clone())),
-        )
-        .map(|(name, _)| name)
-        .collect();
+    let used = || {
+        used.iter()
+            .map(|(name, slot)| (name.as_str(), slot.clone()))
+    };
+    let type_names: IndexSet<String> = local.imports(used()).map(|(name, _)| name).collect();
 
     let mut out = String::new();
 
@@ -445,6 +453,13 @@ fn render_factories(ctx: &PluginContext<'_>, cfg: &FakerOptions) -> Result<Strin
             let _ = writeln!(header, "  {name},");
         }
         let _ = writeln!(header, "}} from {};", quote(&types_file));
+    }
+    if let Some(namespace) = local.namespace(used()) {
+        let _ = writeln!(
+            header,
+            "import type * as {namespace} from {};",
+            quote(&types_file)
+        );
     }
     let _ = writeln!(header, "faker.seed({});", cfg.seed.literal());
     header.push('\n');

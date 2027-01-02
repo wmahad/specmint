@@ -143,6 +143,8 @@ const outputs = {
   data: { plugins: { ts: true, zod: true, client: { validator: { response: "zod" }, returnType: "data" } } },
   coerce: { plugins: { ts: true, zod: { coercion: true }, client: { validator: "zod" } } },
   coerceMini: { plugins: { ts: true, zod: { coercion: true, importPath: "zod/mini" }, client: { validator: "zod" } } },
+  coerceMiniCompiled: { plugins: { ts: true, zod: { coercion: true, mini: true, compile: { strict: true } }, client: { validator: "zod" } } },
+  miniCompiled: { plugins: { ts: true, zod: { mini: true, compile: { strict: true }, typeGuards: true }, client: { validator: "zod" } } },
   request: { plugins: { ts: true, zod: true, client: { validator: { request: "zod", params: "zod" } } } },
 } as const;
 
@@ -317,7 +319,7 @@ function testBoth(title: string, run: (load: Load, transport: HttpTransport) => 
   for (const transport of transports) test(`${title} (${transport})`, () => run((name) => load(name, transport), transport));
 }
 
-for (const name of ["full", "mini"] as const) {
+for (const name of ["full", "mini", "miniCompiled"] as const) {
   testBoth(`${name}: a bad request is rejected before fetch is called`, async (load) => {
     const api = await load(name);
     await assert.rejects(api.updatePet({ path: { petId: 0 }, body: { name: "Rex" } }), (error: Invalid) => {
@@ -432,7 +434,7 @@ testBoth("request-only validation leaves responses unchecked, and a call can swi
   assert.equal(sent.length, 2);
 });
 
-for (const name of ["full", "mini"] as const) {
+for (const name of ["full", "mini", "miniCompiled"] as const) {
   testBoth(`${name}: omitting a required body is rejected before fetch is called`, async (load) => {
     const api = await load(name);
     await assert.rejects(api.updatePet({ path: { petId: 1 } }), (error: Invalid) => {
@@ -472,7 +474,7 @@ for (const name of ["full", "mini"] as const) {
   });
 }
 
-for (const name of ["coerce", "coerceMini"] as const) {
+for (const name of ["coerce", "coerceMini", "coerceMiniCompiled"] as const) {
   testBoth(`${name}: coercion never applies to the request that is checked`, async (load) => {
     const api = await load(name);
     const body = async (value: unknown) => assert.rejects(api.search({ query: { term: "x" }, body: value }), (error: Invalid) => error.part === "body");

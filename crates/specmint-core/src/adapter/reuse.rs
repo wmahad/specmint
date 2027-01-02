@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use openapiv3::{ReferenceOr, Schema};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::model::*;
 use super::parse::ref_name;
@@ -21,8 +21,8 @@ impl ComponentShapes {
         let mut shapes: HashMap<String, Vec<String>> = HashMap::new();
         for (name, schema) in components {
             let target = alias_end(name, components);
-            let as_reference =
-                matches!(schema, ReferenceOr::Reference { .. }).then(|| reference_shape(&target));
+            let as_reference = matches!(schema, ReferenceOr::Reference { .. })
+                .then(|| reference_shape(&target).to_string());
             let as_written = components
                 .get(&target)
                 .filter(|target| matches!(target, ReferenceOr::Item(_)))
@@ -56,84 +56,70 @@ fn alias_end(name: &str, components: &Components) -> String {
     current
 }
 
-fn reference_shape(name: &str) -> String {
-    format!("$ref {name:?}")
+fn reference_shape(name: &str) -> Value {
+    json!({ "$ref": name })
 }
 
 fn shape(schema: &ReferenceOr<Schema>, components: &Components) -> Option<String> {
-    match schema {
-        ReferenceOr::Reference { reference } => Some(reference_shape(&alias_end(
-            &ref_name(reference),
-            components,
-        ))),
-        ReferenceOr::Item(schema) => {
-            let value = serde_json::to_value(schema).ok()?;
-            Some(schema_shape(&value, components))
+    let shape = match schema {
+        ReferenceOr::Reference { reference } => {
+            reference_shape(&alias_end(&ref_name(reference), components))
         }
-    }
+        ReferenceOr::Item(schema) => schema_shape(&serde_json::to_value(schema).ok()?, components),
+    };
+    Some(shape.to_string())
 }
 
-fn schema_shape(schema: &Value, components: &Components) -> String {
+fn schema_shape(schema: &Value, components: &Components) -> Value {
     let Value::Object(fields) = schema else {
         return sorted(schema);
     };
     if let Some(reference) = fields.get("$ref").and_then(Value::as_str) {
         return reference_shape(&alias_end(&ref_name(reference), components));
     }
-    let list = |value: &Value| match value {
-        Value::Array(items) => {
-            let items: Vec<String> = items
+    by_name(
+        fields
+            .iter()
+            .filter(|(key, _)| !DOCS.contains(&key.as_str())),
+        |key, value| match (key, value) {
+            ("properties", Value::Object(properties)) => {
+                by_name(properties, |_, schema| schema_shape(schema, components))
+            }
+            ("items" | "additionalProperties" | "not", value) => schema_shape(value, components),
+            ("allOf" | "oneOf" | "anyOf", Value::Array(items)) => items
                 .iter()
                 .map(|item| schema_shape(item, components))
-                .collect();
-            format!("[{}]", items.join(","))
-        }
-        other => sorted(other),
-    };
-    let fields: BTreeMap<&str, String> = fields
-        .iter()
-        .filter(|(key, _)| !DOCS.contains(&key.as_str()))
-        .map(|(key, value)| {
-            let written = match (key.as_str(), value) {
-                ("properties", Value::Object(properties)) => {
-                    let properties: BTreeMap<&str, String> = properties
-                        .iter()
-                        .map(|(name, schema)| (name.as_str(), schema_shape(schema, components)))
-                        .collect();
-                    format!("{properties:?}")
-                }
-                ("items" | "additionalProperties" | "not", value) => {
-                    schema_shape(value, components)
-                }
-                ("allOf" | "oneOf" | "anyOf", value) => list(value),
-                ("required", Value::Array(names)) => {
-                    let mut names: Vec<String> = names.iter().map(Value::to_string).collect();
-                    names.sort();
-                    names.join(",")
-                }
-                (_, value) => sorted(value),
-            };
-            (key.as_str(), written)
-        })
-        .collect();
-    format!("{fields:?}")
+                .collect(),
+            ("required", Value::Array(names)) => {
+                let mut names = names.clone();
+                names.sort_by_key(Value::to_string);
+                Value::Array(names)
+            }
+            (_, value) => sorted(value),
+        },
+    )
 }
 
-fn sorted(value: &Value) -> String {
+fn sorted(value: &Value) -> Value {
     match value {
-        Value::Object(fields) => {
-            let fields: BTreeMap<&str, String> = fields
-                .iter()
-                .map(|(key, value)| (key.as_str(), sorted(value)))
-                .collect();
-            format!("{fields:?}")
-        }
-        Value::Array(items) => {
-            let items: Vec<String> = items.iter().map(sorted).collect();
-            format!("[{}]", items.join(","))
-        }
-        other => other.to_string(),
+        Value::Object(fields) => by_name(fields, |_, value| sorted(value)),
+        Value::Array(items) => items.iter().map(sorted).collect(),
+        other => other.clone(),
     }
+}
+
+fn by_name<'a>(
+    fields: impl IntoIterator<Item = (&'a String, &'a Value)>,
+    write: impl Fn(&str, &Value) -> Value,
+) -> Value {
+    let fields: BTreeMap<&String, Value> = fields
+        .into_iter()
+        .map(|(name, value)| (name, write(name, value)))
+        .collect();
+    fields
+        .into_iter()
+        .map(|(name, value)| (name.clone(), value))
+        .collect()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -345,4 +331,40 @@ pub(super) fn reuse_components(spec: &mut ParsedSpec, naming: &Naming) -> Vec<Sp
         }
     }
     notes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_shape_of_nested_schemas_grows_with_their_depth() {
+        let length = |depth: usize| {
+            let schema = (0..depth).fold(
+                json!({ "type": "string" }),
+                |inner, _| json!({ "type": "array", "items": { "allOf": [inner] } }),
+            );
+            schema_shape(&schema, &Components::new()).to_string().len()
+        };
+        assert_eq!(length(12) - length(8), length(8) - length(4));
+    }
+
+    #[test]
+    fn shapes_ignore_docs_and_order_but_not_names_or_values() {
+        let shape = |schema: Value| schema_shape(&schema, &Components::new()).to_string();
+        let own = shape(json!({
+            "type": "object", "required": ["a", "b"], "description": "x",
+            "properties": { "a": { "type": "string", "title": "t" }, "b": { "enum": [1] } },
+        }));
+        let same = shape(json!({
+            "properties": { "b": { "enum": [1] }, "a": { "type": "string" } },
+            "required": ["b", "a"], "type": "object",
+        }));
+        assert_eq!(own, same);
+        let renamed = shape(json!({
+            "type": "object", "required": ["a", "b"],
+            "properties": { "a": { "type": "string" }, "b": { "enum": ["1"] } },
+        }));
+        assert_ne!(own, renamed);
+    }
 }

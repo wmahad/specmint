@@ -119,9 +119,15 @@ pub fn build(config: &Config, plugins: &[PluginFiles<'_>]) -> Result<Barrels> {
         warnings: IndexSet::new(),
         files: Vec::new(),
         written,
+        runtime_values: BTreeMap::new(),
     };
     let root = config.output.barrel.0;
     let mut root_entries = Entries::default();
+    for plugin in plugins {
+        for file in plugin.folder.iter().flat_map(|folder| &folder.public) {
+            builder.add_runtime_values(&normalize(file));
+        }
+    }
     for plugin in plugins {
         let Some(options) = setting(config, plugin.plugin, plugin.folder.is_some())? else {
             continue;
@@ -218,9 +224,42 @@ struct Builder<'a> {
     warnings: IndexSet<String>,
     files: Vec<BarrelFile>,
     written: BTreeMap<String, &'static str>,
+    runtime_values: BTreeMap<String, String>,
 }
 
 impl Builder<'_> {
+    fn add_runtime_values(&mut self, file: &str) {
+        if let Listing::Names(names) = self.resolver.list(file) {
+            self.runtime_values.extend(
+                names
+                    .into_iter()
+                    .filter(|(name, export)| name != "default" && export.kind == Kind::Value)
+                    .map(|(name, export)| (name, export.origin)),
+            );
+        }
+        self.warnings.extend(self.resolver.take_warnings());
+    }
+
+    fn runtime_values_in(&mut self, sources: &[Source]) -> BTreeMap<String, Taken> {
+        let mut values = BTreeMap::new();
+        for source in sources {
+            let Listing::Names(names) = self.resolver.list(&source.path) else {
+                continue;
+            };
+            for (name, export) in names {
+                if self.runtime_values.get(&name) == Some(&export.origin) {
+                    values.entry(name).or_insert(Taken {
+                        origin: export.origin,
+                        source: source.path.clone(),
+                        kind: export.kind,
+                        starred: source.barrel_type == BarrelType::All,
+                    });
+                }
+            }
+        }
+        values
+    }
+
     fn folder_barrels(
         &mut self,
         plugin: &PluginFiles<'_>,
@@ -338,6 +377,7 @@ impl Builder<'_> {
         let mut taken: IndexMap<String, Taken> = IndexMap::new();
         let mut lines = Vec::new();
         let mut overrides: IndexSet<String> = IndexSet::new();
+        let runtime_values = self.runtime_values_in(&entries.sources);
         for Source {
             path: source,
             barrel_type,
@@ -372,6 +412,19 @@ impl Builder<'_> {
             let mut values = Vec::new();
             let mut types = Vec::new();
             for (name, export) in names {
+                if let Some(runtime) = runtime_values.get(&name)
+                    && export.kind == Kind::Value
+                    && runtime.origin != export.origin
+                {
+                    self.warnings.insert(format!(
+                        "`{name}` is exported by both {0} and {1}, so barrels re-export the runtime's from {1}; import the other one from {0}",
+                        export.origin, runtime.origin
+                    ));
+                    if starred && runtime.starred {
+                        overrides.insert(name);
+                    }
+                    continue;
+                }
                 match taken.get(&name) {
                     Some(first) if first.origin == export.origin => {}
                     Some(first) => {

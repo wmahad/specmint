@@ -380,6 +380,7 @@ pub struct HookOperation<'t, 'a> {
     pub return_type: HookReturnType,
     pub client_return_type: ClientReturnType,
     pub local_types: LocalOperationTypes,
+    types_namespace: Option<String>,
     key_holds_bigint: bool,
 }
 
@@ -437,7 +438,21 @@ impl HookOperation<'_, '_> {
     }
 
     pub fn value_import(&self) -> Option<&(String, Slot)> {
+        self.value_from_types()
+            .filter(|_| self.types_namespace.is_none())
+    }
+
+    fn value_from_types(&self) -> Option<&(String, Slot)> {
         self.paging.as_ref()?.value_import.as_ref()
+    }
+
+    pub fn namespace_import(&self) -> Option<String> {
+        if self.value_from_types().is_some() {
+            let namespace = self.types_namespace.as_ref()?;
+            return Some(format!("import * as {namespace}"));
+        }
+        let namespace = self.local_types.namespace(self.used_types())?;
+        Some(format!("import type * as {namespace}"))
     }
 
     pub fn type_imports(&self) -> Vec<(String, Slot)> {
@@ -736,7 +751,11 @@ pub struct HookCore<'a> {
 type PagingOutcome = std::result::Result<Paging, String>;
 
 impl<'a> HookCore<'a> {
-    pub fn new(ctx: &PluginContext<'a>, settings: HookSettings) -> Result<Self> {
+    pub fn new(
+        ctx: &PluginContext<'a>,
+        settings: HookSettings,
+        types_namespace: Option<String>,
+    ) -> Result<Self> {
         let client = ClientOptions::from_config(ctx.config)?;
         check_return_type(settings.plugin, settings.return_type, client.return_type)?;
         let ts = TsOptions::from_config(ctx.config)?;
@@ -746,7 +765,8 @@ impl<'a> HookCore<'a> {
             styles: ts.styles()?,
             ts,
             client,
-            operation_types: OperationTypes::new(ctx.naming, ctx.spec),
+            operation_types: OperationTypes::new(ctx.naming, ctx.spec)
+                .in_namespace(types_namespace),
             naming: ctx.naming,
             operations: &ctx.spec.operations,
             spec: ctx.spec,
@@ -769,7 +789,8 @@ impl<'a> HookCore<'a> {
             plugin: self.settings.plugin,
             infinite: self.settings.infinite.as_ref()?,
             types: Types {
-                names: SchemaTypeNames::new(self.naming, &self.styles, &self.spec.schemas),
+                names: SchemaTypeNames::new(self.naming, &self.styles, &self.spec.schemas)
+                    .in_namespace(self.operation_types.namespace()),
             },
             schemas: &self.spec.schemas,
             names,
@@ -811,6 +832,7 @@ impl<'a> HookCore<'a> {
                     &self.operation_types,
                     std::iter::empty(),
                 )?,
+                types_namespace: self.operation_types.namespace().map(str::to_string),
             };
             operation.local_types = self.ts.local_operation_types(
                 self.naming,

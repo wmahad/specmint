@@ -23,3 +23,29 @@ fn the_checked_in_config_schema_matches_the_rust_config_types() {
         path.display()
     );
 }
+
+fn contradictions(schema: &serde_json::Value, at: &str, found: &mut Vec<String>) {
+    match schema {
+        serde_json::Value::Object(map) => {
+            if map.get("default") == Some(&serde_json::Value::Null) {
+                found.push(at.to_string());
+            }
+            for (key, child) in map {
+                contradictions(child, &format!("{at}/{key}"), found);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for (index, child) in items.iter().enumerate() {
+                contradictions(child, &format!("{at}/{index}"), found);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn an_option_without_a_fixed_default_states_none_since_null_is_not_a_value_it_takes() {
+    let mut found = Vec::new();
+    contradictions(&specmint_plugins::config_schema(), "", &mut found);
+    assert_eq!(found, Vec::<String>::new());
+}
