@@ -660,6 +660,14 @@ impl std::fmt::Display for OpenReason {
 }
 
 fn render_zod(plugin: &PluginContext<'_>, zod: &ZodOptions) -> Result<(String, Vec<Finding>)> {
+    render_zod_once(plugin, zod, &Resolved::default())
+}
+
+fn render_zod_once(
+    plugin: &PluginContext<'_>,
+    zod: &ZodOptions,
+    resolved: &Resolved,
+) -> Result<(String, Vec<Finding>)> {
     let spec = plugin.spec;
     let naming = plugin.naming;
     let output = &plugin.config.output;
@@ -687,7 +695,6 @@ fn render_zod(plugin: &PluginContext<'_>, zod: &ZodOptions) -> Result<(String, V
     let local_name = |name: &str| local_names[name].as_str();
 
     let findings: RefCell<Vec<Finding>> = RefCell::new(Vec::new());
-    let resolved = Resolved::default();
     let mut out = String::new();
     if spec.schemas.is_empty() && spec.operations.is_empty() {
         return Ok((out, Vec::new()));
@@ -768,7 +775,7 @@ fn render_zod(plugin: &PluginContext<'_>, zod: &ZodOptions) -> Result<(String, V
             inlined: None,
             siblings: &[],
             findings: &findings,
-            resolved: &resolved,
+            resolved,
             mapping: plugin.config.adapter.type_mapping(),
             request,
         };
@@ -841,7 +848,7 @@ fn render_zod(plugin: &PluginContext<'_>, zod: &ZodOptions) -> Result<(String, V
                 inlined: None,
                 siblings: &[],
                 findings: &findings,
-                resolved: &resolved,
+                resolved,
                 mapping: plugin.config.adapter.type_mapping(),
                 request: None,
             };
@@ -1229,12 +1236,13 @@ fn once<K: Eq + Hash, V: Copy>(
 
 struct InlineStack<'a> {
     name: &'a str,
+    written: &'a str,
     outer: Option<&'a InlineStack<'a>>,
 }
 
 impl InlineStack<'_> {
     fn contains(&self, name: &str) -> bool {
-        self.name == name || self.outer.is_some_and(|o| o.contains(name))
+        self.name == name || self.written == name || self.outer.is_some_and(|o| o.contains(name))
     }
 }
 
@@ -1260,6 +1268,7 @@ fn schema_to_zod(schema: &SchemaNode, ctx: ZodCtx<'_>) -> Result<String> {
             if let Some((target, target_schema)) = inline_target(name, &ctx) {
                 let inlined = InlineStack {
                     name: target,
+                    written: name,
                     outer: ctx.inlined,
                 };
                 return schema_to_zod(
@@ -2469,4 +2478,57 @@ fn absorbing_part<'s>(items: &'s [SchemaNode], ctx: &ZodCtx<'s>) -> Option<usize
         .enumerate()
         .all(|(other, item)| other == index || mergeable(item, ctx))
         .then_some(index)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use specmint::plugin::naming_for;
+    use specmint::testing::{config, spec};
+
+    const TWICE: &str = r##"T$N: { allOf: [ { $ref: "#/components/schemas/T$B" }, { $ref: "#/components/schemas/T$B" } ] }"##;
+    const DIAMOND: &str = r##"A$N: { allOf: [ { $ref: "#/components/schemas/T$B" }, { type: object, properties: { a: { type: string } } } ] }
+    B$N: { allOf: [ { $ref: "#/components/schemas/T$B" }, { type: object, properties: { b: { type: string } } } ] }
+    T$N: { allOf: [ { $ref: "#/components/schemas/A$N" }, { $ref: "#/components/schemas/B$N" } ] }"##;
+
+    fn steps(shape: &str, depth: usize) -> usize {
+        let mut source = String::from(
+            "openapi: 3.0.3\ninfo: { title: t, version: \"1\" }\npaths: {}\ncomponents:\n  schemas:\n    T0: { type: object, properties: { id: { type: string } } }\n",
+        );
+        for at in 1..=depth {
+            let schemas = shape
+                .replace("$N", &at.to_string())
+                .replace("$B", &(at - 1).to_string());
+            let _ = writeln!(source, "    {schemas}");
+        }
+        let (spec, config) = (
+            spec(&source),
+            config(json!({ "plugins": { "ts": true, "zod": true } })),
+        );
+        let naming = naming_for([&ZodPlugin as &dyn Plugin], &config, &spec).unwrap();
+        let resolved = Resolved::default();
+        render_zod_once(
+            &PluginContext {
+                config: &config,
+                naming: &naming,
+                spec: &spec,
+            },
+            &ZodOptions::from_config(&config).unwrap(),
+            &resolved,
+        )
+        .unwrap();
+        resolved.steps.get()
+    }
+
+    #[test]
+    fn schemas_reached_by_two_paths_are_worked_out_once() {
+        for shape in [TWICE, DIAMOND] {
+            let (half, whole) = (steps(shape, 50), steps(shape, 100));
+            assert!(
+                whole <= half * 5,
+                "{shape} took {half} steps at depth 50 and {whole} at depth 100"
+            );
+        }
+    }
 }

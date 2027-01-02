@@ -698,3 +698,61 @@ impl<'s> Types<'s> {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use specmint::plugin::{Plugin, naming_for};
+    use specmint::testing::{config, spec};
+    use specmint_plugin_ts::{TsOptions, TsPlugin};
+    use std::fmt::Write as _;
+
+    fn steps(shape: &str, first: &str, depth: usize) -> usize {
+        let mut source = format!(
+            "openapi: 3.0.3\ninfo: {{ title: t, version: \"1\" }}\npaths: {{}}\ncomponents:\n  schemas:\n    T0: {first}\n",
+        );
+        for at in 1..=depth {
+            let schemas = shape
+                .replace("$N", &at.to_string())
+                .replace("$B", &(at - 1).to_string());
+            let _ = writeln!(source, "    {schemas}");
+        }
+        let (spec, config) = (spec(&source), config(json!({ "plugins": { "ts": true } })));
+        let naming = naming_for([&TsPlugin as &dyn Plugin], &config, &spec).unwrap();
+        let styles = TsOptions::from_config(&config).unwrap().styles().unwrap();
+        let types = Types::new(SchemaTypeNames::new(&naming, &styles, &spec.schemas));
+        let top = TsType::Reference {
+            target: format!("T{depth}"),
+            printed: format!("T{depth}"),
+        };
+        let path = ["next".to_string()];
+        if let Some(leaf) = types.leaf(&top, &path) {
+            types.fits(&leaf, &TsType::Keyword("number"));
+        }
+        types.is_list(&top);
+        types.is_any(&top);
+        types.accepts(&json!({ "next": 1 }), &top);
+        types.describe(&top);
+        types.steps.get()
+    }
+
+    #[test]
+    fn a_page_type_reached_by_two_paths_is_walked_once() {
+        let twice = r##"T$N: { allOf: [ { $ref: "#/components/schemas/T$B" }, { $ref: "#/components/schemas/T$B" } ] }"##;
+        let union = r##"T$N: { anyOf: [ { $ref: "#/components/schemas/T$B" }, { type: object, properties: { next: { $ref: "#/components/schemas/T$B" } } } ] }"##;
+        let object = "{ type: object, properties: { next: { type: integer } } }";
+        for (shape, first) in [
+            (twice, object),
+            (union, object),
+            (twice, "{ type: integer }"),
+        ] {
+            let (half, whole) = (steps(shape, first, 50), steps(shape, first, 100));
+            assert!(half > 0, "{shape}");
+            assert!(
+                whole <= half * 5,
+                "{shape} took {half} steps at depth 50 and {whole} at depth 100"
+            );
+        }
+    }
+}
