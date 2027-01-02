@@ -11,7 +11,7 @@ use specmint::naming::{Declaration, quote};
 use specmint::plugin::{OutputFile, Plugin, PluginContext};
 use specmint::write::import_between;
 use specmint_hooks::{
-    HookCore, HookKind, HookOperation, HookReturnType, HookSettings, InfiniteSetting,
+    HookCore, HookKind, HookOperation, HookReturnType, HookSettings, InfiniteSetting, KeyOptions,
     MethodGroupSetting, QueryVariant, SuspenseSetting, check_return_type,
 };
 use specmint_plugin_client::ClientOptions;
@@ -81,6 +81,10 @@ pub struct ReactQueryOptions {
     #[serde(default)]
     pub mutation: MethodGroupSetting,
     #[serde(default)]
+    pub query_key: KeyOptions,
+    #[serde(default)]
+    pub mutation_key: KeyOptions,
+    #[serde(default)]
     pub suspense: SuspenseSetting,
     #[serde(default)]
     pub infinite: InfiniteSetting,
@@ -95,6 +99,8 @@ impl Default for ReactQueryOptions {
             hooks: false,
             query: MethodGroupSetting::default(),
             mutation: MethodGroupSetting::default(),
+            query_key: KeyOptions::default(),
+            mutation_key: KeyOptions::default(),
             suspense: SuspenseSetting::default(),
             infinite: InfiniteSetting::default(),
             return_type: HookReturnType::default(),
@@ -119,7 +125,8 @@ impl ReactQueryOptions {
             &self.mutation,
             IMPORT_PATH,
         )?
-        .with_variants(&self.suspense, &self.infinite)
+        .with_variants(&self.suspense, &self.infinite)?
+        .with_keys(&self.query_key, &self.mutation_key)
         .map(|settings| settings.with_return_type(self.return_type))
     }
 }

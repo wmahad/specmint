@@ -3,6 +3,7 @@ mod discriminator;
 mod filter;
 mod lift;
 mod model;
+mod object_limits;
 mod options;
 mod parse;
 mod reuse;

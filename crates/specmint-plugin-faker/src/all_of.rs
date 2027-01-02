@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use specmint::adapter::{
     Constraints, EnumValue, LengthBounds, NumberBounds, ParsedSpec, PrimitiveKind, SchemaMap,
     SchemaNode, common_multiple,
@@ -43,7 +45,7 @@ pub struct Combined<'a> {
 
 impl<'a> Combined<'a> {
     pub fn of(items: &'a [SchemaNode], nullable: bool, schemas: &'a SchemaMap) -> Option<Self> {
-        combine(items, nullable, schemas, &mut Vec::new())
+        combine(items, nullable, schemas, &mut Reading::default())
     }
 
     pub fn shapes(&self) -> Vec<&Shape<'a>> {
@@ -109,11 +111,11 @@ impl<'a> Combined<'a> {
         }
         items
             .iter()
-            .find(|item| read(item, schemas, &mut Vec::new()).is_some())
+            .find(|item| read(item, schemas, &mut Reading::default()).is_some())
     }
 
     pub fn is_written_by(&self, member: &'a SchemaNode, schemas: &'a SchemaMap) -> bool {
-        read(member, schemas, &mut Vec::new()).is_some_and(|own| {
+        read(member, schemas, &mut Reading::default()).is_some_and(|own| {
             own.conflict.is_none()
                 && own.shapes() == self.shapes()
                 && (self.allows_null() || !own.allows_null())
@@ -150,7 +152,7 @@ pub fn adds_to_an_object(member: &SchemaNode, schemas: &SchemaMap) -> bool {
         ),
         member => matches!(member, SchemaNode::OneOf { .. } | SchemaNode::AnyOf { .. }),
     };
-    !is_union || read(member, schemas, &mut Vec::new()).is_some()
+    !is_union || read(member, schemas, &mut Reading::default()).is_some()
 }
 
 pub fn items_of(items: &[&SchemaNode]) -> SchemaNode {
@@ -174,7 +176,7 @@ fn has_no_item(item: &SchemaNode, cycles: &Cycles<'_>) -> bool {
 }
 
 pub fn is_array(schema: &SchemaNode, schemas: &SchemaMap) -> bool {
-    read(schema, schemas, &mut Vec::new()).is_some_and(|combined| {
+    read(schema, schemas, &mut Reading::default()).is_some_and(|combined| {
         combined
             .shapes()
             .iter()
@@ -216,10 +218,31 @@ fn conflict_in(schema: &SchemaNode, cycles: &Cycles<'_>) -> Option<String> {
     })
 }
 
+#[derive(Debug)]
+struct Reading<'a> {
+    open: Vec<&'a str>,
+    known: HashMap<&'a str, Option<Combined<'a>>>,
+    cut: usize,
+    #[cfg(test)]
+    steps: usize,
+}
+
+impl Default for Reading<'_> {
+    fn default() -> Self {
+        Self {
+            open: Vec::new(),
+            known: HashMap::new(),
+            cut: usize::MAX,
+            #[cfg(test)]
+            steps: 0,
+        }
+    }
+}
+
 fn read<'a>(
     schema: &'a SchemaNode,
     schemas: &'a SchemaMap,
-    open: &mut Vec<&'a str>,
+    reading: &mut Reading<'a>,
 ) -> Option<Combined<'a>> {
     let one = |shape: Shape<'a>, nullable: bool| {
         Some(Combined {
@@ -233,14 +256,30 @@ fn read<'a>(
     match schema {
         SchemaNode::Unknown { .. } => None,
         SchemaNode::Ref { name } => {
-            if open.contains(&name.as_str()) {
+            if let Some(known) = reading.known.get(name.as_str()) {
+                return Some(known.clone()?.reached_through(name, schema));
+            }
+            if let Some(depth) = reading.open.iter().position(|open| open == name) {
+                reading.cut = reading.cut.min(depth);
                 return None;
             }
-            open.push(name);
+            #[cfg(test)]
+            {
+                reading.steps += 1;
+            }
+            let depth = reading.open.len();
+            let outer = std::mem::replace(&mut reading.cut, usize::MAX);
+            reading.open.push(name);
             let target = schemas
                 .get(name)
-                .and_then(|target| read(target, schemas, open));
-            open.pop();
+                .and_then(|target| read(target, schemas, reading));
+            reading.open.pop();
+            if reading.cut >= depth {
+                reading.known.insert(name, target.clone());
+                reading.cut = outer;
+            } else {
+                reading.cut = reading.cut.min(outer);
+            }
             Some(target?.reached_through(name, schema))
         }
         SchemaNode::Primitive {
@@ -308,7 +347,7 @@ fn read<'a>(
             None
         }
         SchemaNode::Object { nullable, .. } => one(Shape::Object(vec![schema]), *nullable),
-        SchemaNode::AllOf { items, nullable } => combine(items, *nullable, schemas, open),
+        SchemaNode::AllOf { items, nullable } => combine(items, *nullable, schemas, reading),
         SchemaNode::OneOf {
             items, nullable, ..
         }
@@ -318,7 +357,7 @@ fn read<'a>(
             let mut alternatives = Vec::new();
             let mut conflict = None;
             for item in items {
-                let member = read(item, schemas, open)?;
+                let member = read(item, schemas, reading)?;
                 if member.conflict.is_some() {
                     conflict = conflict.or(Some(member));
                 } else {
@@ -357,9 +396,9 @@ fn combine<'a>(
     items: &'a [SchemaNode],
     nullable: bool,
     schemas: &'a SchemaMap,
-    open: &mut Vec<&'a str>,
+    reading: &mut Reading<'a>,
 ) -> Option<Combined<'a>> {
-    let mut members = items.iter().filter_map(|item| read(item, schemas, open));
+    let mut members = items.iter().filter_map(|item| read(item, schemas, reading));
     let mut combined = members.next()?;
     for member in members {
         combined.members += 1;
@@ -836,5 +875,38 @@ mod tests {
             "the patterns `^a` and `b$`"
         );
         assert_eq!(conflict((Text, matching("^a")), (Text, matching("^a"))), "");
+    }
+
+    #[test]
+    fn unions_reached_by_two_paths_are_read_once() {
+        let steps = |depth: usize| {
+            let union = |below: usize| SchemaNode::OneOf {
+                items: ["A", "B"]
+                    .map(|side| SchemaNode::Ref {
+                        name: format!("{side}{below}"),
+                    })
+                    .to_vec(),
+                nullable: false,
+                discriminator: None,
+            };
+            let text = SchemaNode::Enum {
+                values: vec![EnumValue::String("a".into())],
+                nullable: false,
+                is_const: false,
+                description: None,
+            };
+            let mut schemas = SchemaMap::new();
+            for side in ["A", "B"] {
+                schemas.insert(format!("{side}0"), text.clone());
+                for at in 1..=depth {
+                    schemas.insert(format!("{side}{at}"), union(at - 1));
+                }
+            }
+            let mut reading = Reading::default();
+            let top = union(depth);
+            assert!(read(&top, &schemas, &mut reading).is_some());
+            reading.steps
+        };
+        assert_eq!((steps(20), steps(40)), (42, 82));
     }
 }

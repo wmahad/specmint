@@ -218,6 +218,20 @@ function typeCheckWith(flags: string[], check: string, ...roots: string[]): void
   assert.equal(result.status, 0);
 }
 
+const keyedCallSite = `
+import { addPetMutationKey, getPetByIdQueryKey, useGetPetById, type GetPetByIdQueryKey } from "./keyed/hooks/index.ts";
+import { useListPetsInfinite } from "./keyed-pages/hooks/index.ts";
+
+export function Component(): void {
+  const key: readonly ["app", 2, { readonly operationId: "getPetById"; readonly params: { petId: number } }] = getPetByIdQueryKey({ path: { petId: 1 } });
+  const hookKey: GetPetByIdQueryKey = useGetPetById({ path: { petId: 1 } }).queryKey;
+  const mutationKey: readonly ["addPet", { readonly url: "/pet" }] = addPetMutationKey();
+  const infinite = useListPetsInfinite().queryKey;
+  const marked: true = infinite[1].infinite;
+  void [key, hookKey, mutationKey, marked];
+}
+`;
+
 const fullCallSite = `
 import { QueryClient, useQuery } from "@tanstack/react-query";
 import { getPetByIdQueryOptions, useAddPet, useGetPetByIdSuspense, useLoginUser } from "./full/hooks/index.ts";
@@ -293,6 +307,46 @@ test("generated Petstore factories and hooks type-check against TanStack Query v
   writeFileSync(path.join(dir, "factories.mts"), factoryCallSite);
   typeCheck("hooks.mts", "gen");
   typeCheck("factories.mts", "factories");
+});
+
+test("custom keys reach the key types, factories and hooks, and type-check under tsc --strict", async () => {
+  generate("keyed", "petstore.yaml", {
+    hooks: true,
+    suspense: true,
+    queryKey: { prefix: ["app", 2], preset: "operationId" },
+    mutationKey: { template: ["{operationId}", "{default}"] },
+  });
+  generate("keyed-pages", "pages.yaml", {
+    hooks: true,
+    suspense: true,
+    infinite: { queryParam: "cursor", initialPageParam: null, nextParam: "meta.next" },
+    queryKey: { template: ["app", "{default}", true] },
+  });
+  writeFileSync(path.join(dir, "keyed.mts"), keyedCallSite);
+  typeCheck("keyed.mts", "keyed", "keyed-pages");
+
+  const keyed = await import(pathToFileURL(path.join(dir, "keyed", "hooks", "index.ts")).href);
+  const pet = { path: { petId: 1 } };
+  const petKey = ["app", 2, { operationId: "getPetById", params: { petId: 1 } }];
+  assert.deepEqual(keyed.getPetByIdQueryKey(pet), petKey);
+  assert.deepEqual(keyed.getPetByIdSuspenseQueryKey(pet), petKey);
+  assert.deepEqual(keyed.getPetByIdQueryOptions(pet).queryKey, petKey);
+  assert.deepEqual(keyed.addPetMutationKey(), ["addPet", { url: "/pet" }]);
+  assert.deepEqual(keyed.addPetMutationOptions().mutationKey, ["addPet", { url: "/pet" }]);
+
+  generateWith(
+    "keyed-bigint",
+    "petstore.yaml",
+    { reactQuery: { queryKey: { prefix: "app", preset: "operationId" } } },
+    { integerType: "bigint" },
+  );
+  const bigint = await import(pathToFileURL(path.join(dir, "keyed-bigint", "hooks", "index.ts")).href);
+  assert.deepEqual(bigint.getPetByIdQueryKey({ path: { petId: 1n } }), ["app", { operationId: "getPetById", params: { petId: "1" } }]);
+
+  const pages = await import(pathToFileURL(path.join(dir, "keyed-pages", "hooks", "index.ts")).href);
+  const query = { limit: 2 };
+  assert.deepEqual(pages.listPetsQueryKey({ query }), ["app", { url: "/pets" }, query, true]);
+  assert.deepEqual(pages.listPetsInfiniteQueryKey({ query }), ["app", { url: "/pets", infinite: true }, query, true]);
 });
 
 test("full-result hooks expose status and headers and type-check under tsc --strict", () => {

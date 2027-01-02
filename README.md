@@ -298,6 +298,21 @@ Leave out the exports your config doesn't use:
 
 To start from a fuller one, generate once without `importPath` and copy `.specmint/`.
 
+### Query and mutation keys
+
+`reactQuery.queryKey` and `reactQuery.mutationKey` change the keys everywhere they are used:
+
+```ts
+reactQuery: {
+  queryKey: { prefix: "petstore", preset: "operationId" },
+  mutationKey: { template: ["{operationId}", "{default}", "v2"] },
+}
+// getPetByIdQueryKey: ['petstore', { operationId: 'getPetById', params }]
+// addPetMutationKey:  ['addPet', { url: '/pet' }, 'v2']
+```
+
+`prefix` is one entry or a list, `preset` is `"url"` (default) or `"operationId"`, and a `template` holds `"{default}"` once, where the preset's entries go. An entry after `"{default}"` in a query key stops `invalidateQueries` from matching every call of an operation at once.
+
 ### Several configs, function configs and the API
 
 `defineConfig` also takes an array of configs, each with a unique `name`, generated in one run (also in `specmint.config.json`); their output folders must not overlap, also through `..`, a symlink or, where the filesystem ignores case, a difference in case. A config with a `name` is logged by it. A function receives the CLI options (`{ watch, logLevel, mode, plugins, force, input, config }`) and returns a config or an array, and a promise of either is awaited; these two only work in a JS or TS config.
