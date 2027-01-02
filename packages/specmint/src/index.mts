@@ -19,6 +19,7 @@ export type {
   NamedConfig,
   ReactQueryOptions,
   SpecmintConfig,
+  SwrOptions,
   TsOptions,
   UserConfig,
   ZodOptions,

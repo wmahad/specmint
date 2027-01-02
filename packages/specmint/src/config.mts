@@ -5,11 +5,12 @@ import type {
   Filter as GeneratedFilter,
   MswOptions,
   ReactQueryOptions,
+  SwrOptions,
   TsOptions,
   ZodOptions,
 } from "./generated/config.ts";
 
-export type { ClientOptions, FakerOptions, MswOptions, ReactQueryOptions, TsOptions, ZodOptions };
+export type { ClientOptions, FakerOptions, MswOptions, ReactQueryOptions, SwrOptions, TsOptions, ZodOptions };
 export type Filter = Omit<GeneratedFilter, "pattern"> & { pattern: string | RegExp };
 export type Config = Omit<GeneratedConfig, "include" | "exclude"> & { include?: Filter[]; exclude?: Filter[] };
 export type SpecmintConfig = Config;
@@ -93,7 +94,13 @@ export type PluginDependencyError<C> =
                   ? NeedsClient<"reactQuery">
                   : [IsOn<P, "reactQuery">, HookReturnTypeOf<P, "reactQuery">, ClientReturnTypeOf<P>] extends [true, "full", "data"]
                     ? FullNeedsClientResult<"reactQuery">
-                  : never
+                    : [IsOn<P, "swr">, IsOn<P, "ts">] extends [true, false]
+                      ? NeedsTs<"swr">
+                      : [IsOn<P, "swr">, IsOn<P, "client">] extends [true, false]
+                        ? NeedsClient<"swr">
+                        : [IsOn<P, "swr">, HookReturnTypeOf<P, "swr">, ClientReturnTypeOf<P>] extends [true, "full", "data"]
+                          ? FullNeedsClientResult<"swr">
+                          : never
     : never;
 
 type KnownPlugins = NonNullable<Config["plugins"]>;

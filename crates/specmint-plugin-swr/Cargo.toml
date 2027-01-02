@@ -1,0 +1,21 @@
+[package]
+name = "specmint-plugin-swr"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "SWR plugin: useSWR hooks for queries and useSWRMutation hooks for mutations"
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+schemars.workspace = true
+serde.workspace = true
+specmint.workspace = true
+specmint-hooks.workspace = true
+specmint-plugin-client.workspace = true
+specmint-plugin-ts.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+specmint-plugin-zod.workspace = true
+specmint = { workspace = true, features = ["testing"] }

@@ -14,6 +14,7 @@ specmint-plugin-client.workspace = true
 specmint-plugin-faker.workspace = true
 specmint-plugin-msw.workspace = true
 specmint-plugin-react-query.workspace = true
+specmint-plugin-swr.workspace = true
 specmint-plugin-ts.workspace = true
 specmint-plugin-zod.workspace = true
 serde_json.workspace = true

@@ -27,6 +27,7 @@ fn files_in_different_folders_import_each_other_by_their_real_place() {
             "faker": { "output": { "path": "f/x/factories.ts" } },
             "msw": { "output": { "path": "deep/er/handlers.ts" }, "parser": "faker" },
             "zod": { "output": { "path": "a/zod.ts" } },
+            "swr": { "output": { "path": "swr" } },
         } }));
         emitted(&plugins, &spec(yaml), &config, true).unwrap().files
     };
@@ -72,6 +73,7 @@ fn with_paths(paths: &[(&str, &str)], place: impl Fn(&str) -> String) -> Value {
     let mut plugins = json!({
         "ts": true, "faker": true, "zod": true, "msw": { "parser": "faker" },
         "client": true, "reactQuery": { "hooks": true },
+        "swr": { "output": { "path": "swr" } },
     });
     for (plugin, path) in paths {
         if !plugins[plugin].is_object() {
@@ -92,6 +94,7 @@ fn an_absolute_output_path_writes_what_its_relative_one_writes() {
         &[("client", "api")],
         &[("client", "")],
         &[("reactQuery", "rq/hooks")],
+        &[("swr", "swr/hooks")],
         &[
             ("ts", "a/types.ts"),
             ("faker", "a/b/factories.ts"),
@@ -122,6 +125,7 @@ fn an_absolute_output_path_outside_the_output_folder_writes_the_same_imports_and
         ("ts", "shared/types.ts"),
         ("client", "api"),
         ("reactQuery", "rq"),
+        ("swr", "swr"),
     ];
     for barrel in [json!(false), json!({ "type": "named" })] {
         let absolute = written(
@@ -215,10 +219,31 @@ fn a_file_in_another_plugins_folder_that_it_also_writes_is_an_error() {
 }
 
 #[test]
-fn an_all_barrel_outside_the_output_folder_lists_the_client_runtime() {
+fn two_hook_plugins_left_in_their_default_folder_are_an_error() {
     let all = specmint_plugins::builtin();
     let all: Vec<&dyn specmint::plugin::Plugin> =
         all.iter().map(|plugin| plugin.as_ref()).collect();
+    let config = config(json!({ "plugins": {
+        "ts": true, "client": true, "reactQuery": true, "swr": true,
+    } }));
+    let error = emitted(&all, &spec(RECURSIVE), &config, true)
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        error.contains("reactQuery writes hooks/index.ts, which the swr barrel also writes; give reactQuery another output.path"),
+        "{error}"
+    );
+}
+
+#[test]
+fn an_all_barrel_outside_the_output_folder_lists_the_client_runtime() {
+    let all = specmint_plugins::builtin();
+    let all: Vec<&dyn specmint::plugin::Plugin> = all
+        .iter()
+        .map(|plugin| plugin.as_ref())
+        .filter(|plugin| plugin.name() != "swr")
+        .collect();
     for path in ["../api", "/repo/api"] {
         let mut config = config(json!({ "plugins": {
             "ts": true,
@@ -299,6 +324,7 @@ fn the_case_of_an_output_path_is_kept() {
         json!({
             "ts": { "output": { "path": "Models/Types.ts" } },
             "faker": { "output": { "path": "Mocks.ts" } },
+            "swr": { "output": { "path": "swr" } },
         }),
         json!(false),
     );

@@ -97,6 +97,16 @@
               "$ref": "#/$defs/ReactQueryOptions"
             }
           ]
+        },
+        "swr": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/SwrOptions"
+            }
+          ]
         }
       },
       "additionalProperties": false
@@ -1435,6 +1445,33 @@
         "data",
         "full"
       ]
+    },
+    "SwrOptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "output": {
+          "$ref": "#/$defs/PluginOutput"
+        },
+        "query": {
+          "$ref": "#/$defs/MethodGroupSetting"
+        },
+        "mutation": {
+          "$ref": "#/$defs/MethodGroupSetting"
+        },
+        "queryKey": {
+          "$ref": "#/$defs/KeyOptions"
+        },
+        "mutationKey": {
+          "$ref": "#/$defs/KeyOptions"
+        },
+        "customOptions": {
+          "$ref": "#/$defs/CustomOptions"
+        },
+        "returnType": {
+          "$ref": "#/$defs/HookReturnType"
+        }
+      }
     }
   }
 }

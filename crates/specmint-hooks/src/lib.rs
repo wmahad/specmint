@@ -95,6 +95,22 @@ impl Default for MethodGroupSetting {
     }
 }
 
+impl MethodGroupSetting {
+    pub fn or_import_path(&self, import_path: &str) -> Self {
+        let options = match self {
+            Self::Switch(false) => return self.clone(),
+            Self::Switch(true) => MethodGroupOptions::default(),
+            Self::Options(options) => options.clone(),
+        };
+        Self::Options(MethodGroupOptions {
+            import_path: options
+                .import_path
+                .or_else(|| Some(import_path.to_string())),
+            ..options
+        })
+    }
+}
+
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SuspenseOptions {}
@@ -197,6 +213,7 @@ pub struct HookSettings {
     pub query_key: KeyFormat,
     pub mutation_key: KeyFormat,
     pub custom_options: Option<CustomHook>,
+    pub bigint_keys: bool,
 }
 
 impl HookSettings {
@@ -229,6 +246,7 @@ impl HookSettings {
             query_key: KeyFormat::default(),
             mutation_key: KeyFormat::default(),
             custom_options: None,
+            bigint_keys: false,
         })
     }
 
@@ -263,6 +281,11 @@ impl HookSettings {
             .map(|options| CustomHook::from_options(self.plugin, options, &reserved))
             .transpose()?;
         Ok(self)
+    }
+
+    pub fn with_bigint_keys(mut self) -> Self {
+        self.bigint_keys = true;
+        self
     }
 
     pub fn starter_files(&self, output: &OutputConfig, hooks: bool) -> Vec<StarterFile> {
@@ -362,6 +385,8 @@ pub struct QueryNames {
 pub struct MutationNames {
     pub hook: String,
     pub key: String,
+    pub key_type: String,
+    pub arg_type: String,
     pub options: String,
 }
 
@@ -400,6 +425,8 @@ impl HookNames {
             mutation: MutationNames {
                 hook: name(CaseStyle::PascalCase, "use", ""),
                 key: name(CaseStyle::CamelCase, "", "MutationKey"),
+                key_type: name(CaseStyle::PascalCase, "", "MutationKey"),
+                arg_type: name(CaseStyle::PascalCase, "", "MutationArg"),
                 options: name(CaseStyle::CamelCase, "", "MutationOptions"),
             },
         }
@@ -512,6 +539,14 @@ impl HookOperation<'_, '_> {
             .imports(self.used_types())
             .filter(|(name, _)| value != Some(name))
             .collect()
+    }
+
+    pub fn returns_blob(&self) -> bool {
+        let contents = &self.operation().response_content;
+        success_codes(contents)
+            .into_iter()
+            .flat_map(|code| &contents[code])
+            .any(|content| content.media_type().is_binary())
     }
 
     pub fn client_types(&self) -> [&'static str; 3] {
@@ -709,7 +744,7 @@ impl HookOperation<'_, '_> {
         self.return_type == HookReturnType::Data && self.client_return_type.client_call_is_async()
     }
 
-    fn async_keyword(&self) -> &'static str {
+    pub fn async_keyword(&self) -> &'static str {
         if self.reads_data() { "async " } else { "" }
     }
 
@@ -873,7 +908,9 @@ impl<'a> HookCore<'a> {
                 import_path: group.import_path.clone(),
                 client_function: functions.declared(self.naming, index, &operation.operation_id),
                 options_required: options_required(operation),
-                key_holds_bigint: kind == HookKind::Query && self.key_holds_bigint(operation),
+                key_holds_bigint: kind == HookKind::Query
+                    && !self.settings.bigint_keys
+                    && self.key_holds_bigint(operation),
                 key_format: self.settings.key_format(kind).clone(),
                 names: HookNames::new(
                     &operation.operation_id,
@@ -1070,6 +1107,21 @@ impl<'a> HookCore<'a> {
     }
 
     pub fn declarations(&self, reserved: &[&str], hooks: bool) -> Result<Vec<Declaration>> {
+        self.declarations_of(reserved, hooks, |operation| {
+            operation
+                .values(hooks)
+                .into_iter()
+                .chain(operation.types(hooks))
+                .collect()
+        })
+    }
+
+    pub fn declarations_of(
+        &self,
+        reserved: &[&str],
+        hooks: bool,
+        exports: impl for<'o> Fn(&'o HookOperation<'_, '_>) -> Vec<&'o str>,
+    ) -> Result<Vec<Declaration>> {
         let barrel = Scope::File(self.settings.barrel());
         let file_names = Scope::FileNames(self.settings.file(""));
         let mut declarations = vec![Declaration::new(
@@ -1128,11 +1180,7 @@ impl<'a> HookCore<'a> {
             {
                 declarations.push(Declaration::new(file.clone(), name, type_slot));
             }
-            for name in operation
-                .values(hooks)
-                .into_iter()
-                .chain(operation.types(hooks))
-            {
+            for name in exports(&operation) {
                 declarations.push(Declaration::new(file.clone(), name, slot.clone()));
                 declarations.push(Declaration::new(barrel.clone(), name, slot.clone()));
             }

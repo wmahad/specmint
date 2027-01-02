@@ -238,5 +238,50 @@
       }
     },
     "error": "config: plugins.reactQuery.returnType `full` needs the client's whole result, but plugins.client.returnType is `data`, which resolves to the body alone. Set plugins.client.returnType to `full` or `plain`, or plugins.reactQuery.returnType to `data`."
+  },
+  {
+    "plugins": {
+      "ts": true,
+      "client": true,
+      "swr": true
+    },
+    "error": null
+  },
+  {
+    "plugins": {
+      "ts": true,
+      "client": {
+        "returnType": "plain"
+      },
+      "swr": {
+        "returnType": "full"
+      }
+    },
+    "error": null
+  },
+  {
+    "plugins": {
+      "ts": true,
+      "swr": true
+    },
+    "error": "plugin[swr]: needs the `client` plugin, which is off. Switch on `client`."
+  },
+  {
+    "plugins": {
+      "swr": true
+    },
+    "error": "plugin[swr]: needs the `ts` plugin, which is off. Switch on `ts`."
+  },
+  {
+    "plugins": {
+      "ts": true,
+      "client": {
+        "returnType": "data"
+      },
+      "swr": {
+        "returnType": "full"
+      }
+    },
+    "error": "config: plugins.swr.returnType `full` needs the client's whole result, but plugins.client.returnType is `data`, which resolves to the body alone. Set plugins.client.returnType to `full` or `plain`, or plugins.swr.returnType to `data`."
   }
 ]
