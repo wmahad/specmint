@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ptr;
 use std::rc::Rc;
 
@@ -49,7 +49,7 @@ const LIMIT_KEYS: [&str; 11] = [
     "pattern",
 ];
 
-const ANNOTATIONS: [&str; 9] = [
+const ANNOTATIONS: [&str; 12] = [
     "title",
     "description",
     "default",
@@ -59,6 +59,9 @@ const ANNOTATIONS: [&str; 9] = [
     "externalDocs",
     "summary",
     "$comment",
+    "readOnly",
+    "writeOnly",
+    "xml",
 ];
 
 pub(super) const TYPE_LIST_MARK: &str = "x-type-list";
@@ -840,7 +843,7 @@ impl<'a> Fold<'a> {
         } else {
             let mut names = BTreeSet::new();
             for schema in members {
-                self.applying(&limits, schema, &mut Vec::new(), &mut names);
+                self.applying(&limits, schema, &mut HashSet::new(), &mut names);
             }
             names
         };
@@ -856,7 +859,7 @@ impl<'a> Fold<'a> {
         &mut self,
         limits: &Limits,
         schema: &'a Value,
-        seen: &mut Vec<*const Map<String, Value>>,
+        seen: &mut HashSet<*const Map<String, Value>>,
         names: &mut BTreeSet<&'static str>,
     ) {
         let kinds: Vec<Kind> = match self.member(schema) {
@@ -878,8 +881,7 @@ impl<'a> Fold<'a> {
                     (!map.contains_key("allOf")).then_some((map, union))
                 });
                 match nested {
-                    Some((map, union)) if !seen.contains(&ptr::from_ref(map)) => {
-                        seen.push(map);
+                    Some((map, union)) if seen.insert(ptr::from_ref(map)) => {
                         for schema in union {
                             self.applying(limits, schema, seen, names);
                         }
