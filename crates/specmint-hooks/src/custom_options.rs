@@ -18,7 +18,7 @@ const DEFAULT_NAME: &str = "useCustomHookOptions";
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CustomOptions {
     pub import_path: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::not_null")]
     pub name: Option<String>,
 }
 

@@ -696,6 +696,14 @@ fn bad_custom_options_are_config_errors_naming_the_option() {
             "plugins.reactQuery.customOptions: missing field `importPath`",
         ),
         (
+            json!(null),
+            "plugins.reactQuery.customOptions: invalid type: null, expected struct CustomOptions",
+        ),
+        (
+            json!({ "importPath": "./mine", "name": null }),
+            "plugins.reactQuery.customOptions.name: invalid type: null, expected a string",
+        ),
+        (
             json!({ "importPath": " " }),
             "plugins.reactQuery.customOptions.importPath is empty, but it names the module your options hook is in",
         ),

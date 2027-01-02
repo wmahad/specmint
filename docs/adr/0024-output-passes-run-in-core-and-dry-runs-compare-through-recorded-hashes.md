@@ -26,7 +26,7 @@ What a successful pass prints is kept in its `output` and shown after its line, 
 
 ## Consequences
 
-- A starter file (ADR 0023) is the user's once written: it is not in the recorded hashes, a run lists it only when it creates it, and `output.clean` keeps it for as long as the config names it, also when `--plugins` leaves its plugin out. A formatter or linter pass still covers it, since those run on the whole folder.
+- A starter file (ADR 0023) is the user's once written, so a run lists it only when it creates it. The cache records its hash as created, after the passes. `output.clean` keeps it while the config names it; after that it removes an untouched one and keeps an edited one with a warning. A module the user wrote counts as edited. Without the cache of an earlier run, a file the config no longer names is cleaned like any other.
 - Skipped files can't be detected for `bun fmt` and `bun lint`, and a run that uses them warns about that. `oxlint --no-ignore` skips none.
 - A `postGenerate` command written for `sh` may not run under `cmd` on Windows. Use a package script or a Node script for both.
 - A dry run without the cache of an earlier run, as on a fresh clone, cannot know what the output passes would do, since running them writes. It compares the files on disk with what the plugins produce, lists files the passes had changed as changed, and warns that it did.

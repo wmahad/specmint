@@ -46,7 +46,7 @@ pub struct KeyOptions {
     pub template: Option<Vec<KeyEntry>>,
 }
 
-pub(crate) fn not_null<'de, D, T>(deserializer: D) -> std::result::Result<Option<T>, D::Error>
+pub fn not_null<'de, D, T>(deserializer: D) -> std::result::Result<Option<T>, D::Error>
 where
     D: Deserializer<'de>,
     T: Deserialize<'de>,

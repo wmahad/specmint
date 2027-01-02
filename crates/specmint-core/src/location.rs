@@ -13,11 +13,25 @@ pub(crate) fn folders_overlap(first: &Path, second: &Path) -> bool {
 }
 
 pub(crate) fn location_key(path: &Path) -> PathBuf {
-    let real = real_location(path);
-    if ignores_case(&real) {
-        lowercase(&real)
+    without_case(real_location(path))
+}
+
+pub(crate) fn entry_key(path: &Path) -> PathBuf {
+    let Some(name) = path.file_name() else {
+        return location_key(path);
+    };
+    let folder = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    without_case(real_location(folder).join(name))
+}
+
+fn without_case(path: PathBuf) -> PathBuf {
+    if ignores_case(&path) {
+        lowercase(&path)
     } else {
-        real
+        path
     }
 }
 

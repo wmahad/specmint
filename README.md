@@ -323,7 +323,7 @@ const options: Partial<HookOptions> = {
 };
 ```
 
-The first run writes a typed starter file, and later runs never change it. `importPath` is relative to the hooks folder, and `name` (default `useCustomHookOptions`) is the function it exports.
+The first run writes a typed starter file, and later runs never overwrite it. `output.clean` removes it only when the config no longer names it and you have not edited it. `importPath` is relative to the hooks folder, and `name` (default `useCustomHookOptions`) is the function it exports.
 
 ### Several configs, function configs and the API
 

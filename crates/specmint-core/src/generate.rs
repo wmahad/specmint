@@ -268,14 +268,17 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
         spec: &spec,
     };
     let mut warnings = selection.warnings(&ctx)?;
-    let starters = Starters::find(
-        &config.output.path,
-        registry.starter_files(&config, &selection)?,
-    );
-    warnings.extend(starters.warnings.iter().cloned());
 
     let fingerprint = GenerateFingerprint::for_config(&config.cache.dir, config.name.as_deref());
     let recorded = fingerprint.read()?;
+    let clean = config.output.clean && opts.mode != Some(GenerateMode::Types);
+    let starters = Starters::find(
+        &config.output.path,
+        clean,
+        registry.starter_files(&config, &selection)?,
+        &recorded.starters,
+    );
+    warnings.extend(starters.warnings.iter().cloned());
     let root = absolute(&config.root.clone().unwrap_or_default());
     let passes = OutputPasses::resolve(&config.output, &root, &mut warnings);
     if opts.dry_run {
@@ -343,7 +346,6 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
     report.timings.emit = t2.elapsed();
     starters.check(&config.output.path, &files)?;
 
-    let clean = config.output.clean && opts.mode != Some(GenerateMode::Types);
     report.files = compare_outputs(
         &config.output.path,
         clean,
@@ -370,7 +372,7 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
         return Ok(report);
     }
 
-    fingerprint.remove()?;
+    fingerprint.reset(&starters.record())?;
     let t3 = Instant::now();
     report.written = write_outputs(&config.output.path, clean, &files, &starters)?;
     report.written.extend(starters.write()?);
@@ -387,8 +389,8 @@ pub fn generate(opts: GenerateOptions) -> Result<GenerateReport> {
     } else {
         &run_hash
     };
-    let recording =
-        written_hashes(&files, &generated).and_then(|hashes| fingerprint.write(done_hash, &hashes));
+    let recording = written_hashes(&files, &generated)
+        .and_then(|hashes| fingerprint.write(done_hash, &hashes, &starters.record()));
     report.timings.total = started.elapsed();
     if let Some(message) = outcome.failure {
         if let Err(e) = recording {

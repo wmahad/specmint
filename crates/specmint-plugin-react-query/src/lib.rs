@@ -89,7 +89,7 @@ pub struct ReactQueryOptions {
     pub suspense: SuspenseSetting,
     #[serde(default)]
     pub infinite: InfiniteSetting,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "specmint_hooks::not_null")]
     pub custom_options: Option<CustomOptions>,
     #[serde(default)]
     pub return_type: HookReturnType,

@@ -25,7 +25,7 @@ use custom_options::CUSTOM_OPTIONS;
 pub use custom_options::{CustomHook, CustomOptions, HOOK_OPTIONS};
 use infinite::PagingInput;
 pub use infinite::{Infinite, InfiniteOptions, InfiniteSetting, Paging, ParamPath};
-pub use keys::{KeyEntry, KeyFormat, KeyOptions, KeyPrefix, KeyPreset};
+pub use keys::{KeyEntry, KeyFormat, KeyOptions, KeyPrefix, KeyPreset, not_null};
 use page_type::Types;
 
 const DEFAULT_QUERY_METHODS: [&str; 1] = ["GET"];

@@ -89,7 +89,7 @@ A hook the user writes and names with `customOptions`, which every generated hoo
 _Avoid_: default options, global options, options hook
 
 **Starter file**:
-A file specmint writes once for the user to edit, and never overwrites or cleans, such as the custom options hook.
+A file specmint writes once for the user to edit, and never overwrites, such as the custom options hook.
 _Avoid_: scaffold, template, stub
 
 **Type guard**:

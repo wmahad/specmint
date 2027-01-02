@@ -207,3 +207,133 @@ fn an_import_path_naming_a_generated_file_is_a_config_error() {
         assert!(!dir.path().join("gen").exists());
     }
 }
+
+fn unused(report: &GenerateReport) -> Vec<&String> {
+    report
+        .warnings
+        .iter()
+        .filter(|warning| warning.contains("is no longer used"))
+        .collect()
+}
+
+fn without_the_starter() -> [serde_json::Value; 3] {
+    [
+        json!(false),
+        json!({ "hooks": true }),
+        json!({ "hooks": true, "customOptions": { "importPath": "./other" } }),
+    ]
+}
+
+#[test]
+fn an_edited_starter_the_config_no_longer_names_is_kept_and_reported() {
+    for react_query in without_the_starter() {
+        let dir = project("./useCustomHookOptions");
+        run(dir.path());
+        write(dir.path(), STARTER, MINE);
+        write_config(dir.path(), react_query);
+        for _ in 0..2 {
+            for dry_run in [true, false] {
+                let report = generate(GenerateOptions {
+                    dry_run,
+                    ..options(dir.path())
+                })
+                .unwrap();
+                assert_eq!(
+                    unused(&report),
+                    [&format!(
+                        "{} is no longer used, and output.clean keeps it because you wrote or edited it; delete it by hand if you don't need it",
+                        dir.path().join(STARTER).display()
+                    )]
+                );
+                assert_eq!(status(&report, dir.path(), STARTER), None);
+                assert_eq!(read(dir.path(), STARTER), MINE);
+            }
+        }
+        std::fs::remove_file(dir.path().join(STARTER)).unwrap();
+        assert!(unused(&run(dir.path())).is_empty());
+    }
+}
+
+#[test]
+fn an_untouched_starter_the_config_no_longer_names_is_cleaned() {
+    for react_query in without_the_starter() {
+        let dir = project("./useCustomHookOptions");
+        run(dir.path());
+        write_config(dir.path(), react_query);
+        let report = run(dir.path());
+        assert!(unused(&report).is_empty());
+        assert_eq!(
+            status(&report, dir.path(), STARTER),
+            Some(FileStatus::Removed)
+        );
+        assert!(!dir.path().join(STARTER).exists());
+    }
+}
+
+#[test]
+fn a_module_the_user_wrote_is_kept_like_an_edited_starter() {
+    let dir = project("./useCustomHookOptions");
+    write(dir.path(), STARTER, MINE);
+    run(dir.path());
+    write_config(dir.path(), json!(false));
+    assert_eq!(unused(&run(dir.path())).len(), 1);
+    assert_eq!(read(dir.path(), STARTER), MINE);
+}
+
+#[test]
+fn a_generated_file_never_overwrites_an_edited_starter() {
+    let dir = project("./addPet");
+    run(dir.path());
+    write(dir.path(), "gen/hooks/addPet.ts", MINE);
+    write_config(dir.path(), json!({ "hooks": true }));
+    let error = generate(options(dir.path())).unwrap_err().to_string();
+    assert!(
+        error.starts_with("config: specmint would overwrite ")
+            && error.ends_with("you wrote or edited as a custom options file; move or delete it"),
+        "{error}"
+    );
+    assert_eq!(read(dir.path(), "gen/hooks/addPet.ts"), MINE);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_starter_only_an_output_pass_changed_counts_as_untouched() {
+    let dir = project("./useCustomHookOptions");
+    let config = dir.path().join("specmint.config.json");
+    let with_pass = std::fs::read_to_string(&config).unwrap().replace(
+        "\"clean\":true",
+        "\"clean\":true,\"postGenerate\":[\"for f in gen/hooks/*.ts; do echo '// formatted' >> $f; done\"]",
+    );
+    std::fs::write(&config, with_pass).unwrap();
+    run(dir.path());
+    assert!(read(dir.path(), STARTER).ends_with("// formatted\n"));
+    write_config(dir.path(), json!(false));
+    assert!(unused(&run(dir.path())).is_empty());
+    assert!(!dir.path().join(STARTER).exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_starter_keeps_its_link_and_its_target() {
+    for target in ["ext/real.ts", "gen/mine/real.ts"] {
+        let dir = project("./useCustomHookOptions");
+        write(dir.path(), target, MINE);
+        std::fs::create_dir_all(dir.path().join("gen/hooks")).unwrap();
+        let link = dir.path().join(STARTER);
+        std::os::unix::fs::symlink(Path::new("../..").join(target), &link).unwrap();
+        for react_query in [
+            json!({ "hooks": true, "customOptions": { "importPath": "./useCustomHookOptions" } }),
+            json!(false),
+        ] {
+            write_config(dir.path(), react_query);
+            let report = generate(GenerateOptions {
+                force: true,
+                ..options(dir.path())
+            })
+            .unwrap();
+            assert_eq!(status(&report, dir.path(), STARTER), None);
+            assert!(link.is_symlink(), "{target}");
+            assert_eq!(read(dir.path(), STARTER), MINE);
+        }
+    }
+}

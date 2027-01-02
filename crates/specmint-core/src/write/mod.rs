@@ -176,7 +176,10 @@ fn removed_files(
         let path = entry.path();
         if entry.file_type()?.is_dir() {
             removed_files(&path, false, generated, starters, removed)?;
-        } else if !generated.contains(&path) && !starters.holds(&path) {
+        } else if !generated.contains(&path)
+            && !starters.holds(&path)
+            && !starters.has_any_in(&path)
+        {
             removed.push(path);
         }
     }
