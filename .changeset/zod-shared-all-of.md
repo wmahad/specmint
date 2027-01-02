@@ -2,4 +2,10 @@
 "specmint": patch
 ---
 
-Generating zod schemas no longer takes exponentially long when an `allOf` reaches the same schema by more than one path, and neither does checking the page params of an infinite query against such a response. A recursive union that refers to itself through an alias, such as `Alias: { allOf: [{ $ref: Node }] }`, no longer crashes the zod plugin.
+Types, zod schemas and factories agree on schemas that mix types with keywords for objects:
+
+- `allOf: [Pet, { required: [name] }]` makes `name` required, where zod accepted a missing one.
+- A string, number, enum or array beside `{ required }` or `{ additionalProperties }` in an `allOf` keeps its own type and schema, where zod rejected every value.
+- A written `type` wins over keywords for another type: `{ type: string, required: [a] }` and `{ type: integer, minLength: 2 }` are `string` and `number` instead of `unknown`.
+
+Generating no longer takes exponentially long when an `allOf` or `oneOf` reaches the same schema by more than one path, and a recursive union that refers to itself through an alias no longer crashes the zod plugin.

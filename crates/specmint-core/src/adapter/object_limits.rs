@@ -243,6 +243,9 @@ impl<'a> Fold<'a> {
                 None => undeclared.push(name.clone()),
             }
         }
+        if undeclared.len() + unplaced.len() == self.names_required_by(member).len() {
+            return (self.placed_copy(member), None, unplaced);
+        }
         let mut rest = match self.placed_copy(member) {
             Value::Object(map) if map.contains_key("$ref") => self
                 .target(member)
@@ -252,18 +255,10 @@ impl<'a> Fold<'a> {
             Value::Object(map) => map,
             other => return (other, None, unplaced),
         };
-        if rest.contains_key("allOf") || rest.contains_key("oneOf") || rest.contains_key("anyOf") {
-            rest = self
-                .placed_copy(member)
-                .as_object()
-                .cloned()
-                .unwrap_or_default();
-        } else {
-            undeclared.extend(unplaced.iter().cloned());
-            rest.shift_remove("required");
-            if !undeclared.is_empty() {
-                rest.insert("required".into(), json!(undeclared));
-            }
+        undeclared.extend(unplaced.iter().cloned());
+        rest.shift_remove("required");
+        if !undeclared.is_empty() {
+            rest.insert("required".into(), json!(undeclared));
         }
         let added = (!properties.is_empty()).then(|| {
             let required: Vec<&String> = properties.keys().collect();
