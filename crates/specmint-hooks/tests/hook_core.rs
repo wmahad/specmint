@@ -126,6 +126,8 @@ fn names_follow_kubb_and_share_one_dedupe_suffix() {
         MutationNames {
             hook: "useGetPetById_2".into(),
             key: "getPetById_2MutationKey".into(),
+            key_type: "GetPetById_2MutationKey".into(),
+            arg_type: "GetPetById_2MutationArg".into(),
             options: "getPetById_2MutationOptions".into(),
         }
     );

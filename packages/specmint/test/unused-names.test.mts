@@ -55,7 +55,8 @@ for (const [{ label, write }, parser] of cases.flatMap((spec) => ["data", "faker
     parser === "data"
       ? { hooks: true, suspense: true, returnType: "full", infinite: { queryParam: "limit" } }
       : { hooks: false, infinite: { queryParam: "limit" } };
-  const { suspense: _suspense, ...vueQuery } = { suspense: false, ...reactQuery };
+  const { suspense: _suspense, ...vueOptions } = { suspense: false, ...reactQuery };
+  const vueQuery = { ...vueOptions, output: { path: "vue-hooks", ...(label === "findings" && { banner: "// @ts-nocheck" }) } };
   test(`${name} with every plugin, msw parser ${parser}${parser === "faker" ? ", client validation" : ""}, React Query ${JSON.stringify(reactQuery)} and no banner passes tsc --strict --noUnusedLocals --noUnusedParameters`, () => {
     const project = path.join(dir, name);
     mkdirSync(project);

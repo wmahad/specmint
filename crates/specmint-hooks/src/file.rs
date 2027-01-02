@@ -7,84 +7,69 @@ use specmint::naming::quote;
 use specmint::plugin::OutputFile;
 use specmint::write::import_between;
 
-use crate::{CustomHook, HOOK_OPTIONS, HookCore, HookKind, HookOperation, QueryVariant};
+use crate::{CustomHook, HOOK_OPTIONS, HookCore, HookKind, HookOperation};
 
 pub const CLIENT_CONFIG: &str =
     "Omit<Options<Record<never, never>>, 'throwOnError' | 'contentType'>";
 
-const QUERY_HOOK_OPTIONS: &str = "type QueryHookOptions<THook> = THook extends (options: never, hookOptions?: { query?: infer TOptions }) => unknown
+pub struct HookOptionsTypes {
+    pub query: &'static str,
+    pub mutation: &'static str,
+}
+
+pub const TANSTACK_HOOK_OPTIONS: HookOptionsTypes = HookOptionsTypes {
+    query: "type QueryHookOptions<THook> = THook extends (options: never, hookOptions?: { query?: infer TOptions }) => unknown
   ? Omit<NonNullable<TOptions>, 'client' | 'queryKey' | 'select'>
   : never;
-";
-
-const MUTATION_HOOK_OPTIONS: &str = "type MutationHookOptions<THook> = THook extends (hookOptions?: { mutation?: infer TOptions }) => unknown
+",
+    mutation: "type MutationHookOptions<THook> = THook extends (hookOptions?: { mutation?: infer TOptions }) => unknown
   ? Omit<NonNullable<TOptions>, 'client' | 'mutationKey'>
   : never;
-";
+",
+};
 
-pub struct HookFile<'r, 't, 'a> {
-    pub path: String,
-    pub operation: &'r HookOperation<'t, 'a>,
-    pub hooks: bool,
+pub struct HookFile<'c> {
     runtime: String,
     client: String,
     ts_file: String,
-    custom: Option<CustomImport<'r>>,
+    custom: Option<CustomImport<'c>>,
 }
 
-struct CustomImport<'r> {
-    hook: &'r CustomHook,
+struct CustomImport<'c> {
+    hook: &'c CustomHook,
     from: String,
     hook_options: String,
 }
 
-impl HookFile<'_, '_, '_> {
-    pub fn contents(
-        &self,
-        types: &[&str],
-        values: &[&str],
-        query: impl Fn(&mut String, QueryVariant),
-        mutation: impl Fn(&mut String),
-    ) -> String {
-        let operation = self.operation;
-        let mut out = self.imports(types, values);
-        out.push('\n');
-        out.push_str(&operation.local_types.source);
-        match operation.kind {
-            HookKind::Query => {
-                out.push_str(operation.key_helper());
-                for (position, variant) in operation.variants(self.hooks).into_iter().enumerate() {
-                    if position > 0 {
-                        out.push('\n');
-                    }
-                    query(&mut out, variant);
-                }
-            }
-            HookKind::Mutation => mutation(&mut out),
-        }
-        out
+impl HookFile<'_> {
+    pub fn has_custom_options(&self) -> bool {
+        self.custom.is_some()
     }
 
-    fn imports(&self, types: &[&str], values: &[&str]) -> String {
-        let library = quote(&self.operation.import_path);
+    pub fn imports(
+        &self,
+        operation: &HookOperation<'_, '_>,
+        library_types: &[&str],
+        library_values: &str,
+    ) -> String {
+        let library = quote(&operation.import_path);
         let runtime = quote(&self.runtime);
         let client = quote(&self.client);
         let mut out = String::new();
-        if !types.is_empty() {
+        if !library_types.is_empty() {
             let _ = writeln!(
                 out,
                 "import type {{ {} }} from {library};",
-                types.join(", ")
+                library_types.join(", ")
             );
         }
         let _ = writeln!(
             out,
             "import type {{ {} }} from {runtime};",
-            self.operation.client_types().join(", ")
+            operation.client_types().join(", ")
         );
         let ts_file = quote(&self.ts_file);
-        let type_imports: Vec<String> = self
-            .operation
+        let type_imports: Vec<String> = operation
             .type_imports()
             .into_iter()
             .map(|(name, _)| name)
@@ -96,19 +81,19 @@ impl HookFile<'_, '_, '_> {
                 type_imports.join(", ")
             );
         }
-        if let Some((name, _)) = self.operation.value_import() {
+        if let Some((name, _)) = operation.value_import() {
             let _ = writeln!(out, "import {{ {name} }} from {ts_file};");
         }
-        if let Some(import) = self.operation.namespace_import() {
+        if let Some(import) = operation.namespace_import() {
             let _ = writeln!(out, "{import} from {ts_file};");
         }
-        if !values.is_empty() {
-            let _ = writeln!(out, "import {{ {} }} from {library};", values.join(", "));
+        if !library_values.is_empty() {
+            let _ = writeln!(out, "import {library_values} from {library};");
         }
         let _ = writeln!(
             out,
             "import {{ {} }} from {client};",
-            self.operation.client_function
+            operation.client_function
         );
         if let Some(custom) = &self.custom {
             let _ = writeln!(
@@ -123,14 +108,17 @@ impl HookFile<'_, '_, '_> {
                 quote(&custom.from)
             );
         }
+        out.push('\n');
+        out.push_str(&operation.local_types.source);
         out
     }
 
-    pub fn has_custom_options(&self) -> bool {
-        self.custom.is_some()
-    }
-
-    pub fn custom_options(&self, out: &mut String, hook: &str) -> &'static str {
+    pub fn custom_options(
+        &self,
+        out: &mut String,
+        operation: &HookOperation<'_, '_>,
+        hook: &str,
+    ) -> &'static str {
         let Some(custom) = &self.custom else {
             return "";
         };
@@ -138,9 +126,7 @@ impl HookFile<'_, '_, '_> {
             out,
             "  const customOptions: {HOOK_OPTIONS}[{}] | undefined = {};",
             quote(hook),
-            custom
-                .hook
-                .call(hook, &self.operation.operation().operation_id)
+            custom.hook.call(hook, &operation.operation().operation_id)
         );
         "...customOptions, "
     }
@@ -151,42 +137,40 @@ impl HookCore<'_> {
         &self,
         output: &OutputConfig,
         hooks: bool,
-        render: impl Fn(&HookFile<'_, '_, '_>) -> String,
+        types: &HookOptionsTypes,
+        render: impl Fn(&HookOperation<'_, '_>, &HookFile<'_>) -> String,
     ) -> Result<Vec<OutputFile>> {
-        let operations = self.operations()?;
-        let hook_options = self.settings.file(&format!("{HOOK_OPTIONS}.ts"));
-        let custom = self.settings.custom_options.as_ref().filter(|_| hooks);
-        let file_of = |operation: &HookOperation<'_, '_>| {
+        let path = |operation: &HookOperation<'_, '_>| {
             self.settings.file(&format!("{}.ts", operation.names.file))
         };
         let mut files = Vec::new();
+        let operations = self.operations()?;
+        let hook_options = self.settings.file(&format!("{HOOK_OPTIONS}.ts"));
+        let custom = self.settings.custom_options.as_ref().filter(|_| hooks);
         for operation in &operations {
-            let path = file_of(operation);
+            let file = path(operation);
             let client_file = self
                 .client
                 .file(&format!("{}.ts", operation.client_function));
-            let file = HookFile {
-                operation,
-                hooks,
-                runtime: self.client.runtime_import(output, &path),
-                client: import_between(output, &path, &client_file),
-                ts_file: import_between(output, &path, &self.ts_file),
+            let hook_file = HookFile {
+                runtime: self.client.runtime_import(output, &file),
+                client: import_between(output, &file, &client_file),
+                ts_file: import_between(output, &file, &self.ts_file),
                 custom: custom.map(|hook| CustomImport {
                     hook,
                     from: hook.import(output),
-                    hook_options: import_between(output, &path, &hook_options),
+                    hook_options: import_between(output, &file, &hook_options),
                 }),
-                path,
             };
             files.push(OutputFile {
-                contents: render(&file),
-                relative_path: PathBuf::from(file.path),
+                contents: render(operation, &hook_file),
+                relative_path: PathBuf::from(file),
             });
         }
         if custom.is_some() {
             files.push(OutputFile {
-                contents: hook_options_file(&operations, |operation| {
-                    import_between(output, &hook_options, &file_of(operation))
+                contents: hook_options_file(&operations, types, |operation| {
+                    import_between(output, &hook_options, &path(operation))
                 }),
                 relative_path: PathBuf::from(hook_options),
             });
@@ -197,6 +181,7 @@ impl HookCore<'_> {
 
 fn hook_options_file(
     operations: &[HookOperation<'_, '_>],
+    types: &HookOptionsTypes,
     import: impl Fn(&HookOperation<'_, '_>) -> String,
 ) -> String {
     let mut out = String::new();
@@ -227,8 +212,8 @@ fn hook_options_file(
         }
     }
     for (kind, helper) in [
-        (HookKind::Query, QUERY_HOOK_OPTIONS),
-        (HookKind::Mutation, MUTATION_HOOK_OPTIONS),
+        (HookKind::Query, types.query),
+        (HookKind::Mutation, types.mutation),
     ] {
         if operations.iter().any(|operation| operation.kind == kind) {
             out.push('\n');

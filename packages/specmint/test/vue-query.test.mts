@@ -133,8 +133,8 @@ import {
   useFindPetsByTags,
   useGetPetById,
   type GetPetByIdQueryKey,
-} from "./gen/vue-hooks/index.ts";
-import { listPetsInfiniteQueryOptions, useListPetsInfinite } from "./paged/vue-hooks/index.ts";
+} from "./gen/hooks/index.ts";
+import { listPetsInfiniteQueryOptions, useListPetsInfinite } from "./paged/hooks/index.ts";
 import type { AddPetOptions, AddPetStatus200, GetPetByIdResponses, Pet } from "./gen/types.ts";
 import type { PetPage } from "./paged/types.ts";
 import type { ResponseErrorOf } from "./gen/clients/index.ts";
@@ -217,7 +217,7 @@ export async function setup(): Promise<void> {
 `;
 
 const customCallSite = `
-import type { HookOptions } from "./custom/vue-hooks/index.ts";
+import type { HookOptions } from "./custom/hooks/index.ts";
 
 export const options: Partial<HookOptions> = {
   useListPets: { staleTime: 1000, enabled: (query) => query.queryKey.length > 0 },
@@ -254,14 +254,56 @@ test("generated factories and hooks type-check against Vue Query v5 under tsc --
 });
 
 test("reactQuery and vueQuery write side by side, and one folder for both is an error", () => {
-  generate("both", "petstore.yaml", { reactQuery: { hooks: true }, vueQuery: { hooks: true } });
+  generate("both", "petstore.yaml", { reactQuery: { hooks: true }, vueQuery: { output: { path: "vue-hooks" }, hooks: true } });
   assert.match(readFileSync(path.join(dir, "both", "hooks", "getPetById.ts"), "utf8"), /@tanstack\/react-query/);
   assert.match(readFileSync(path.join(dir, "both", "vue-hooks", "getPetById.ts"), "utf8"), /@tanstack\/vue-query/);
   typeCheck([], ["both"]);
 
-  const shared = run("shared", "petstore.yaml", { reactQuery: true, vueQuery: { output: { path: "hooks" } } });
+  const shared = run("shared", "petstore.yaml", { reactQuery: true, vueQuery: true });
   assert.notEqual(shared.status, 0);
   assert.match(shared.stderr, /reactQuery writes hooks\/index\.ts, which the vueQuery barrel also writes; give reactQuery another output\.path/);
+});
+
+const treeSpec = `
+openapi: 3.0.3
+info: { title: tree, version: "1" }
+paths:
+  /tree:
+    get:
+      operationId: getTree
+      responses: { "200": { description: ok, content: { application/json: { schema: { $ref: "#/components/schemas/Tree" } } } } }
+components:
+  schemas:
+    Tree: { oneOf: [{ type: string }, { type: array, items: { $ref: "#/components/schemas/Tree" } }] }
+`;
+
+const treeCallSite = `
+import { useQuery } from "@tanstack/vue-query";
+import type { Tree } from "./tree/types.ts";
+import { getTreeQueryOptions, useGetTree } from "./tree/hooks/index.ts";
+
+type Same<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
+
+const tree = useGetTree();
+const length = useGetTree({}, { query: { select: (value) => value.length } });
+const plain = useQuery(getTreeQueryOptions());
+
+export const same: [
+  Same<typeof tree.data.value, Tree | undefined>,
+  Same<typeof length.data.value, number | undefined>,
+  Same<typeof plain.data.value, Tree | undefined>,
+] = [true, true, true];
+`;
+
+test("a response that is an array of itself keeps its type, and warns when the hook files are type-checked", () => {
+  writeFileSync(path.join(dir, "tree.yaml"), treeSpec);
+  generate("tree", "tree.yaml", { vueQuery: { hooks: true, output: { path: "hooks", banner: "// @ts-nocheck" } } });
+  writeFileSync(path.join(dir, "tree.mts"), treeCallSite);
+  typeCheck(["tree.mts"], ["tree"]);
+
+  const checked = run("tree-checked", "tree.yaml", { vueQuery: true });
+  assert.equal(checked.status, 0, checked.stderr);
+  assert.match(checked.stderr, /getTree takes or returns a type that contains itself .*set plugins\.vueQuery\.output\.banner to `\/\/ @ts-nocheck`/);
 });
 
 type Seen = { method: string; url: string; body: string };
@@ -289,7 +331,7 @@ async function api(root: string, route: (request: Request) => unknown): Promise<
     seen.push({ method: request.method, url: request.url, body: await request.clone().text() });
     return new Response(JSON.stringify(await route(request)), { status: 200, headers: { "content-type": "application/json" } });
   };
-  const hooks = await import(pathToFileURL(path.join(dir, root, "vue-hooks", "index.ts")).href);
+  const hooks = await import(pathToFileURL(path.join(dir, root, "hooks", "index.ts")).href);
   return { hooks, query: await import("@tanstack/vue-query"), vue: await import("vue"), seen };
 }
 
@@ -458,7 +500,7 @@ test("an infinite hook pages through a cursor and starts again when its paramete
 test("a bigint parameter is text in the key, and a caller's options win over the custom ones", async () => {
   const vueQuery = { hooks: true, customOptions: { importPath: "./useCustomHookOptions" } };
   generate("custom-run", "pages.yaml", { vueQuery }, { integerType: "bigint" });
-  const starter = path.join(dir, "custom-run", "vue-hooks", "useCustomHookOptions.ts");
+  const starter = path.join(dir, "custom-run", "hooks", "useCustomHookOptions.ts");
   const edited = readFileSync(starter, "utf8").replace("> = {};", "> = {\n  useGetOwner: { meta: { from: 'shared' }, gcTime: 1234 },\n};");
   assert.match(edited, /gcTime: 1234/);
   writeFileSync(starter, edited);

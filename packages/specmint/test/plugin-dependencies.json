@@ -312,6 +312,9 @@
         "hooks": true
       },
       "vueQuery": {
+        "output": {
+          "path": "vue-hooks"
+        },
         "hooks": true
       }
     },

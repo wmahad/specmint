@@ -80,7 +80,6 @@ for (const [index, { extension, ending, resolutions }] of settings.entries()) {
             msw: { ...placed("msw"), parser: "faker" },
             client: { validator: "zod" },
             reactQuery: { hooks: true },
-            vueQuery: { hooks: true },
           },
         }),
       );

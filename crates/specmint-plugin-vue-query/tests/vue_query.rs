@@ -19,7 +19,7 @@ fn generate_with(yaml: &str, config: &Config) -> BTreeMap<String, String> {
 fn generate(yaml: &str, vue_query: Value) -> BTreeMap<String, String> {
     generate_with(yaml, &vue_config(json!({}), vue_query))
         .into_iter()
-        .filter(|(path, _)| path.starts_with("vue-hooks/"))
+        .filter(|(path, _)| path.starts_with("hooks/"))
         .collect()
 }
 
@@ -72,7 +72,7 @@ fn writes_one_file_per_operation_a_barrel_and_the_helpers_into_their_own_places(
     let files = generate_with(PETSTORE, &vue_config(json!({}), json!(true)));
     let hooks: Vec<&str> = files
         .keys()
-        .filter_map(|path| path.strip_prefix("vue-hooks/"))
+        .filter_map(|path| path.strip_prefix("hooks/"))
         .collect();
     assert_eq!(
         hooks,
@@ -95,7 +95,7 @@ fn writes_one_file_per_operation_a_barrel_and_the_helpers_into_their_own_places(
 #[test]
 fn a_query_factory_resolves_its_reactive_options_once_for_the_key_and_the_query_function() {
     assert_eq!(
-        generate(PETSTORE, json!(true))["vue-hooks/getPetById.ts"],
+        generate(PETSTORE, json!(true))["hooks/getPetById.ts"],
         "import { computed } from 'vue';
 import type { MaybeReactive } from '../.specmint/vueQuery';
 import { reactiveOption, resolveOptions } from '../.specmint/vueQuery';
@@ -124,7 +124,7 @@ export function getPetByIdQueryOptions<TData = UnwrappedResult<GetPetByIdRespons
 
 #[test]
 fn a_query_with_nothing_in_its_key_has_a_plain_key() {
-    let file = &generate(PETSTORE, json!(true))["vue-hooks/getInventory.ts"];
+    let file = &generate(PETSTORE, json!(true))["hooks/getInventory.ts"];
     assert!(file.contains("    queryKey: getInventoryQueryKey(),\n"));
     assert!(file.contains("(options: MaybeReactive<Options<GetInventoryOptions>> = {}) {"));
 }
@@ -132,7 +132,7 @@ fn a_query_with_nothing_in_its_key_has_a_plain_key() {
 #[test]
 fn a_mutation_factory_needs_no_library_helper() {
     assert_eq!(
-        generate(PETSTORE, json!(true))["vue-hooks/addPet.ts"],
+        generate(PETSTORE, json!(true))["hooks/addPet.ts"],
         "import type { MutationObserverOptions } from '@tanstack/vue-query';
 import type { Options, ResponseErrorOf, UnwrappedResult } from '../.specmint/client';
 import type { AddPetOptions, AddPetResponses } from '../types';
@@ -153,7 +153,7 @@ export function addPetMutationOptions<TContext = unknown>(config: Omit<Options<R
 #[test]
 fn hooks_wrap_the_factories_and_return_the_key_as_a_computed() {
     let files = generate(PETSTORE, json!({ "hooks": true }));
-    let query = &files["vue-hooks/getPetById.ts"];
+    let query = &files["hooks/getPetById.ts"];
     assert!(query.starts_with(
         "import type { ComputedRef, MaybeRefOrGetter } from 'vue';\nimport { computed, toValue } from 'vue';\n"
     ));
@@ -172,7 +172,7 @@ fn hooks_wrap_the_factories_and_return_the_key_as_a_computed() {
 }
 "
     ));
-    assert!(files["vue-hooks/addPet.ts"].ends_with(
+    assert!(files["hooks/addPet.ts"].ends_with(
         "  const { mutation: { client: queryClient, ...mutationConfig } = {}, client: config } = hookOptions;
   return useMutation({ ...addPetMutationOptions<TContext>(config), ...mutationConfig, mutationKey: mutationConfig.mutationKey ?? addPetMutationKey() }, queryClient);
 }
@@ -191,7 +191,7 @@ fn infinite_queries_read_the_page_param_beside_the_resolved_query() {
         PAGES,
         json!({ "hooks": true, "infinite": { "queryParam": "page" } }),
     );
-    let file = &files["vue-hooks/listPets.ts"];
+    let file = &files["hooks/listPets.ts"];
     assert!(file.contains(
         "    queryKey: reactiveOption(() => listPetsInfiniteQueryKey(request.value)),
     queryFn: reactiveOption(() => {
@@ -211,18 +211,18 @@ fn hooks_spread_the_custom_options_between_the_factory_and_the_callers_options()
         PAGES,
         json!({ "hooks": true, "customOptions": { "importPath": "./useCustomHookOptions" } }),
     );
-    let query = &files["vue-hooks/listPets.ts"];
+    let query = &files["hooks/listPets.ts"];
     assert!(query.contains(
         "  const customOptions: HookOptions['useListPets'] | undefined = useCustomHookOptions({ hookName: 'useListPets', operationId: 'listPets' });\n"
     ));
     assert!(
         query.contains("useQuery({ ...factory, ...customOptions, ...queryConfig, queryKey } as ")
     );
-    assert!(files["vue-hooks/searchPets.ts"].contains(
+    assert!(files["hooks/searchPets.ts"].contains(
         "useMutation({ ...searchPetsMutationOptions<TContext>(config), ...customOptions, ...mutationConfig,"
     ));
     assert!(
-        files["vue-hooks/HookOptions.ts"]
+        files["hooks/HookOptions.ts"]
             .contains("  useSearchPets: MutationHookOptions<typeof useSearchPets>;\n")
     );
 }
@@ -236,7 +236,7 @@ fn keys_methods_and_import_paths_follow_the_shared_options() {
             "queryKey": { "preset": "operationId", "prefix": "app" },
         }),
     );
-    let file = &files["vue-hooks/searchPets.ts"];
+    let file = &files["hooks/searchPets.ts"];
     assert!(file.contains("import { queryOptions } from './query';"));
     assert!(file.contains(
         "['app', { operationId: 'searchPets' }, ...(options.body !== undefined ? [options.body] : [])] as const"
@@ -278,7 +278,7 @@ fn a_full_return_type_with_a_data_client_is_a_config_error() {
         .starts_with("config: plugins.vueQuery.returnType `full` needs the client's whole result")
     );
     let full = generate(PETSTORE, json!({ "returnType": "full" }));
-    assert!(full["vue-hooks/getPetById.ts"].contains("RequestResult<GetPetByIdResponses, true>"));
+    assert!(full["hooks/getPetById.ts"].contains("RequestResult<GetPetByIdResponses, true>"));
 }
 
 #[test]
@@ -306,11 +306,10 @@ fn a_client_function_named_like_an_import_is_renamed() {
         json!({ "hooks": true, "query": { "methods": ["GET", "POST"] } }),
     );
     assert!(
-        files["vue-hooks/computed.ts"]
-            .contains("import { computed_2 } from '../clients/computed_2';")
+        files["hooks/computed.ts"].contains("import { computed_2 } from '../clients/computed_2';")
     );
     assert!(
-        files["vue-hooks/toValue.ts"].contains("import { toValue_2 } from '../clients/toValue_2';")
+        files["hooks/toValue.ts"].contains("import { toValue_2 } from '../clients/toValue_2';")
     );
 }
 
@@ -332,4 +331,71 @@ fn hooks_work_with_a_custom_client_and_in_the_output_root() {
     );
     assert!(file.contains("from './.specmint/vueQuery';"));
     assert!(!files["index.ts"].contains(".specmint"));
+}
+
+const ENDLESS: &str = r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths:
+  /tree:
+    get:
+      operationId: getTree
+      responses:
+        "200": { description: ok, content: { application/json: { schema: { type: object, properties: { tree: { $ref: "#/components/schemas/Tree" } } } } } }
+    put:
+      operationId: saveTree
+      requestBody: { content: { application/json: { schema: { $ref: "#/components/schemas/Tree" } } } }
+      responses:
+        "200": { description: ok, content: { application/json: { schema: { $ref: "#/components/schemas/Tree" } } } }
+  /forest:
+    post:
+      operationId: findForest
+      requestBody: { content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Tree" } } } } }
+      responses:
+        "200": { description: ok, content: { application/json: { schema: { type: string } } } }
+  /wrapped:
+    post:
+      operationId: findWrapped
+      requestBody: { content: { application/json: { schema: { type: object, properties: { tree: { $ref: "#/components/schemas/Tree" } } } } } }
+      responses:
+        "200": { description: ok, content: { application/json: { schema: { type: string } } } }
+  /node:
+    get:
+      operationId: getNode
+      responses:
+        "200": { description: ok, content: { application/json: { schema: { $ref: "#/components/schemas/Node" } } } }
+        "400": { description: bad, content: { application/json: { schema: { $ref: "#/components/schemas/Tree" } } } }
+components:
+  schemas:
+    Tree: { oneOf: [{ type: string }, { type: array, items: { $ref: "#/components/schemas/Tree" } }] }
+    Node: { type: object, properties: { children: { type: array, items: { $ref: "#/components/schemas/Node" } } } }
+"##;
+
+#[test]
+fn a_query_type_vue_query_cannot_hold_warns_unless_the_files_are_not_checked() {
+    let warning = |id: &str| {
+        format!(
+            "{id} takes or returns a type that contains itself through an array or a union, which Vue Query's types cannot hold, so type-checking the vueQuery files reports TS5115 or TS2589; set plugins.vueQuery.output.banner to `// @ts-nocheck`"
+        )
+    };
+    let banner = |banner: &str| json!({ "output": { "path": "hooks", "banner": banner } });
+    assert_eq!(warnings(ENDLESS, json!(true)), Vec::<String>::new());
+    assert_eq!(
+        warnings(ENDLESS, banner("// @ts-nocheck")),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        warnings(ENDLESS, banner("/* mine */")),
+        [warning("getTree")]
+    );
+    assert_eq!(
+        warnings(
+            ENDLESS,
+            json!({
+                "output": { "path": "hooks", "banner": "" },
+                "query": { "methods": ["GET", "POST"] },
+            })
+        ),
+        [warning("getTree"), warning("findForest")]
+    );
 }
