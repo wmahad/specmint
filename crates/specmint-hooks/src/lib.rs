@@ -1,4 +1,5 @@
 mod custom_options;
+mod hook_file;
 mod infinite;
 mod keys;
 mod page_type;
@@ -23,6 +24,7 @@ use specmint_plugin_ts::{
 
 use custom_options::CUSTOM_OPTIONS;
 pub use custom_options::{CustomHook, CustomOptions, HOOK_OPTIONS};
+pub use hook_file::{CLIENT_CONFIG, HookFile};
 use infinite::PagingInput;
 pub use infinite::{Infinite, InfiniteOptions, InfiniteSetting, Paging, ParamPath};
 pub use keys::{KeyEntry, KeyFormat, KeyOptions, KeyPrefix, KeyPreset, not_null};
@@ -593,6 +595,14 @@ impl HookOperation<'_, '_> {
         key_url(&self.operation().code_path())
     }
 
+    pub fn variables_type(&self) -> String {
+        if self.options_required {
+            self.options_type().to_string()
+        } else {
+            format!("{} | void", self.options_type())
+        }
+    }
+
     fn has_parameters(&self, location: ParameterLocation) -> bool {
         self.operation()
             .parameters
@@ -667,16 +677,16 @@ impl HookOperation<'_, '_> {
         }
     }
 
-    pub fn query_fn(&self, variant: QueryVariant) -> String {
+    pub fn query_fn(&self, variant: QueryVariant, options: &str) -> String {
         let Some(paging) = self.paging.as_ref().filter(|_| variant.infinite()) else {
             return format!(
                 "{}({{ signal }}) => {}",
                 self.async_keyword(),
-                self.client_call("{ ...options, signal, throwOnError: true }")
+                self.client_call(&format!("{{ ...{options}, signal, throwOnError: true }}"))
             );
         };
         let arguments = format!(
-            "{{ ...options, query: {{ ...options.query, {} }} as NonNullable<{}['query']>, signal, throwOnError: true }}",
+            "{{ ...{options}, query: {{ ...{options}.query, {} }} as NonNullable<{}['query']>, signal, throwOnError: true }}",
             paging.page_value(),
             self.options_type()
         );
