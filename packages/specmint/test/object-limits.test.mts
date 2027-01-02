@@ -58,6 +58,7 @@ const cases: [name: string, schema: string, type: string, accepted: unknown[], r
   ["MemberOnly", `{ allOf: [ ${ref("Pet")}, { type: object, required: [name] } ] }`, "Pet & { name: string; }", [named], [pet]],
   ["MemberRef", `{ allOf: [ ${ref("Pet")}, ${ref("NeedsName")} ] }`, "Pet & NeedsName & { name: string; }", [named], [pet]],
   ["MemberNested", `{ allOf: [ { allOf: [ ${ref("PetAlias")}, { description: d } ] }, { allOf: [ ${ref("NeedsName")}, { type: object, properties: { c: { type: string } } } ] } ] }`, "PetAlias & (NeedsName & { c?: string; }) & { name: string; }", [named], [pet]],
+  ["MemberWrapped", `{ allOf: [ ${ref("Pet")}, { allOf: [ { type: object, required: [name] } ] } ] }`, "Pet & { name: string; }", [named], [pet]],
   ["MemberMore", `{ allOf: [ ${ref("Member")}, { type: object, required: [name, kind] } ] }`, "Member & { kind: string; }", [{ ...named, kind: "k" }], [named, { ...pet, kind: "k" }]],
   ["MemberTwice", `{ allOf: [ ${ref("Pet")}, { type: object, required: [name] }, { required: [name] } ], required: [name] }`, "Pet & { name: string; }", [named], [pet]],
   ["MemberFar", `{ allOf: [ ${objectA}, ${ref("Cat")}, { type: object, required: [a], properties: { c: { type: string } } } ] }`, "{ a: string; } & Cat & { c?: string; }", [{ a: "x" }], [{}]],

@@ -693,6 +693,14 @@ fn require_beside(members: &mut Vec<Value>, properties: Map<String, Value>) {
 
 fn inline_properties(member: &mut Value) -> Option<&mut Value> {
     let map = member.as_object_mut()?;
+    let wraps_one = map.len() == 1
+        && map
+            .get("allOf")
+            .and_then(Value::as_array)
+            .is_some_and(|members| members.len() == 1);
+    if wraps_one {
+        return map.get_mut("allOf")?.get_mut(0).and_then(inline_properties);
+    }
     let separate = ["$ref", "allOf", "oneOf", "anyOf"]
         .iter()
         .any(|name| map.contains_key(*name))
