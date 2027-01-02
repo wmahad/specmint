@@ -1,9 +1,11 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ptr;
 use std::rc::Rc;
 
+use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
 
+use super::model::common_multiple;
 use super::scope::Scope;
 use super::validate::{SpecNote, index, key, resolve_pointer};
 
@@ -35,6 +37,8 @@ const OBJECT_KEYS: [&str; 5] = [
     "discriminator",
 ];
 
+const OBJECT_FIELDS: [&str; 3] = ["properties", "required", "additionalProperties"];
+
 const LIMIT_KEYS: [&str; 11] = [
     "format",
     "minimum",
@@ -49,7 +53,26 @@ const LIMIT_KEYS: [&str; 11] = [
     "pattern",
 ];
 
+const ANNOTATIONS: [&str; 12] = [
+    "title",
+    "description",
+    "default",
+    "example",
+    "examples",
+    "deprecated",
+    "externalDocs",
+    "summary",
+    "$comment",
+    "readOnly",
+    "writeOnly",
+    "xml",
+];
+
+pub(super) const TYPE_LIST_MARK: &str = "x-type-list";
+
 const MOST_COPIED: usize = 10_000;
+const MOST_EXACT_STEPS: f64 = 1e14;
+const MOST_SPLIT: usize = 1_000;
 const DEEPEST_COPY: usize = 128;
 
 pub(super) struct Folded {
@@ -103,6 +126,14 @@ impl Kind {
             _ => (self == other).then_some(self),
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shape {
+    Objects,
+    Values,
+    Mixed,
+    Unknown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -205,11 +236,18 @@ impl Limits {
             },
             Kind::Integer => Self {
                 format: self.format,
-                minimum: self.minimum.map(|bound| whole(bound, f64::ceil)),
-                maximum: self.maximum.map(|bound| whole(bound, f64::floor)),
+                minimum: self
+                    .minimum
+                    .map(|bound| whole(bound, f64::ceil))
+                    .filter(|bound| bound.value as i64 != i64::MIN),
+                maximum: self
+                    .maximum
+                    .map(|bound| whole(bound, f64::floor))
+                    .filter(|bound| bound.value as i64 != i64::MAX),
                 multiple_of: self
                     .multiple_of
-                    .filter(|step| (1.0 / step).fract() != 0.0 || *step == 1.0),
+                    .and_then(integer_step)
+                    .map(|step| step as f64),
                 ..none
             },
             Kind::Array => Self {
@@ -272,6 +310,55 @@ impl Limits {
         }
     }
 
+    fn clash(&self, kind: Kind) -> Option<&'static [&'static str]> {
+        let limits = self.clone().for_kind(kind);
+        let crossed = |(min, max): (Option<u64>, Option<u64>)| matches!((min, max), (Some(a), Some(b)) if a > b);
+        if crossed(limits.length) {
+            return Some(&["minLength", "maxLength"]);
+        }
+        if crossed(limits.items) {
+            return Some(&["minItems", "maxItems"]);
+        }
+        let (min, max) = (limits.minimum?, limits.maximum?);
+        let inside = |value: f64| {
+            (value > min.value || (!min.exclusive && value == min.value))
+                && (value < max.value || (!max.exclusive && value == max.value))
+        };
+        let between = min.value < max.value || inside(min.value);
+        let step = match kind {
+            Kind::Integer => Some(limits.multiple_of.unwrap_or(1.0)),
+            _ => limits.multiple_of,
+        };
+        let reached = step.is_none_or(|step| {
+            let steps = min.value / step;
+            if steps.abs() > MOST_EXACT_STEPS {
+                return true;
+            }
+            let nearest = steps.round();
+            let first = if is_multiple(min.value, step) {
+                nearest
+            } else {
+                steps.ceil()
+            };
+            [first, first + 1.0].into_iter().any(|steps| {
+                let value = steps * step;
+                let near = |bound: f64| (value - bound).abs() <= f64::EPSILON * 4.0 * bound.abs();
+                if near(min.value) {
+                    inside(min.value)
+                } else if near(max.value) {
+                    inside(max.value)
+                } else {
+                    inside(value)
+                }
+            })
+        });
+        match (between && reached, between && limits.multiple_of.is_some()) {
+            (true, _) => None,
+            (false, true) => Some(&["minimum", "maximum", "multipleOf"]),
+            (false, false) => Some(&["minimum", "maximum"]),
+        }
+    }
+
     fn pattern(&self) -> Option<String> {
         if self.patterns.len() < 2 {
             return self.patterns.first().cloned();
@@ -328,6 +415,67 @@ fn is_multiple(number: f64, step: f64) -> bool {
     (steps - steps.round()).abs() <= f64::EPSILON * 4.0 * steps.abs()
 }
 
+pub(super) fn only_constrains(schema: &Value) -> bool {
+    schema.as_object().is_some_and(|map| {
+        map.keys().all(|name| {
+            LIMIT_KEYS.contains(&name.as_str())
+                || ANNOTATIONS.contains(&name.as_str())
+                || name.starts_with("x-")
+        })
+    })
+}
+
+pub(super) fn write_whole_limits(schema: &mut Map<String, Value>) {
+    const NUMBERS: [&str; 3] = ["minimum", "maximum", "multipleOf"];
+    let fractional = NUMBERS
+        .iter()
+        .filter_map(|name| schema.get(*name))
+        .any(|limit| limit.is_number() && !limit.is_i64());
+    if !fractional || Kind::of(schema) != Some(Kind::Integer) {
+        return;
+    }
+    let whole = Limits::of(schema).for_kind(Kind::Integer);
+    for name in NUMBERS
+        .iter()
+        .chain(&["exclusiveMinimum", "exclusiveMaximum"])
+    {
+        schema.shift_remove(*name);
+    }
+    Limits {
+        format: None,
+        ..whole
+    }
+    .write(schema, Kind::Integer);
+}
+
+fn integer_step(step: f64) -> Option<i64> {
+    (1..=10_000_u32)
+        .map(|times| step * f64::from(times))
+        .find(|whole| {
+            whole.round() >= 1.0 && (whole - whole.round()).abs() <= f64::EPSILON * 4.0 * whole
+        })
+        .map(|whole| whole.round())
+        .or_else(|| decimal_integer_step(step))
+        .filter(|whole| *whole != 1.0 && *whole < i64::MAX as f64)
+        .map(|whole| whole as i64)
+}
+
+fn decimal_integer_step(step: f64) -> Option<f64> {
+    let text = step.to_string();
+    let (whole, fraction) = text.split_once('.')?;
+    let scale = 10_u64.checked_pow(u32::try_from(fraction.len()).ok()?)?;
+    let digits: u64 = format!("{whole}{fraction}").parse().ok()?;
+    Some((digits / greatest_divisor(digits, scale)) as f64)
+}
+
+fn greatest_divisor(a: u64, b: u64) -> u64 {
+    let (mut divisor, mut rest) = (a, b);
+    while rest != 0 {
+        (divisor, rest) = (rest, divisor % rest);
+    }
+    divisor
+}
+
 fn whole(bound: Bound, round: fn(f64) -> f64) -> Bound {
     if bound.value.fract() == 0.0 {
         return bound;
@@ -363,24 +511,6 @@ fn tighter_counts(
         _ => a.or(b),
     };
     (a.0.max(b.0), least(a.1, b.1))
-}
-
-fn common_multiple(a: f64, b: f64) -> Option<f64> {
-    if (a / b).fract() == 0.0 {
-        return Some(a);
-    }
-    if (b / a).fract() == 0.0 {
-        return Some(b);
-    }
-    let small_whole = |step: f64| step.fract() == 0.0 && step < u32::MAX as f64;
-    if !small_whole(a) || !small_whole(b) {
-        return None;
-    }
-    let (mut divisor, mut rest) = (a as u64, b as u64);
-    while rest != 0 {
-        (divisor, rest) = (rest, divisor % rest);
-    }
-    Some((a as u64 / divisor * b as u64) as f64)
 }
 
 fn is_numbered(pattern: &str) -> bool {
@@ -574,6 +704,11 @@ struct Fold<'a> {
     sizes: HashMap<*const Map<String, Value>, usize>,
     kept_refs: HashMap<*const Map<String, Value>, bool>,
     copies: HashMap<*const Value, Value>,
+    null_accepted: HashMap<*const Map<String, Value>, bool>,
+    null_open: HashMap<*const Map<String, Value>, usize>,
+    null_waiting: IndexMap<*const Map<String, Value>, usize>,
+    null_depends_on: usize,
+    shapes: HashMap<*const Map<String, Value>, Shape>,
     #[cfg(test)]
     steps: usize,
 }
@@ -589,6 +724,11 @@ impl<'a> Fold<'a> {
             sizes: HashMap::new(),
             kept_refs: HashMap::new(),
             copies: HashMap::new(),
+            null_accepted: HashMap::new(),
+            null_open: HashMap::new(),
+            null_waiting: IndexMap::new(),
+            null_depends_on: usize::MAX,
+            shapes: HashMap::new(),
             #[cfg(test)]
             steps: 0,
         }
@@ -625,6 +765,9 @@ impl<'a> Fold<'a> {
                             constrained: !matches!(plan.class, Member::Untyped(_))
                                 || position == Position::Member { constrained: true },
                         },
+                        _ if name == "anyOf" && map.contains_key(TYPE_LIST_MARK) => {
+                            Position::Elsewhere
+                        }
                         _ if scope.holds_schema_at(name) => Position::Schema,
                         _ => Position::Elsewhere,
                     };
@@ -633,6 +776,13 @@ impl<'a> Fold<'a> {
                     (name.clone(), child)
                 });
                 let mut written: Map<String, Value> = written.collect();
+                if scope.is_node() && position != Position::Elsewhere {
+                    self.note_clash(map, plan.as_deref(), at);
+                    self.note_beside_union(map, at);
+                }
+                if scope.is_node() {
+                    self.place_properties_beside_union(map, &mut written);
+                }
                 match plan {
                     Some(plan) => self.fold(map, &plan, &mut written, at, position),
                     None if position == Position::Schema => self.note_untyped(map, at),
@@ -647,6 +797,341 @@ impl<'a> Fold<'a> {
                 .collect(),
             _ => value.clone(),
         }
+    }
+
+    fn note_clash(&mut self, map: &'a Map<String, Value>, plan: Option<&Plan<'a>>, at: &str) {
+        if map.contains_key("enum") {
+            return;
+        }
+        let clash = |typed: &Typed| Some((typed.limits.clash(typed.kind)?, typed.nullable));
+        let found = match plan {
+            Some(plan) => {
+                let members = map.get("allOf").and_then(Value::as_array);
+                let told = members.into_iter().flatten().any(|schema| {
+                    matches!(self.member(schema), Member::Typed(typed) if clash(&typed).is_some())
+                });
+                plan.kept.iter().find_map(|kept| match kept {
+                    Kept::Typed(typed, _) if !told => clash(typed),
+                    _ => None,
+                })
+            }
+            None => Typed::of(map).as_ref().and_then(clash),
+        };
+        if let Some((names, nullable)) = found {
+            let names: Vec<String> = names.iter().map(|name| format!("`{name}`")).collect();
+            let satisfies = if nullable || is_nullable(map) {
+                "only `null` satisfies"
+            } else {
+                "no value satisfies"
+            };
+            self.notes.push(SpecNote::new(
+                format!("{satisfies} {} together", listed(&names)),
+                at.to_string(),
+            ));
+        }
+    }
+
+    fn note_beside_union(&mut self, map: &'a Map<String, Value>, at: &str) {
+        if map.contains_key("enum") || map.contains_key("allOf") {
+            return;
+        }
+        let Some((union, members)) = union_of(map) else {
+            return;
+        };
+        let rules_null_out = map.get("type").filter(|_| !is_nullable(map));
+        if let Some(kind) = rules_null_out.and_then(Value::as_str)
+            && !map.contains_key("properties")
+            && members.iter().any(|schema| self.accepts_null(schema))
+        {
+            self.notes.push(SpecNote::new(
+                format!(
+                    "`type: {kind}` rules out the `null` a `{union}` member allows, but the generated code accepts it"
+                ),
+                at.to_string(),
+            ));
+        }
+        let limits = Limits::of(map);
+        if limits == Limits::default() {
+            return;
+        }
+        let names: BTreeSet<&str> = if map.contains_key("type") {
+            Kind::of(map)
+                .map(|kind| limits.for_kind(kind).names())
+                .into_iter()
+                .flatten()
+                .collect()
+        } else {
+            let mut names = BTreeSet::new();
+            for schema in members {
+                self.applying(&limits, schema, &mut HashSet::new(), &mut names);
+            }
+            names
+        };
+        self.notes.extend(names.into_iter().map(|name| {
+            SpecNote::new(
+                format!("`{name}` is beside `{union}`, so the generated code does not check it"),
+                at.to_string(),
+            )
+        }));
+    }
+
+    fn place_properties_beside_union(
+        &mut self,
+        map: &'a Map<String, Value>,
+        written: &mut Map<String, Value>,
+    ) {
+        let decided = ["type", "enum", "allOf"]
+            .iter()
+            .any(|name| map.contains_key(*name));
+        let has_properties = map
+            .get("properties")
+            .and_then(Value::as_object)
+            .is_some_and(|properties| !properties.is_empty());
+        if decided || !has_properties {
+            return;
+        }
+        let Some((union, members)) = union_of(map) else {
+            return;
+        };
+        let accepts_null = members.iter().any(|schema| self.accepts_null(schema));
+        let split = match self.union_shape(members, &mut Vec::new()) {
+            Shape::Values => Some(None),
+            Shape::Mixed => {
+                let mut shared = Map::from_iter([("type".to_string(), json!("object"))]);
+                for name in OBJECT_FIELDS {
+                    if let Some(value) = written.get(name) {
+                        shared.insert(name.into(), value.clone());
+                    }
+                }
+                let shared = Value::Object(shared);
+                let mut left = MOST_SPLIT;
+                members
+                    .iter()
+                    .map(|schema| self.with_properties(schema, &shared, &mut left))
+                    .collect::<Option<Vec<Value>>>()
+                    .map(Some)
+            }
+            Shape::Objects | Shape::Unknown => None,
+        };
+        if let Some(split) = split {
+            for name in OBJECT_FIELDS.iter().chain(&["discriminator"]) {
+                written.shift_remove(*name);
+            }
+            if let Some(split) = split {
+                written.insert(union.into(), Value::Array(split));
+            }
+            self.changed = true;
+        } else if accepts_null && !is_nullable(map) {
+            written.insert("nullable".into(), Value::Bool(true));
+            self.changed = true;
+        }
+    }
+
+    fn with_properties(
+        &mut self,
+        schema: &'a Value,
+        shared: &Value,
+        left: &mut usize,
+    ) -> Option<Value> {
+        *left = left.checked_sub(1)?;
+        let nullable = self.accepts_null(schema);
+        let mut placed = match self.shape(schema, &mut Vec::new()) {
+            Shape::Values => return Some(self.copy(schema)),
+            Shape::Objects => {
+                Map::from_iter([("allOf".to_string(), json!([self.copy(schema), shared]))])
+            }
+            Shape::Mixed => {
+                let (union, members) = union_of(self.target(schema)?.as_object()?)?;
+                let members = members
+                    .iter()
+                    .map(|schema| self.with_properties(schema, shared, left))
+                    .collect::<Option<Vec<Value>>>()?;
+                Map::from_iter([(union.to_string(), Value::Array(members))])
+            }
+            Shape::Unknown => return None,
+        };
+        if nullable {
+            placed.insert("nullable".into(), Value::Bool(true));
+        }
+        Some(Value::Object(placed))
+    }
+
+    fn union_shape(
+        &mut self,
+        members: &'a [Value],
+        seen: &mut Vec<*const Map<String, Value>>,
+    ) -> Shape {
+        members
+            .iter()
+            .map(|schema| self.shape(schema, seen))
+            .reduce(|all, shape| match (all, shape) {
+                (Shape::Unknown, _) | (_, Shape::Unknown) => Shape::Unknown,
+                (all, shape) if all == shape => all,
+                _ => Shape::Mixed,
+            })
+            .unwrap_or(Shape::Unknown)
+    }
+
+    fn shape(&mut self, schema: &'a Value, seen: &mut Vec<*const Map<String, Value>>) -> Shape {
+        match self.member(schema) {
+            Member::Typed(_) => return Shape::Values,
+            Member::Values(values) => {
+                let objects = values
+                    .values
+                    .iter()
+                    .filter(|value| value.is_object())
+                    .count();
+                return match objects {
+                    0 => Shape::Values,
+                    _ if objects == values.values.len() => Shape::Objects,
+                    _ => Shape::Unknown,
+                };
+            }
+            Member::Untyped(_) => return Shape::Unknown,
+            Member::Unlimited | Member::Other => {}
+        }
+        let Some(map) = self.target(schema).and_then(Value::as_object) else {
+            return Shape::Unknown;
+        };
+        match map.get("type").and_then(Value::as_str) {
+            Some("object") => return Shape::Objects,
+            Some(_) => return Shape::Values,
+            None => {}
+        }
+        if let Some(shape) = self.shapes.get(&ptr::from_ref(map)) {
+            return *shape;
+        }
+        if seen.contains(&ptr::from_ref(map)) {
+            return Shape::Unknown;
+        }
+        seen.push(map);
+        self.step();
+        let shape = if let Some(members) = map.get("allOf").and_then(Value::as_array) {
+            let shapes: Vec<Shape> = members
+                .iter()
+                .map(|schema| self.shape(schema, seen))
+                .collect();
+            [Shape::Objects, Shape::Values]
+                .into_iter()
+                .find(|shape| shapes.contains(shape))
+                .unwrap_or(Shape::Unknown)
+        } else if map.contains_key("properties") {
+            Shape::Objects
+        } else if let Some((_, members)) = union_of(map) {
+            self.union_shape(members, seen)
+        } else if OBJECT_KEYS.iter().any(|name| map.contains_key(*name)) {
+            Shape::Objects
+        } else {
+            Shape::Unknown
+        };
+        seen.pop();
+        self.shapes.insert(map, shape);
+        shape
+    }
+
+    fn applying(
+        &mut self,
+        limits: &Limits,
+        schema: &'a Value,
+        seen: &mut HashSet<*const Map<String, Value>>,
+        names: &mut BTreeSet<&'static str>,
+    ) {
+        let kinds: Vec<Kind> = match self.member(schema) {
+            Member::Typed(typed) => vec![typed.kind],
+            Member::Values(values) => values
+                .values
+                .iter()
+                .filter_map(|value| kind_of(value))
+                .collect(),
+            Member::Unlimited => Vec::new(),
+            Member::Untyped(_) => {
+                names.extend(limits.names());
+                return;
+            }
+            Member::Other => {
+                let target = self.target(schema).and_then(Value::as_object);
+                let nested = target.and_then(|map| {
+                    let union = map.get("oneOf").or(map.get("anyOf"))?.as_array()?;
+                    (!map.contains_key("allOf")).then_some((map, union))
+                });
+                match nested {
+                    Some((map, union)) if seen.insert(ptr::from_ref(map)) => {
+                        for schema in union {
+                            self.applying(limits, schema, seen, names);
+                        }
+                    }
+                    Some(_) => {}
+                    None => names.extend(limits.names()),
+                }
+                return;
+            }
+        };
+        for kind in kinds {
+            names.extend(limits.clone().for_kind(kind).names());
+        }
+    }
+
+    fn target(&self, schema: &'a Value) -> Option<&'a Value> {
+        let mut seen: Vec<&str> = Vec::new();
+        let mut schema = schema;
+        while let Some(reference) = schema.get("$ref").and_then(Value::as_str) {
+            if seen.contains(&reference) {
+                return None;
+            }
+            seen.push(reference);
+            schema = resolve_pointer(self.source, reference.strip_prefix('#')?)?;
+        }
+        Some(schema)
+    }
+
+    fn accepts_null(&mut self, schema: &'a Value) -> bool {
+        let Some(map) = self.target(schema).and_then(Value::as_object) else {
+            return false;
+        };
+        let this = ptr::from_ref(map);
+        if let Some(accepts) = self.null_accepted.get(&this) {
+            return *accepts;
+        }
+        let unfinished = self.null_open.get(&this).or(self.null_waiting.get(&this));
+        if let Some(depends_on) = unfinished {
+            self.null_depends_on = self.null_depends_on.min(*depends_on);
+            return false;
+        }
+        self.step();
+        let depth = self.null_open.len();
+        let first_waiting = self.null_waiting.len();
+        let outer = std::mem::replace(&mut self.null_depends_on, usize::MAX);
+        self.null_open.insert(this, depth);
+        let list = |name: &str| map.get(name).and_then(Value::as_array);
+        let accepts = is_nullable(map)
+            || map.get("type").is_some_and(|kind| kind == "null")
+            || list("enum").is_some_and(|values| values.contains(&Value::Null))
+            || ["oneOf", "anyOf"]
+                .into_iter()
+                .filter_map(list)
+                .flatten()
+                .any(|member| self.accepts_null(member))
+            || list("allOf").is_some_and(|members| {
+                !members.is_empty() && members.iter().all(|member| self.accepts_null(member))
+            });
+        self.null_open.remove(&this);
+        let depends_on = std::mem::replace(&mut self.null_depends_on, outer);
+        if accepts {
+            self.null_waiting.truncate(first_waiting);
+            self.null_accepted.insert(this, true);
+        } else if depends_on >= depth {
+            let settled = self.null_waiting.drain(first_waiting..);
+            self.null_accepted
+                .extend(settled.map(|(schema, _)| (schema, false)));
+            self.null_accepted.insert(this, false);
+        } else {
+            for (_, waits_for) in self.null_waiting.iter_mut().skip(first_waiting) {
+                *waits_for = depends_on.min(*waits_for);
+            }
+            self.null_waiting.insert(this, depends_on);
+            self.null_depends_on = outer.min(depends_on);
+        }
+        accepts
     }
 
     fn note_untyped(&mut self, map: &Map<String, Value>, at: &str) {
@@ -887,20 +1372,7 @@ impl<'a> Fold<'a> {
     }
 
     fn member(&mut self, schema: &'a Value) -> Member<'a> {
-        let mut seen: Vec<&str> = Vec::new();
-        let mut schema = schema;
-        while let Some(reference) = schema.get("$ref").and_then(Value::as_str) {
-            let target = reference
-                .strip_prefix('#')
-                .filter(|_| !seen.contains(&reference))
-                .and_then(|pointer| resolve_pointer(self.source, pointer));
-            let Some(target) = target else {
-                return Member::Other;
-            };
-            seen.push(reference);
-            schema = target;
-        }
-        let Some(map) = schema.as_object() else {
+        let Some(map) = self.target(schema).and_then(Value::as_object) else {
             return Member::Other;
         };
         if map.contains_key("properties") {
@@ -936,6 +1408,28 @@ impl<'a> Fold<'a> {
             }
             None => Member::Untyped(Limits::of(map)),
         }
+    }
+}
+
+fn union_of(map: &Map<String, Value>) -> Option<(&'static str, &Vec<Value>)> {
+    ["oneOf", "anyOf"]
+        .into_iter()
+        .find_map(|union| Some((union, map.get(union)?.as_array()?)))
+}
+
+fn kind_of(value: &Value) -> Option<Kind> {
+    match value {
+        Value::String(_) => Some(Kind::String),
+        Value::Number(_) => Some(Kind::Number),
+        Value::Array(_) => Some(Kind::Array),
+        _ => None,
+    }
+}
+
+fn listed(names: &[String]) -> String {
+    match names {
+        [rest @ .., last] if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => names.concat(),
     }
 }
 

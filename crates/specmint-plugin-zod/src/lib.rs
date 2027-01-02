@@ -24,6 +24,7 @@ use specmint::naming::{
     quote, regex_literal,
 };
 use specmint::plugin::{OutputFile, Plugin, PluginContext};
+use specmint::write::check_file_path;
 use specmint_plugin_ts::{
     BodyShape, EnumShape, OperationTypes, SchemaTypeNames, TsOptions, TsPlugin, blob_schema_names,
     request_body_without_read_only,
@@ -243,6 +244,7 @@ impl ZodOptions {
                 "plugins.zod: `mini: true` writes the functional forms of zod/mini, such as z.catchall and z.extend, which `zod` does not export; import from `zod/mini`, or set mini to false",
             ));
         }
+        check_file_path(ZodPlugin.name(), &options.output.path)?;
         Ok(options)
     }
 
@@ -1520,7 +1522,7 @@ fn union_members(
             }
             match (item, tag, discriminator) {
                 (SchemaNode::Ref { name }, MemberTag::Narrow(values), Some(discriminator))
-                    if extendable(item, &ctx) =>
+                    if object_arm(item, &ctx).is_some() =>
                 {
                     Ok(tagged_member(
                         name,
@@ -1878,6 +1880,7 @@ fn bigint_checks(bounds: NumberBounds) -> Vec<Check> {
         ("max", "lte", bounds.maximum.map(f64::floor)),
         ("gt", "gt", bounds.exclusive_minimum.map(f64::floor)),
         ("lt", "lt", bounds.exclusive_maximum.map(f64::ceil)),
+        ("multipleOf", "multipleOf", bounds.multiple_of),
     ]
     .into_iter()
     .filter_map(|(method, mini, bound)| {
@@ -1896,6 +1899,7 @@ fn number_checks(bounds: NumberBounds) -> Vec<Check> {
         ("max", "lte", bounds.maximum),
         ("gt", "gt", bounds.exclusive_minimum),
         ("lt", "lt", bounds.exclusive_maximum),
+        ("multipleOf", "multipleOf", bounds.multiple_of),
     ]
     .into_iter()
     .filter_map(|(method, mini, bound)| {
@@ -2025,13 +2029,33 @@ fn tagged_member(
         many => format!("z.literal([{}])", many.join(", ")),
     };
     let property = discriminator.property_name.as_str();
+    let arm = object_arm(item, &ctx);
+    let nullable = arm.as_ref().is_some_and(ObjectArm::nullable);
     if kind == UnionKind::StrictUnion
-        && let Some(arm) = object_arm(item, &ctx).filter(ObjectArm::closed)
+        && let Some(arm) = arm.filter(ObjectArm::closed)
     {
         let tag = Some((property, literal.as_str()));
-        return strict_ref(name, arm.object, spreads, tag, ctx);
+        let strict = strict_ref(name, arm.object, spreads, tag, ctx);
+        return if nullable && spreads.iter().all(|spread| spread.nullable) {
+            nullable_expr(strict, &ctx)
+        } else {
+            strict
+        };
     }
-    extended_ref(name, &tag_shape(property, &literal), ctx)
+    let shape = tag_shape(property, &literal);
+    if nullable {
+        let object = format!(
+            "{}.def.innerType",
+            ctx.component_name(object_name(name, &ctx))
+        );
+        let extended = if ctx.mini {
+            format!("z.extend({object}, {shape})")
+        } else {
+            format!("{object}.extend({shape})")
+        };
+        return nullable_expr(lazy(extended, ctx), &ctx);
+    }
+    extended_ref(name, &shape, ctx)
 }
 
 fn strict_ref(
