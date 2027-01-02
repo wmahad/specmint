@@ -84,6 +84,14 @@ _Avoid_: raw response, envelope
 An operation a hook plugin runs on demand: a key helper, a mutation options factory and, with hooks, a `useX` hook. POST, PUT, PATCH and DELETE by default.
 _Avoid_: action, command
 
+**Custom options**:
+A hook the user writes and names with `customOptions`, which every generated hook calls for shared options such as `staleTime`.
+_Avoid_: default options, global options, options hook
+
+**Starter file**:
+A file specmint writes once for the user to edit, and never overwrites or cleans, such as the custom options hook.
+_Avoid_: scaffold, template, stub
+
 **Type guard**:
 A generated `isPet` function that says whether a value passes a schema and narrows the value's type when it does, with its `assertPet` partner, which throws the validation error instead.
 _Avoid_: validator, predicate, checker

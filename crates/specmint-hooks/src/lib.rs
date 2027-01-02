@@ -1,3 +1,4 @@
+mod custom_options;
 mod infinite;
 mod keys;
 mod page_type;
@@ -7,11 +8,11 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use specmint::adapter::{OperationNode, ParameterLocation, ParsedSpec, SchemaNode};
-use specmint::config::{AffixNamingRule, CaseStyle, Mapped, TypeMapping};
+use specmint::config::{AffixNamingRule, CaseStyle, Mapped, OutputConfig, TypeMapping};
 use specmint::error::{Error, Result};
 use specmint::naming::{Declaration, Naming, Scope, Slot, apply_affix_rule_with_suffix, quote};
 use specmint::plugin::PluginContext;
-use specmint::write::file_in;
+use specmint::write::{StarterFile, file_in};
 use specmint_plugin_client::{
     ClientOptions, ClientReturnType, cannot_be_fetched, function_slot, options_required,
     result_type_arguments, sends_body,
@@ -20,6 +21,8 @@ use specmint_plugin_ts::{
     LocalOperationTypes, OperationTypeNames, OperationTypes, SchemaTypeNames, TsOptions, TypeStyles,
 };
 
+use custom_options::CUSTOM_OPTIONS;
+pub use custom_options::{CustomHook, CustomOptions, HOOK_OPTIONS};
 use infinite::PagingInput;
 pub use infinite::{Infinite, InfiniteOptions, InfiniteSetting, Paging, ParamPath};
 pub use keys::{KeyEntry, KeyFormat, KeyOptions, KeyPrefix, KeyPreset};
@@ -191,6 +194,7 @@ pub struct HookSettings {
     pub return_type: HookReturnType,
     pub query_key: KeyFormat,
     pub mutation_key: KeyFormat,
+    pub custom_options: Option<CustomHook>,
 }
 
 impl HookSettings {
@@ -222,6 +226,7 @@ impl HookSettings {
             return_type: HookReturnType::Data,
             query_key: KeyFormat::default(),
             mutation_key: KeyFormat::default(),
+            custom_options: None,
         })
     }
 
@@ -239,6 +244,30 @@ impl HookSettings {
         self.query_key = KeyFormat::from_options(self.plugin, "queryKey", query)?;
         self.mutation_key = KeyFormat::from_options(self.plugin, "mutationKey", mutation)?;
         Ok(self)
+    }
+
+    pub fn with_custom_options(
+        mut self,
+        options: Option<&CustomOptions>,
+        reserved: &[&str],
+    ) -> Result<Self> {
+        let reserved: Vec<&str> = reserved
+            .iter()
+            .chain(&CLIENT_TYPES)
+            .chain(&KEY_HELPER_NAMES)
+            .copied()
+            .collect();
+        self.custom_options = options
+            .map(|options| CustomHook::from_options(self.plugin, options, &reserved))
+            .transpose()?;
+        Ok(self)
+    }
+
+    pub fn starter_files(&self, output: &OutputConfig, hooks: bool) -> Vec<StarterFile> {
+        self.custom_options
+            .iter()
+            .filter_map(|custom| custom.starter(self.plugin, &self.output_path, output, hooks))
+            .collect()
     }
 
     fn key_format(&self, kind: HookKind) -> &KeyFormat {
@@ -933,6 +962,12 @@ impl<'a> HookCore<'a> {
                 "plugins.{plugin}.suspense needs plugins.{plugin}.hooks, since suspense queries are read through hooks, so {plugin} writes no suspense hooks; switch on hooks"
             ));
         }
+        if let Some(custom) = self.settings.custom_options.as_ref().filter(|_| !hooks) {
+            warnings.push(format!(
+                "plugins.{plugin}.customOptions needs plugins.{plugin}.hooks, since only hooks call {}, so it is ignored; switch on hooks",
+                custom.name
+            ));
+        }
         warnings.extend(self.infinite_warnings());
         warnings
     }
@@ -1064,6 +1099,23 @@ impl<'a> HookCore<'a> {
             BARREL_NAME,
             Slot::Reserved,
         )];
+        let custom = self.settings.custom_options.as_ref().filter(|_| hooks);
+        let custom_names: Vec<&str> = custom
+            .iter()
+            .flat_map(|custom| [HOOK_OPTIONS, CUSTOM_OPTIONS, custom.name.as_str()])
+            .collect();
+        if let Some(custom) = custom {
+            declarations.push(Declaration::new(
+                barrel.clone(),
+                HOOK_OPTIONS,
+                Slot::Reserved,
+            ));
+            declarations.extend(
+                std::iter::once(HOOK_OPTIONS)
+                    .chain(custom.file_name())
+                    .map(|name| Declaration::new(file_names.clone(), name, Slot::Reserved)),
+            );
+        }
         for operation in self.operations()? {
             let slot = self.settings.slot(operation.index);
             let file = Scope::File(self.settings.file(&format!("{}.ts", operation.names.file)));
@@ -1077,6 +1129,7 @@ impl<'a> HookCore<'a> {
                     .iter()
                     .chain(CLIENT_TYPES.iter())
                     .chain(KEY_HELPER_NAMES.iter())
+                    .chain(&custom_names)
                     .map(|name| Declaration::new(file.clone(), *name, Slot::Reserved)),
             );
             declarations.push(Declaration::new(

@@ -20,8 +20,9 @@ use crate::error::{Error, Result};
 pub use case::{
     apply_affix_rule, apply_affix_rule_with_suffix, apply_ident_rule, as_type_name,
     content_type_name, distinct_names, enum_member_name as enum_member_name_with_rule,
-    enum_members as enum_members_with_rule, is_identifier_name, object_key, parses_as_integer,
-    prefix_integer_key, property_key, quote, regex_literal, schema_type_name, to_case,
+    enum_members as enum_members_with_rule, is_identifier_name, is_valid_var_name, object_key,
+    parses_as_integer, prefix_integer_key, property_key, quote, regex_literal, schema_type_name,
+    to_case,
 };
 
 pub trait Override {

@@ -7,7 +7,7 @@ use crate::barrel::{self, BarrelFolder, PluginFiles, PluginFolder};
 use crate::config::{BannerAndFooter, Config, GenerateMode, OutputConfig};
 use crate::error::{Error, Result};
 use crate::naming::{Declaration, Naming};
-use crate::write::{file_key, from_output};
+use crate::write::{StarterFile, file_key, from_output};
 
 pub struct OutputFile {
     pub relative_path: PathBuf,
@@ -66,6 +66,10 @@ pub trait Plugin: Send + Sync {
 
     fn barrel_folder(&self, _config: &Config) -> Result<Option<BarrelFolder>> {
         Ok(None)
+    }
+
+    fn starter_files(&self, _config: &Config) -> Result<Vec<StarterFile>> {
+        Ok(Vec::new())
     }
 
     fn output_files(&self, config: &Config) -> Result<Vec<PathBuf>>;
@@ -330,6 +334,30 @@ impl PluginRegistry {
             }
         }
         Ok(())
+    }
+
+    pub fn starter_files(
+        &self,
+        config: &Config,
+        selection: &Selection<'_>,
+    ) -> Result<Vec<StarterFile>> {
+        let mut files = Vec::new();
+        for plugin in &self.plugins {
+            let selected = selection.names().any(|name| name == plugin.name());
+            if !selected && !config.plugins.is_on(plugin.name()) {
+                continue;
+            }
+            files.extend(
+                plugin
+                    .starter_files(config)?
+                    .into_iter()
+                    .map(|file| StarterFile {
+                        needed: file.needed && selected,
+                        ..file
+                    }),
+            );
+        }
+        Ok(files)
     }
 
     fn check_known(&self, name: &str) -> Result<()> {

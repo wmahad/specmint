@@ -12,6 +12,15 @@ pub(crate) fn folders_overlap(first: &Path, second: &Path) -> bool {
     first.starts_with(&second) || second.starts_with(&first)
 }
 
+pub(crate) fn location_key(path: &Path) -> PathBuf {
+    let real = real_location(path);
+    if ignores_case(&real) {
+        lowercase(&real)
+    } else {
+        real
+    }
+}
+
 fn real_location(path: &Path) -> PathBuf {
     let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     let mut real = PathBuf::new();

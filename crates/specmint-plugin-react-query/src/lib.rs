@@ -9,10 +9,11 @@ use specmint::config::{Config, PluginOutput};
 use specmint::error::Result;
 use specmint::naming::{Declaration, quote};
 use specmint::plugin::{OutputFile, Plugin, PluginContext};
-use specmint::write::import_between;
+use specmint::write::{StarterFile, import_between};
 use specmint_hooks::{
-    HookCore, HookKind, HookOperation, HookReturnType, HookSettings, InfiniteSetting, KeyOptions,
-    MethodGroupSetting, QueryVariant, SuspenseSetting, check_return_type,
+    CustomHook, CustomOptions, HOOK_OPTIONS, HookCore, HookKind, HookOperation, HookReturnType,
+    HookSettings, InfiniteSetting, KeyOptions, MethodGroupSetting, QueryVariant, SuspenseSetting,
+    check_return_type,
 };
 use specmint_plugin_client::ClientOptions;
 use specmint_plugin_ts::TsOptions;
@@ -89,6 +90,8 @@ pub struct ReactQueryOptions {
     #[serde(default)]
     pub infinite: InfiniteSetting,
     #[serde(default)]
+    pub custom_options: Option<CustomOptions>,
+    #[serde(default)]
     pub return_type: HookReturnType,
 }
 
@@ -103,6 +106,7 @@ impl Default for ReactQueryOptions {
             mutation_key: KeyOptions::default(),
             suspense: SuspenseSetting::default(),
             infinite: InfiniteSetting::default(),
+            custom_options: None,
             return_type: HookReturnType::default(),
         }
     }
@@ -126,7 +130,8 @@ impl ReactQueryOptions {
             IMPORT_PATH,
         )?
         .with_variants(&self.suspense, &self.infinite)?
-        .with_keys(&self.query_key, &self.mutation_key)
+        .with_keys(&self.query_key, &self.mutation_key)?
+        .with_custom_options(self.custom_options.as_ref(), &reserved())
         .map(|settings| settings.with_return_type(self.return_type))
     }
 }
@@ -170,6 +175,13 @@ impl Plugin for ReactQueryPlugin {
         Ok(Vec::new())
     }
 
+    fn starter_files(&self, config: &Config) -> Result<Vec<StarterFile>> {
+        let options = ReactQueryOptions::from_config(config)?;
+        Ok(options
+            .settings()?
+            .starter_files(&config.output, options.hooks))
+    }
+
     fn barrel_folder(&self, config: &Config) -> Result<Option<BarrelFolder>> {
         let settings = ReactQueryOptions::from_config(config)?.settings()?;
         Ok(Some(BarrelFolder::new(settings.file(""))))
@@ -193,21 +205,42 @@ impl Plugin for ReactQueryPlugin {
         let core = HookCore::new(ctx, options.settings()?, namespace)?;
         let output = &ctx.config.output;
         let mut files = Vec::new();
-        for operation in core.operations()? {
+        let operations = core.operations()?;
+        let hook_options = core.settings.file(&format!("{HOOK_OPTIONS}.ts"));
+        let custom = core
+            .settings
+            .custom_options
+            .as_ref()
+            .filter(|_| options.hooks);
+        for operation in &operations {
             let file = core.settings.file(&format!("{}.ts", operation.names.file));
             let client_file = core
                 .client
                 .file(&format!("{}.ts", operation.client_function));
             let render = Render {
-                operation: &operation,
+                operation,
                 hooks: options.hooks,
                 runtime: core.client.runtime_import(output, &file),
                 client: import_between(output, &file, &client_file),
                 ts_file: import_between(output, &file, &core.ts_file),
+                custom: custom.map(|hook| CustomImport {
+                    hook,
+                    from: hook.import(output),
+                    hook_options: import_between(output, &file, &hook_options),
+                }),
             };
             files.push(OutputFile {
                 relative_path: PathBuf::from(file),
                 contents: render.file(),
+            });
+        }
+        if custom.is_some() {
+            files.push(OutputFile {
+                contents: hook_options_file(&operations, |operation| {
+                    let file = core.settings.file(&format!("{}.ts", operation.names.file));
+                    import_between(output, &hook_options, &file)
+                }),
+                relative_path: PathBuf::from(hook_options),
             });
         }
         Ok(files)
@@ -220,6 +253,70 @@ struct Render<'r, 't, 'a> {
     runtime: String,
     client: String,
     ts_file: String,
+    custom: Option<CustomImport<'r>>,
+}
+
+struct CustomImport<'r> {
+    hook: &'r CustomHook,
+    from: String,
+    hook_options: String,
+}
+
+const QUERY_HOOK_OPTIONS: &str = "type QueryHookOptions<THook> = THook extends (options: never, hookOptions?: { query?: infer TOptions }) => unknown
+  ? Omit<NonNullable<TOptions>, 'client' | 'queryKey' | 'select'>
+  : never;
+";
+
+const MUTATION_HOOK_OPTIONS: &str = "type MutationHookOptions<THook> = THook extends (hookOptions?: { mutation?: infer TOptions }) => unknown
+  ? Omit<NonNullable<TOptions>, 'client' | 'mutationKey'>
+  : never;
+";
+
+fn hook_options_file(
+    operations: &[HookOperation<'_, '_>],
+    import: impl Fn(&HookOperation<'_, '_>) -> String,
+) -> String {
+    let mut out = String::new();
+    let mut entries = String::new();
+    for operation in operations {
+        let (hooks, helper) = match operation.kind {
+            HookKind::Query => (
+                operation
+                    .variants(true)
+                    .into_iter()
+                    .map(|variant| operation.names.query(variant).hook.as_str())
+                    .collect(),
+                "QueryHookOptions",
+            ),
+            HookKind::Mutation => (
+                vec![operation.names.mutation.hook.as_str()],
+                "MutationHookOptions",
+            ),
+        };
+        let _ = writeln!(
+            out,
+            "import type {{ {} }} from {};",
+            hooks.join(", "),
+            quote(&import(operation))
+        );
+        for hook in hooks {
+            let _ = writeln!(entries, "  {hook}: {helper}<typeof {hook}>;");
+        }
+    }
+    for (kind, helper) in [
+        (HookKind::Query, QUERY_HOOK_OPTIONS),
+        (HookKind::Mutation, MUTATION_HOOK_OPTIONS),
+    ] {
+        if operations.iter().any(|operation| operation.kind == kind) {
+            out.push('\n');
+            out.push_str(helper);
+        }
+    }
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    let _ = writeln!(out, "export type {HOOK_OPTIONS} = {{\n{entries}}};");
+    out
 }
 
 struct Hook {
@@ -337,6 +434,19 @@ impl Render<'_, '_, '_> {
             "import {{ {} }} from {client};",
             self.operation.client_function
         );
+        if let Some(custom) = &self.custom {
+            let _ = writeln!(
+                out,
+                "import type {{ {HOOK_OPTIONS} }} from {};",
+                quote(&custom.hook_options)
+            );
+            let _ = writeln!(
+                out,
+                "import {{ {} }} from {};",
+                custom.hook.name,
+                quote(&custom.from)
+            );
+        }
         out.push('\n');
         out.push_str(&self.operation.local_types.source);
         match self.operation.kind {
@@ -354,6 +464,21 @@ impl Render<'_, '_, '_> {
             HookKind::Mutation => self.mutation(&mut out),
         }
         out
+    }
+
+    fn custom_options(&self, out: &mut String, hook: &str) -> &'static str {
+        let Some(custom) = &self.custom else {
+            return "";
+        };
+        let _ = writeln!(
+            out,
+            "  const customOptions: {HOOK_OPTIONS}[{}] | undefined = {};",
+            quote(hook),
+            custom
+                .hook
+                .call(hook, &self.operation.operation().operation_id)
+        );
+        "...customOptions, "
     }
 
     fn query(&self, out: &mut String, variant: QueryVariant) {
@@ -421,12 +546,13 @@ impl Render<'_, '_, '_> {
             "  const factory = {}<TData, TQueryKey>({{ ...config, ...options }});",
             names.options
         );
+        let custom = self.custom_options(out, &names.hook);
         out.push_str(
             "  const queryKey = (queryConfig.queryKey ?? factory.queryKey) as TQueryKey;\n",
         );
         let _ = writeln!(
             out,
-            "  return Object.assign({}({{ ...factory, ...queryConfig, queryKey }} as {options_type}, queryClient), {{ queryKey }});\n}}",
+            "  return Object.assign({}({{ ...factory, {custom}...queryConfig, queryKey }} as {options_type}, queryClient), {{ queryKey }});\n}}",
             hook.function
         );
     }
@@ -465,9 +591,15 @@ impl Render<'_, '_, '_> {
         out.push_str(
             "  const { mutation: { client: queryClient, ...mutationConfig } = {}, client: config } = hookOptions;\n",
         );
+        let custom = self.custom_options(out, &names.hook);
+        let cast = if self.custom.is_some() {
+            format!(" as UseMutationOptions<{data}, {error}, {variables}, TContext>")
+        } else {
+            String::new()
+        };
         let _ = writeln!(
             out,
-            "  return useMutation({{ ...{}<TContext>(config), ...mutationConfig, mutationKey: mutationConfig.mutationKey ?? {}() }}, queryClient);\n}}",
+            "  return useMutation({{ ...{}<TContext>(config), {custom}...mutationConfig, mutationKey: mutationConfig.mutationKey ?? {}() }}{cast}, queryClient);\n}}",
             names.options, names.key
         );
     }

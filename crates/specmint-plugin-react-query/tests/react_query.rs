@@ -564,6 +564,141 @@ fn a_bad_key_format_is_a_config_error_naming_the_option() {
 }
 
 #[test]
+fn hooks_spread_the_custom_options_between_the_factory_and_the_callers_options() {
+    let files = generate(
+        PETSTORE,
+        json!({ "hooks": true, "suspense": true, "customOptions": { "importPath": "./mine" } }),
+    );
+    let pet = &files["hooks/getPetById.ts"];
+    assert!(pet.contains(
+        "import type { HookOptions } from './HookOptions';\nimport { useCustomHookOptions } from './mine';\n"
+    ));
+    for hook in ["useGetPetById", "useGetPetByIdSuspense"] {
+        assert!(pet.contains(&format!(
+            "  const customOptions: HookOptions['{hook}'] | undefined = useCustomHookOptions({{ hookName: '{hook}', operationId: 'getPetById' }});\n"
+        )));
+    }
+    assert!(pet.contains("useQuery({ ...factory, ...customOptions, ...queryConfig, queryKey }"));
+    let add = &files["hooks/addPet.ts"];
+    assert!(add.contains("useCustomHookOptions({ hookName: 'useAddPet', operationId: 'addPet' })"));
+    assert!(add.contains(
+        "{ ...addPetMutationOptions<TContext>(config), ...customOptions, ...mutationConfig, mutationKey:"
+    ));
+    let map = &files["hooks/HookOptions.ts"];
+    assert!(
+        map.contains("import type { useGetPetById, useGetPetByIdSuspense } from './getPetById';")
+    );
+    assert!(map.contains(
+        "  useGetPetById: QueryHookOptions<typeof useGetPetById>;\n  useGetPetByIdSuspense: QueryHookOptions<typeof useGetPetByIdSuspense>;\n"
+    ));
+    assert!(map.contains("  useAddPet: MutationHookOptions<typeof useAddPet>;\n"));
+    assert!(files["hooks/index.ts"].contains("export type { HookOptions } from './HookOptions';"));
+}
+
+#[test]
+fn custom_options_without_hooks_write_nothing_and_say_so() {
+    let options = json!({ "customOptions": { "importPath": "./mine", "name": "useMine" } });
+    assert_eq!(
+        generate(PETSTORE, options.clone()),
+        generate(PETSTORE, json!(true))
+    );
+    assert_eq!(
+        warnings(PETSTORE, options),
+        [
+            "plugins.reactQuery.customOptions needs plugins.reactQuery.hooks, since only hooks call useMine, so it is ignored; switch on hooks"
+        ]
+    );
+}
+
+#[test]
+fn an_operation_named_like_the_custom_options_files_is_renamed() {
+    let yaml = METHODS
+        .replace("listThings", "hookOptions")
+        .replace("headThings", "mine");
+    let files = generate(
+        &yaml,
+        json!({
+            "hooks": true,
+            "query": { "methods": ["GET", "HEAD"] },
+            "customOptions": { "importPath": "./mine" }
+        }),
+    );
+    let names: Vec<&str> = files.keys().map(String::as_str).collect();
+    assert_eq!(
+        names,
+        [
+            "hooks/HookOptions.ts",
+            "hooks/createThing.ts",
+            "hooks/hookOptions_2.ts",
+            "hooks/index.ts",
+            "hooks/mine_2.ts",
+        ]
+    );
+}
+
+#[test]
+fn the_custom_options_import_follows_the_output_extension() {
+    let import = |extension: &str, import_path: &str| {
+        let mut cfg = config(
+            json!({ "plugins": { "ts": true, "client": true, "reactQuery": {
+            "hooks": true, "customOptions": { "importPath": import_path }
+        } } }),
+        );
+        cfg.output.extension = serde_json::from_value(json!({ ".ts": extension })).unwrap();
+        files(&[&ClientPlugin, &ReactQueryPlugin], &spec(PETSTORE), &cfg)["hooks/addPet.ts"]
+            .lines()
+            .find_map(|line| line.strip_prefix("import { useCustomHookOptions } from "))
+            .unwrap()
+            .to_string()
+    };
+    for (extension, import_path, written) in [
+        ("", "./mine.ts", "'./mine';"),
+        (".js", "./mine", "'./mine.js';"),
+        (".ts", "./mine", "'./mine.ts';"),
+        ("", "./mine.tsx", "'./mine';"),
+        (".js", "./mine.tsx", "'./mine.js';"),
+        (".ts", "./mine.tsx", "'./mine.tsx';"),
+        ("", "./mine.mjs", "'./mine.mjs';"),
+        (".ts", "@app/options", "'@app/options';"),
+    ] {
+        assert_eq!(import(extension, import_path), written);
+    }
+}
+
+#[test]
+fn bad_custom_options_are_config_errors_naming_the_option() {
+    let check = |options: serde_json::Value| {
+        let cfg = config(json!({
+            "plugins": { "ts": true, "client": true, "reactQuery": { "customOptions": options } }
+        }));
+        ReactQueryPlugin
+            .check_options(&cfg)
+            .unwrap_err()
+            .to_string()
+    };
+    for (options, message) in [
+        (
+            json!({ "name": "useMine" }),
+            "plugins.reactQuery.customOptions: missing field `importPath`",
+        ),
+        (
+            json!({ "importPath": " " }),
+            "plugins.reactQuery.customOptions.importPath is empty, but it names the module your options hook is in",
+        ),
+        (
+            json!({ "importPath": "./mine", "name": "use-mine" }),
+            "plugins.reactQuery.customOptions.name is `use-mine`, which is not a name a function can have",
+        ),
+        (
+            json!({ "importPath": "./mine", "name": "useQuery" }),
+            "plugins.reactQuery.customOptions.name is `useQuery`, which the generated hooks use themselves; rename your hook",
+        ),
+    ] {
+        assert_eq!(check(options), format!("config: {message}"));
+    }
+}
+
+#[test]
 fn petstore_has_nothing_to_report() {
     assert!(warnings(PETSTORE, json!({ "hooks": true })).is_empty());
 }
