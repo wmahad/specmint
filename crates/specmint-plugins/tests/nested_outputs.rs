@@ -142,11 +142,15 @@ fn an_absolute_output_path_outside_the_output_folder_writes_the_same_imports_and
 }
 
 #[test]
-fn a_plugin_that_writes_one_file_takes_only_a_ts_path() {
+fn a_plugin_that_writes_one_file_takes_only_a_ts_or_mts_path() {
     let plugins = specmint_plugins::builtin();
     for name in ["ts", "zod", "faker", "msw"] {
         let plugin = plugins.iter().find(|plugin| plugin.name() == name).unwrap();
-        for path in ["a/types", "types.mts", "/repo/gen/types.js"] {
+        for path in ["a/types.ts", "types.mts", "/repo/gen/types.mts"] {
+            let config = config(json!({ "plugins": { name: { "output": { "path": path } } } }));
+            assert!(plugin.check_options(&config).is_ok(), "{name}: {path}");
+        }
+        for path in ["a/types", "types.cts", "/repo/gen/types.js"] {
             let config = config(json!({ "plugins": { name: { "output": { "path": path } } } }));
             let error = plugin.check_options(&config).unwrap_err().to_string();
             assert!(

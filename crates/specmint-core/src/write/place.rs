@@ -147,12 +147,12 @@ pub fn check_file_path(plugin: &str, path: &str) -> Result<()> {
     let name = path.rsplit(['/', '\\']).next().unwrap_or_default();
     if Path::new(name)
         .extension()
-        .is_some_and(|extension| extension == "ts")
+        .is_some_and(|extension| extension == "ts" || extension == "mts")
     {
         return Ok(());
     }
     Err(Error::config(format!(
-        "plugins.{plugin}.output.path is one file, so it must end in `.ts`, but it is `{path}`"
+        "plugins.{plugin}.output.path is one file, so it must end in `.ts` or `.mts`, but it is `{path}`"
     )))
 }
 
@@ -257,11 +257,24 @@ mod tests {
     }
 
     #[test]
-    fn a_file_path_must_name_a_ts_file() {
-        for path in ["types.ts", "a/types.d.ts", "C:\\gen\\types.ts"] {
+    fn a_file_path_must_name_a_ts_or_mts_file() {
+        for path in [
+            "types.ts",
+            "types.mts",
+            "a/types.d.ts",
+            "C:\\gen\\types.mts",
+        ] {
             assert!(check_file_path("ts", path).is_ok(), "{path}");
         }
-        for path in ["a/types", "types.mts", "types.tsx", "a/", "a/.ts", ""] {
+        for path in [
+            "a/types",
+            "types.cts",
+            "types.tsx",
+            "a/",
+            "a/.ts",
+            "a/.mts",
+            "",
+        ] {
             let error = check_file_path("ts", path).unwrap_err().to_string();
             assert!(error.contains("plugins.ts.output.path"), "{error}");
             assert!(error.contains(&format!("`{path}`")), "{error}");

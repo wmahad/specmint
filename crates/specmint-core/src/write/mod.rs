@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::config::OutputConfig;
+use crate::config::{ImportExtension, OutputConfig};
 use crate::error::{Error, Result};
 use crate::plugin::OutputFile;
 use crate::source::{FileHashes, LoadedSchema};
@@ -189,6 +189,16 @@ pub fn import_specifier(output: &OutputConfig, specifier: &str) -> String {
 }
 
 fn with_extension(output: &OutputConfig, specifier: &str) -> String {
+    if let Some(bare) = specifier
+        .strip_suffix(".mts")
+        .or_else(|| specifier.strip_suffix(".mjs"))
+    {
+        return match output.extension.ts {
+            ImportExtension::None => specifier.to_string(),
+            ImportExtension::Js => format!("{bare}.mjs"),
+            ImportExtension::Ts => format!("{bare}.mts"),
+        };
+    }
     let bare = specifier
         .strip_suffix(".ts")
         .or_else(|| specifier.strip_suffix(".js"))
