@@ -6,7 +6,7 @@ use openapiv3::{
 };
 use serde_json::{Map, Value};
 
-use crate::adapter::all_of::{Folded, fold_all_of_constraints};
+use crate::adapter::all_of::{Folded, fold_all_of_constraints, integer_step, only_constrains};
 use crate::adapter::discriminator::{Inheritance, narrow_inherited_children};
 use crate::adapter::model::*;
 use crate::adapter::reuse::ComponentShapes;
@@ -521,6 +521,50 @@ fn rewrite_to_3_0(schema: &mut Map<String, Value>) {
     rewrite_const_to_enum(schema);
     rewrite_type_list(schema);
     rewrite_numeric_exclusive_bounds(schema);
+    rewrite_integer_limits(schema);
+}
+
+fn rewrite_integer_limits(schema: &mut Map<String, Value>) {
+    if schema.get("type").is_none_or(|kind| kind != "integer") {
+        return;
+    }
+    for (limit, exclusive, round, outermost) in [
+        (
+            "minimum",
+            "exclusiveMinimum",
+            f64::ceil as fn(f64) -> f64,
+            i64::MIN,
+        ),
+        ("maximum", "exclusiveMaximum", f64::floor, i64::MAX),
+    ] {
+        let Some(bound) = schema
+            .get(limit)
+            .filter(|bound| !bound.is_i64())
+            .and_then(Value::as_f64)
+        else {
+            continue;
+        };
+        let whole = round(bound);
+        if whole != bound {
+            schema.shift_remove(exclusive);
+        }
+        if whole as i64 == outermost {
+            schema.shift_remove(limit);
+            schema.shift_remove(exclusive);
+        } else {
+            schema.insert(limit.into(), Value::from(whole as i64));
+        }
+    }
+    let step = schema
+        .get("multipleOf")
+        .filter(|step| !step.is_i64())
+        .and_then(Value::as_f64);
+    if let Some(step) = step {
+        match integer_step(step) {
+            Some(step) => schema.insert("multipleOf".into(), Value::from(step)),
+            None => schema.shift_remove("multipleOf"),
+        };
+    }
 }
 
 fn rewrite_const_to_enum(schema: &mut Map<String, Value>) {
@@ -564,15 +608,38 @@ fn rewrite_type_list(schema: &mut Map<String, Value>) {
         return;
     }
     schema.shift_remove("type");
-    if ["enum", "allOf", "oneOf", "anyOf"]
+    let decided = ["enum", "oneOf", "anyOf"]
         .iter()
-        .any(|keyword| schema.contains_key(*keyword))
-    {
+        .any(|keyword| schema.contains_key(*keyword));
+    let constraints = match schema.get("allOf") {
+        None => None,
+        Some(Value::Array(all)) if !decided && all.iter().all(only_constrains) => {
+            schema.shift_remove("allOf")
+        }
+        Some(_) => return,
+    };
+    if decided {
         return;
+    }
+    let mut member = Map::new();
+    if let Some(Value::Array(mut all)) = constraints {
+        for described in all.iter_mut().filter_map(Value::as_object_mut) {
+            if let Some(description) = described.shift_remove("description") {
+                schema.entry("description").or_insert(description);
+            }
+        }
+        all.retain(|constraint| constraint.as_object().is_some_and(|all| !all.is_empty()));
+        if !all.is_empty() {
+            member.insert("allOf".into(), Value::Array(all));
+        }
     }
     let mut members: Vec<Map<String, Value>> = kinds
         .iter()
-        .map(|kind| Map::from_iter([("type".to_string(), Value::from(kind.as_str()))]))
+        .map(|kind| {
+            let mut member = member.clone();
+            member.insert("type".into(), Value::from(kind.as_str()));
+            member
+        })
         .collect();
     let keywords: Vec<String> = schema.keys().cloned().collect();
     for keyword in keywords {

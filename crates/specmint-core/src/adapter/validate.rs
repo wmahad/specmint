@@ -610,7 +610,14 @@ fn allows_null(schema: &SchemaNode) -> bool {
             items, nullable, ..
         } => *nullable || items.iter().any(allows_null),
         SchemaNode::AllOf { items, nullable } => {
-            *nullable || (!items.is_empty() && items.iter().all(allows_null))
+            let permits_null = |item: &SchemaNode| {
+                allows_null(item)
+                    || matches!(
+                        item,
+                        SchemaNode::Unknown { .. } | SchemaNode::Object { untyped: true, .. }
+                    )
+            };
+            *nullable || (items.iter().any(allows_null) && items.iter().all(permits_null))
         }
         SchemaNode::Ref { .. } | SchemaNode::Unknown { .. } => false,
     }

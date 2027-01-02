@@ -30,6 +30,12 @@ const cases: [name: string, schema: string, accepted: unknown[], rejected: unkno
   ["NoneLong", "{ allOf: [ { enum: [a, b] }, { minLength: 9 } ] }", [], ["a", "aaaaaaaaa"]],
   ["Fraction", "{ allOf: [ { type: integer, minimum: 2.5 }, { type: integer } ] }", [3], [2, 3.5]],
   ["Anything", "{ description: hi }", [5, "x", null, {}, [1]], []],
+  ["IntegerStep", "{ type: integer, multipleOf: 3 }", [0, 3, -6], [1, 4]],
+  ["NumberStep", "{ type: number, multipleOf: 0.01 }", [0.07, 1.15, 3], [0.005]],
+  ["HalfStep", "{ type: integer, multipleOf: 1.5 }", [3, 6], [1, 2]],
+  ["FractionalMinimum", "{ type: integer, minimum: 2.5 }", [3, 4], [2, 2.5]],
+  ["FractionalMaximum", "{ type: integer, maximum: 7.5 }", [7], [8]],
+  ["Unsigned", "{ type: integer, format: uint64, minimum: 0, maximum: 18446744073709551615 }", [0, 9], [-1]],
 ];
 
 const typeLists: typeof cases = [
@@ -38,6 +44,7 @@ const typeLists: typeof cases = [
   ["Mixed", "{ type: [object, array], properties: { name: { type: string } }, items: { type: string }, maxItems: 2 }", [{ name: "a" }, ["a"]], [["a", "b", "c"], 5]],
   ["ListedNull", '{ allOf: [ { type: [string, "null"] }, { minLength: 2 } ] }', ["ab", null], ["a"]],
   ["OnlyNull", '{ allOf: [ { type: ["null"] }, { description: hi } ] }', [null], [5, "x"]],
+  ["SeveralBeside", "{ type: [string, integer], allOf: [ { minLength: 2 }, { minimum: 5 }, { description: hi } ] }", ["ab", 5], ["a", 4]],
   ["SeveralDescribed", "{ allOf: [ { type: [string, integer], minLength: 2, minimum: 5 }, { description: hi } ] }", ["ab", 5], ["a", 4]],
 ];
 cases.push(...typeLists);
