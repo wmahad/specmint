@@ -1,6 +1,6 @@
 mod exports;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use indexmap::{IndexMap, IndexSet};
@@ -8,8 +8,8 @@ use indexmap::{IndexMap, IndexSet};
 use crate::config::{BarrelType, Config, PluginBarrel, PluginBarrelOptions};
 use crate::error::{Error, Result};
 use crate::naming::{quote, to_case};
-use crate::plugin::{OutputFile, claim};
-use crate::write::{file_key, from_output, import_between};
+use crate::plugin::{OutputFile, Writers};
+use crate::write::{from_output, import_between};
 
 use exports::{Kind, Listing, Resolver};
 
@@ -111,13 +111,12 @@ pub fn is_asked_for(config: &Config, plugins: &[PluginFolder]) -> Result<bool> {
 }
 
 pub fn build(config: &Config, plugins: &[PluginFiles<'_>]) -> Result<Barrels> {
-    let mut written: HashMap<String, &'static str> = HashMap::new();
+    let mut written = Writers::default();
     for plugin in plugins {
         for file in plugin.files {
-            claim(
-                &mut written,
+            written.claim(
                 &config.output,
-                &file.relative_path,
+                &file.relative_path.to_string_lossy(),
                 plugin.plugin,
             )?;
         }
@@ -240,7 +239,7 @@ struct Builder<'a> {
     resolver: Resolver<'a>,
     warnings: IndexSet<String>,
     files: Vec<BarrelFile>,
-    written: HashMap<String, &'static str>,
+    written: Writers,
     runtime_values: BTreeMap<String, String>,
 }
 
@@ -367,19 +366,26 @@ impl Builder<'_> {
         path: String,
         entries: Entries,
     ) -> Result<()> {
-        let key = file_key(&self.config.output, &path);
-        if let Some(other) = self.written.get(&key) {
+        if let Some((other, others)) = self.written.writer_of(&self.config.output, &path) {
             let writer = match plugin {
                 Some(plugin) => format!("the {plugin} barrel"),
                 None => "the root barrel".to_string(),
             };
+            let spelled = if others == path {
+                String::new()
+            } else {
+                format!(" as {path}, one file where case is ignored, as on macOS and Windows")
+            };
             return Err(Error::config(format!(
-                "{other} writes {path}, which {writer} also writes; give {other} another output.path or set its output.barrel to false"
+                "{other} writes {others}, which {writer} also writes{spelled}; give {other} another output.path or set its output.barrel to false"
             )));
         }
         let contents = self.render(&path, entries);
-        self.written
-            .insert(key, plugin.unwrap_or("the root barrel"));
+        self.written.claim(
+            &self.config.output,
+            &path,
+            plugin.unwrap_or("the root barrel"),
+        )?;
         self.resolver.add(path.clone(), contents.clone());
         self.files.push(BarrelFile {
             plugin,

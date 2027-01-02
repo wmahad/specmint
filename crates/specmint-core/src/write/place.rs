@@ -23,7 +23,12 @@ impl Place {
         if is_absolute(&written) {
             return Self::of(&written);
         }
-        let path = std::path::absolute(&output.path).unwrap_or_else(|_| output.path.clone());
+        let folder = if written.is_empty() {
+            Path::new(".")
+        } else {
+            &output.path
+        };
+        let path = std::path::absolute(folder).unwrap_or_else(|_| folder.to_path_buf());
         Self::of(&path.to_string_lossy())
     }
 
@@ -95,24 +100,21 @@ fn collapsed(base: &[String], path: &str) -> Vec<String> {
 }
 
 pub(crate) fn file_key(output: &OutputConfig, path: &str) -> String {
-    let place = Place::of(path);
-    if !place.leaves_output() {
-        return place.write();
-    }
-    let folder = Place::of_output(output);
-    let place = place.within(&folder);
-    match place.parts.strip_prefix(folder.parts.as_slice()) {
-        Some(inside) if place.root == folder.root => inside.join("/"),
-        _ => place.write(),
-    }
+    Place::of(path).within(&Place::of_output(output)).write()
 }
 
 pub fn from_output(output: &OutputConfig, path: &str) -> String {
-    let key = file_key(output, path);
-    if is_absolute(&key) && !is_absolute(path) {
-        return Place::of(path).write();
+    let written = Place::of(path);
+    if !written.leaves_output() {
+        return written.write();
     }
-    key
+    let folder = Place::of_output(output);
+    let place = written.within(&folder);
+    match place.parts.strip_prefix(folder.parts.as_slice()) {
+        Some(inside) if place.root == folder.root => inside.join("/"),
+        _ if written.root.is_empty() => written.write(),
+        _ => place.write(),
+    }
 }
 
 pub fn path_between(output: &OutputConfig, from_file: &str, to: &str) -> String {
@@ -208,7 +210,7 @@ mod tests {
     fn a_file_has_one_key_however_its_path_is_written() {
         let key = |path: &str| file_key(&OutputConfig::new("/repo/gen"), path);
         for path in ["a.ts", "./x/../a.ts", "../gen/a.ts", "/repo/gen/a.ts"] {
-            assert_eq!(key(path), "a.ts", "{path}");
+            assert_eq!(key(path), "/repo/gen/a.ts", "{path}");
         }
         for path in ["../api/a.ts", "../x/../api//a.ts", "/repo/api/a.ts"] {
             assert_eq!(key(path), "/repo/api/a.ts", "{path}");
@@ -266,8 +268,32 @@ mod tests {
 
     #[test]
     fn a_relative_output_folder_is_found_from_the_working_directory() {
-        let types = std::env::current_dir().unwrap().join("gen/a/types.ts");
-        assert_eq!(placed("gen", &types.to_string_lossy()), "a/types.ts");
+        let here = std::env::current_dir().unwrap();
+        for folder in ["", ".", "./", "gen", "../gen"] {
+            let output = OutputConfig::new(folder);
+            let inside = here.join(folder).join("a/types.ts");
+            assert_eq!(
+                from_output(&output, &inside.to_string_lossy()),
+                "a/types.ts"
+            );
+            let outside = here.join(folder).join("../shared/types.ts");
+            let outside = outside.to_string_lossy();
+            assert_eq!(
+                file_key(&output, &outside),
+                file_key(&output, "../shared/types.ts"),
+                "{folder}"
+            );
+            assert_eq!(
+                path_between(&output, "index.ts", "../shared/types.ts"),
+                "../shared/types.ts",
+                "{folder}"
+            );
+            assert_eq!(
+                path_between(&output, &outside, "types.ts"),
+                path_between(&output, "../shared/types.ts", "types.ts"),
+                "{folder}"
+            );
+        }
     }
 
     #[test]

@@ -247,3 +247,61 @@ fn an_all_barrel_outside_the_output_folder_lists_the_client_runtime() {
         );
     }
 }
+
+#[test]
+fn two_plugins_writing_paths_that_differ_only_in_case_are_an_error() {
+    let registry = specmint::plugin::PluginRegistry::new(specmint_plugins::builtin()).unwrap();
+    for path in ["mocks.ts", "/repo/gen/mocks.ts", "../GEN/mocks.ts"] {
+        let mut config = config(json!({ "plugins": {
+            "ts": true,
+            "faker": { "output": { "path": "Mocks.ts" } },
+            "zod": { "output": { "path": path } },
+        } }));
+        config.output.path = PathBuf::from(FOLDER);
+        let error = registry.select(&config, None, None).err().unwrap();
+        let error = error.to_string();
+        assert!(error.contains("plugins.faker writes Mocks.ts"), "{error}");
+        assert!(error.contains("plugins.zod writes "), "{error}");
+        assert!(error.contains("mocks.ts, which are one file"), "{error}");
+    }
+}
+
+#[test]
+fn a_file_in_a_folder_that_differs_only_in_case_from_another_plugins_is_an_error() {
+    let all = specmint_plugins::builtin();
+    let all: Vec<&dyn specmint::plugin::Plugin> =
+        all.iter().map(|plugin| plugin.as_ref()).collect();
+    for (path, message) in [
+        (
+            "Api/getTree.ts",
+            "plugins.faker writes Api/getTree.ts and plugins.client writes api/getTree.ts",
+        ),
+        (
+            "Api/Index.ts",
+            "faker writes Api/Index.ts, which the client barrel also writes as api/index.ts, one file where case is ignored",
+        ),
+    ] {
+        let mut config = config(json!({ "plugins": {
+            "ts": true,
+            "faker": { "output": { "path": path } },
+            "client": { "output": { "path": "api" } },
+        } }));
+        config.output.path = PathBuf::from(FOLDER);
+        let emitted = emitted(&all, &spec(RECURSIVE), &config, true);
+        let error = emitted.err().unwrap().to_string();
+        assert!(error.contains(message), "{error}");
+    }
+}
+
+#[test]
+fn the_case_of_an_output_path_is_kept() {
+    let files = written(
+        json!({
+            "ts": { "output": { "path": "Models/Types.ts" } },
+            "faker": { "output": { "path": "Mocks.ts" } },
+        }),
+        json!(false),
+    );
+    assert!(files.contains_key("Models/Types.ts"));
+    assert!(files["Mocks.ts"].contains("from './Models/Types'"));
+}
