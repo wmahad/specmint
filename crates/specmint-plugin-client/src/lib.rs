@@ -1,6 +1,8 @@
 mod revive;
 mod sdk;
+mod streams;
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
@@ -35,6 +37,8 @@ use specmint_plugin_ts::{
 use specmint_plugin_zod::{
     OperationSchemaNames, StatusSchemas, ZodOptions, ZodPlugin, operation_schema_names,
 };
+use streams::{OperationStream, STREAMS_FILE, item_slot, stream_warning};
+pub use streams::{streaming_media_type, success_codes};
 
 pub struct ClientPlugin;
 
@@ -81,10 +85,11 @@ impl ClientTransport {
         }
     }
 
-    fn template_files(self) -> impl Iterator<Item = (&'static str, &'static str)> {
+    fn template_files(self, streaming: bool) -> impl Iterator<Item = (&'static str, &'static str)> {
         RUNTIME
             .into_iter()
             .chain([(TRANSPORT_FILE, self.template())])
+            .chain(streaming.then_some((STREAMS_FILE, streams::STREAMS_TEMPLATE)))
     }
 }
 
@@ -155,14 +160,41 @@ const CODECS: [(&str, Codec); 13] = [
 
 const EXTENSION_PLACEHOLDER: &str = "{{ext}}";
 
+const AXIOS_PLACEHOLDERS: [(&str, &str, &str); 4] = [
+    ("{{rawStream}}", "", "data instanceof ReadableStream || "),
+    (
+        "{{streams}}",
+        "",
+        "    const streams = resolved.options?.responseType === 'stream';\n",
+    ),
+    (
+        "{{responseType}}",
+        "'arraybuffer'",
+        "streams ? 'stream' : 'arraybuffer'",
+    ),
+    (
+        "{{needsFetch}}",
+        "body instanceof ReadableStream",
+        "(streams || body instanceof ReadableStream)",
+    ),
+];
+
 const BARREL_NAME: &str = "index";
 
 const VALIDATION_ERROR: &str = "ValidationError";
 
-fn barrel_runtime_exports(transport: ClientTransport) -> impl Iterator<Item = &'static str> {
+fn barrel_runtime_exports(
+    transport: ClientTransport,
+    streaming: bool,
+) -> impl Iterator<Item = &'static str> {
     transport
-        .template_files()
-        .filter(|(file, _)| matches!(*file, "client.ts" | "types.ts" | TRANSPORT_FILE))
+        .template_files(streaming)
+        .filter(|(file, _)| {
+            matches!(
+                *file,
+                "client.ts" | "types.ts" | TRANSPORT_FILE | STREAMS_FILE
+            )
+        })
         .flat_map(|(_, source)| source.lines())
         .filter_map(|line| line.strip_prefix("export "))
         .flat_map(exported_names)
@@ -170,7 +202,9 @@ fn barrel_runtime_exports(transport: ClientTransport) -> impl Iterator<Item = &'
 
 fn reserved_names(options: &ClientOptions) -> Vec<&'static str> {
     match options.runtime() {
-        ClientRuntime::Bundled(transport) => barrel_runtime_exports(transport).collect(),
+        ClientRuntime::Bundled(transport) => {
+            barrel_runtime_exports(transport, options.streaming).collect()
+        }
         ClientRuntime::Custom(_) => {
             let imports = options.runtime_imports();
             imports
@@ -198,7 +232,7 @@ fn exported_names(declaration: &'static str) -> Vec<&'static str> {
             .collect();
     }
     let mut words = declaration.split(|c: char| !c.is_alphanumeric() && c != '_');
-    match words.next() {
+    match words.find(|word| *word != "async") {
         Some("type" | "const" | "function" | "class") => words.next().into_iter().collect(),
         _ => Vec::new(),
     }
@@ -268,6 +302,8 @@ pub struct ClientOptions {
     pub overrides: Vec<AffixOverride>,
     #[serde(default)]
     pub sdk: Option<SdkOptions>,
+    #[serde(default)]
+    pub streaming: bool,
 }
 
 impl Default for ClientOptions {
@@ -283,6 +319,7 @@ impl Default for ClientOptions {
             naming: AffixNamingPatch::default(),
             overrides: Vec::new(),
             sdk: None,
+            streaming: false,
         }
     }
 }
@@ -459,6 +496,11 @@ impl ClientOptions {
                     "plugins.client.transport picks how the bundled runtime sends requests, and plugins.client.importPath replaces that runtime with your own; remove one of them",
                 ));
             }
+            if options.streaming {
+                return Err(Error::config(
+                    "plugins.client.streaming reads streams through the bundled runtime, which plugins.client.importPath replaces; remove one of them",
+                ));
+            }
             if options.base_url.is_some() {
                 return Err(Error::config(
                     "plugins.client.baseURL is written into the bundled runtime, which plugins.client.importPath replaces; set the base URL in your client module instead",
@@ -551,6 +593,7 @@ impl ClientOptions {
     fn files<'t, 'a>(
         &self,
         naming: &Naming,
+        schemas: &'a SchemaMap,
         operation_types: &'t OperationTypes<'a>,
     ) -> Result<Vec<ClientFile<'t, 'a>>> {
         let names = self.function_names()?;
@@ -559,6 +602,10 @@ impl ClientOptions {
                 index,
                 types,
                 name: names.declared(naming, index, &types.operation().operation_id),
+                stream: self
+                    .streaming
+                    .then(|| OperationStream::new(types.operation(), index, naming, schemas))
+                    .flatten(),
             });
         let Some(sdk) = &self.sdk else {
             return Ok(operations
@@ -628,6 +675,7 @@ struct FileOperation<'t, 'a> {
     index: usize,
     types: &'t OperationTypeNames<'a>,
     name: String,
+    stream: Option<OperationStream<'a>>,
 }
 
 impl ClientFile<'_, '_> {
@@ -808,7 +856,7 @@ impl Plugin for ClientPlugin {
         let options = ClientOptions::from_config(config)?;
         let mut files: Vec<PathBuf> = match options.runtime() {
             ClientRuntime::Bundled(transport) => transport
-                .template_files()
+                .template_files(options.streaming)
                 .map(|(name, _)| PathBuf::from(runtime_file(name)))
                 .chain([PathBuf::from(runtime_file("config.ts"))])
                 .collect(),
@@ -828,7 +876,11 @@ impl Plugin for ClientPlugin {
         Ok(Some(BarrelFolder {
             internal: vec![RUNTIME_DIR.to_string()],
             public: match options.runtime() {
-                ClientRuntime::Bundled(_) => vec![runtime_file("client.ts")],
+                ClientRuntime::Bundled(_) => ["client.ts"]
+                    .into_iter()
+                    .chain(options.streaming.then_some(STREAMS_FILE))
+                    .map(runtime_file)
+                    .collect(),
                 ClientRuntime::Custom(_) => Vec::new(),
             },
             single_file: options.writes_one_file(),
@@ -893,7 +945,7 @@ impl Plugin for ClientPlugin {
                 ));
             }
         }
-        for client_file in options.files(ctx.naming, &operation_types)? {
+        for client_file in options.files(ctx.naming, &ctx.spec.schemas, &operation_types)? {
             let file = Scope::File(client_file.path.clone());
             if let Some(class) = &client_file.class {
                 declare_class(&mut declarations, class, &file);
@@ -902,6 +954,13 @@ impl Plugin for ClientPlugin {
                 let own = imports.types.into_iter().chain(imports.values);
                 declarations.extend(
                     own.chain(sdk::GLOBALS)
+                        .chain(
+                            options
+                                .streaming
+                                .then_some(streams::IMPORTS)
+                                .into_iter()
+                                .flatten(),
+                        )
                         .chain([sdk::DEFAULT_CONFIG, VALIDATION_ERROR])
                         .map(|name| Declaration::new(file.clone(), name, Slot::Reserved)),
                 );
@@ -938,10 +997,51 @@ impl Plugin for ClientPlugin {
             for (type_name, type_slot) in local.imports(used).chain(declared) {
                 declarations.push(Declaration::new(file.clone(), type_name, type_slot));
             }
+            if client_file.operations.iter().any(|op| op.stream.is_some()) {
+                let imports = options.runtime_imports();
+                declarations.extend(
+                    imports
+                        .types
+                        .into_iter()
+                        .chain(imports.values)
+                        .chain(streams::IMPORTS)
+                        .chain(sdk::GLOBALS)
+                        .chain(["Unwrapped", VALIDATION_ERROR])
+                        .map(|name| Declaration::new(file.clone(), name, Slot::Reserved)),
+                );
+            }
+            let mut item_types: Vec<(String, Slot)> = Vec::new();
+            for operation in &client_file.operations {
+                let Some(stream) = &operation.stream else {
+                    continue;
+                };
+                let slot = item_slot(operation.index);
+                for scope in [&barrel, &file] {
+                    declarations.push(Declaration::new(
+                        scope.clone(),
+                        &stream.item_name,
+                        slot.clone(),
+                    ));
+                }
+                if let Some(item) = stream.item {
+                    let item =
+                        ts.response_expression(ctx.naming, ctx.spec, &operation_types, item)?;
+                    for import in item.imports {
+                        if !item_types.contains(&import) {
+                            item_types.push(import);
+                        }
+                    }
+                }
+            }
+            declarations.extend(
+                item_types
+                    .into_iter()
+                    .map(|(name, slot)| Declaration::new(file.clone(), name, slot)),
+            );
             if let Some(validation) = &validation {
                 let mut imports: IndexSet<String> = IndexSet::new();
                 for operation in &client_file.operations {
-                    imports.extend(validation.imports(operation.index));
+                    imports.extend(validation.validators(operation).imports);
                 }
                 declarations.extend(
                     imports
@@ -988,8 +1088,16 @@ impl Plugin for ClientPlugin {
         if mapping.revives() {
             let revivers = Revivers::new(&ctx.spec.schemas, ctx.naming, mapping);
             for operation in &ctx.spec.operations {
-                if !cannot_be_fetched(operation) {
-                    revivers.operation_reviver(operation, "");
+                if cannot_be_fetched(operation) {
+                    continue;
+                }
+                let stream = options
+                    .streaming
+                    .then(|| OperationStream::new(operation, 0, ctx.naming, &ctx.spec.schemas))
+                    .flatten();
+                revivers.operation_reviver(operation, "", stream.is_some());
+                if let Some(item) = stream.and_then(|stream| stream.item) {
+                    revivers.item_reviver(item, "", &operation.operation_id);
                 }
             }
             revivers.render();
@@ -1013,6 +1121,17 @@ impl Plugin for ClientPlugin {
                 continue;
             }
             warnings.extend(slot_warnings(operation, &ctx.spec.security_schemes));
+            warnings.extend(stream_warning(operation, options.streaming));
+            if options.streaming
+                && options.validator.response
+                && let Some(stream) =
+                    OperationStream::new(operation, 0, ctx.naming, &ctx.spec.schemas)
+                && matches!(stream.item, Some(item) if !matches!(item, SchemaNode::Ref { .. }))
+            {
+                warnings.push(format!(
+                    "the items {id} streams are not validated, since their schema is written inline; move it to components.schemas"
+                ));
+            }
             if operation.request_body.is_some() && !sends_body(operation) {
                 warnings.push(format!(
                     "the client sends no body with a {} request, so the request body of {id} is not sent",
@@ -1075,10 +1194,36 @@ impl Plugin for ClientPlugin {
         let operation_types = OperationTypes::new(ctx.naming, ctx.spec)
             .in_namespace(ts.type_namespace(|| self.declared_names(ctx))?);
         let validation = Validation::new(ctx, &options, &operation_types)?;
-        for client_file in options.files(ctx.naming, &operation_types)? {
+        for client_file in options.files(ctx.naming, &ctx.spec.schemas, &operation_types)? {
             let file = &client_file.path;
             let used = client_file.types();
+            let items = client_file
+                .operations
+                .iter()
+                .map(|operation| {
+                    operation
+                        .stream
+                        .as_ref()
+                        .and_then(|stream| stream.item)
+                        .map(|item| {
+                            ts.response_expression(ctx.naming, ctx.spec, &operation_types, item)
+                        })
+                        .transpose()
+                })
+                .collect::<Result<Vec<_>>>()?;
             let render = FileRender {
+                streams_file: import_between(output, file, &runtime_file(STREAMS_FILE)),
+                transport: options.transport(),
+                item_imports: items
+                    .iter()
+                    .flatten()
+                    .flat_map(|item| &item.imports)
+                    .map(|(name, _)| name.clone())
+                    .collect(),
+                item_namespace: operation_types
+                    .namespace()
+                    .filter(|_| items.iter().flatten().any(|item| item.uses_namespace))
+                    .map(str::to_string),
                 runtime: options.runtime_import(output, file),
                 imports: options.runtime_imports(),
                 ts_file: import_between(output, file, &ts_file),
@@ -1104,19 +1249,32 @@ impl Plugin for ClientPlugin {
             let operations: Vec<OperationRender<'_, '_>> = client_file
                 .operations
                 .iter()
-                .map(|operation| OperationRender {
+                .zip(items)
+                .map(|(operation, item)| OperationRender {
+                    stream: operation.stream.as_ref().map(|stream| StreamRender {
+                        stream,
+                        item: item.map_or_else(|| "unknown".to_string(), |item| item.text),
+                        revive: revivers.as_ref().and_then(|revivers| {
+                            revivers.item_reviver(
+                                stream.item?,
+                                &format!("{REVIVERS_IMPORT}."),
+                                &operation.types.operation().operation_id,
+                            )
+                        }),
+                    }),
                     name: &operation.name,
                     types: operation.types,
                     revive: revivers.as_ref().and_then(|revivers| {
                         revivers.operation_reviver(
                             operation.types.operation(),
                             &format!("{REVIVERS_IMPORT}."),
+                            operation.stream.is_some(),
                         )
                     }),
                     validators: validation
                         .as_ref()
-                        .map(|validation| validation.validators(operation.index))
-                        .filter(|validators| !validators.entries.is_empty()),
+                        .map(|validation| validation.validators(operation))
+                        .filter(|validators| !validators.imports.is_empty()),
                 })
                 .collect();
             let contents = match &client_file.class {
@@ -1166,11 +1324,19 @@ fn runtime_files(
     let extension = output.extension.ts.as_str();
     let forms = form_media_types(spec);
     transport
-        .template_files()
+        .template_files(options.streaming)
         .chain(forms.iter().map(|form| (form.module, form.source)))
         .map(|(name, source)| OutputFile {
             relative_path: PathBuf::from(runtime_file(name)),
-            contents: source.replace(EXTENSION_PLACEHOLDER, extension),
+            contents: AXIOS_PLACEHOLDERS.iter().fold(
+                source.replace(EXTENSION_PLACEHOLDER, extension),
+                |source, (placeholder, whole, streamed)| {
+                    source.replace(
+                        placeholder,
+                        if options.streaming { streamed } else { whole },
+                    )
+                },
+            ),
         })
         .chain([OutputFile {
             relative_path: PathBuf::from(runtime_file("config.ts")),
@@ -1731,6 +1897,10 @@ struct FileRender<'a> {
     throw_on_error_default: bool,
     schemes: &'a SecuritySchemes,
     local: LocalOperationTypes,
+    streams_file: String,
+    transport: ClientTransport,
+    item_imports: Vec<String>,
+    item_namespace: Option<String>,
     used: Vec<(&'a str, Slot)>,
 }
 
@@ -1739,6 +1909,13 @@ struct OperationRender<'r, 'a> {
     types: &'r OperationTypeNames<'a>,
     revive: Option<OperationReviver>,
     validators: Option<Validators>,
+    stream: Option<StreamRender<'r, 'a>>,
+}
+
+struct StreamRender<'r, 'a> {
+    stream: &'r OperationStream<'a>,
+    item: String,
+    revive: Option<OperationReviver>,
 }
 
 #[derive(Default)]
@@ -1746,12 +1923,14 @@ struct Validators {
     entries: Vec<String>,
     imports: Vec<String>,
     responses: bool,
+    item: Option<String>,
 }
 
 struct Validation<'a> {
     validator: ClientValidator,
     file: String,
     names: Vec<OperationSchemaNames>,
+    items: Vec<Option<String>>,
     operations: Vec<&'a OperationNode>,
 }
 
@@ -1768,6 +1947,19 @@ impl<'a> Validation<'a> {
         Ok(Some(Self {
             validator: options.validator,
             names: operation_schema_names(ctx.naming, ctx.spec, &zod, operation_types),
+            items: operation_types
+                .iter()
+                .enumerate()
+                .map(|(index, types)| {
+                    let schemas = &ctx.spec.schemas;
+                    let stream =
+                        OperationStream::new(types.operation(), index, ctx.naming, schemas)?;
+                    match stream.item? {
+                        SchemaNode::Ref { name } => Some(zod.schema_name_for(ctx.naming, name)),
+                        _ => None,
+                    }
+                })
+                .collect(),
             file: zod.output.path,
             operations: operation_types
                 .iter()
@@ -1776,11 +1968,9 @@ impl<'a> Validation<'a> {
         }))
     }
 
-    fn imports(&self, index: usize) -> Vec<String> {
-        self.validators(index).imports
-    }
-
-    fn validators(&self, index: usize) -> Validators {
+    fn validators(&self, file_operation: &FileOperation<'_, '_>) -> Validators {
+        let index = file_operation.index;
+        let streams = file_operation.stream.is_some();
         let names = &self.names[index];
         let operation = self.operations[index];
         let mut validators = Validators::default();
@@ -1820,10 +2010,21 @@ impl<'a> Validation<'a> {
                 validators.entries.push(format!("{key}: {name}"));
             }
         }
-        if self.validator.response && !names.statuses.is_empty() {
-            let entries: Vec<String> = names
-                .statuses
-                .iter()
+        if streams && self.validator.response {
+            validators.item = self.items[index]
+                .as_deref()
+                .map(|name| import(name, &mut validators));
+        }
+        let success = success_codes(&operation.responses);
+        let statuses: Vec<_> = names
+            .statuses
+            .iter()
+            .filter(|(code, _)| !streams || !success.contains(&code))
+            .collect();
+        if self.validator.response && !statuses.is_empty() {
+            let unchecked = streams.then(|| format!("'2xx': {}", streams::UNCHECKED_BODY));
+            let entries: Vec<String> = statuses
+                .into_iter()
                 .map(|(code, schemas)| {
                     let schema = match schemas {
                         StatusSchemas::Any(name) => import(name, &mut validators),
@@ -1843,6 +2044,7 @@ impl<'a> Validation<'a> {
                     };
                     format!("{}: {schema}", quote(&code.to_ascii_lowercase()))
                 })
+                .chain(unchecked)
                 .collect();
             validators
                 .entries
@@ -1887,7 +2089,7 @@ impl FileRender<'_> {
     fn header(&self, operations: &[OperationRender<'_, '_>]) -> String {
         let mut out = String::new();
         let validators = || operations.iter().filter_map(|op| op.validators.as_ref());
-        let mut runtime_types = self.imports.types.clone();
+        let mut runtime_types = self.runtime_types(operations);
         if validators().any(|validators| validators.responses) {
             runtime_types.push(VALIDATION_ERROR);
         }
@@ -1902,12 +2104,14 @@ impl FileRender<'_> {
             .local
             .imports(self.used.iter().cloned())
             .map(|(name, _)| name)
+            .chain(self.item_imports.iter().cloned())
             .collect();
         if !type_imports.is_empty() {
             let names = Vec::from_iter(type_imports).join(", ");
             import(&format!("type {{ {names} }}"), &self.ts_file);
         }
-        if let Some(namespace) = self.local.namespace(self.used.iter().cloned()) {
+        let namespace = self.local.namespace(self.used.iter().cloned());
+        if let Some(namespace) = namespace.or(self.item_namespace.as_deref()) {
             import(&format!("type * as {namespace}"), &self.ts_file);
         }
         let mut schemas: Vec<&str> = validators()
@@ -1923,19 +2127,92 @@ impl FileRender<'_> {
             &format!("{{ {} }}", self.imports.values.join(", ")),
             &self.runtime,
         );
+        let (stream_types, stream_values) = stream_imports(operations);
+        if !stream_values.is_empty() {
+            let types = Vec::from_iter(stream_types).join(", ");
+            import(&format!("type {{ {types} }}"), &self.streams_file);
+            let values = Vec::from_iter(stream_values).join(", ");
+            import(&format!("{{ {values} }}"), &self.streams_file);
+        }
         if let Some(config_file) = &self.config_file {
             import(&format!("{{ {} }}", sdk::DEFAULT_CONFIG), config_file);
         }
-        if operations
-            .iter()
-            .any(|operation| operation.revive.is_some())
-        {
+        let revives = |operation: &OperationRender<'_, '_>| {
+            operation.revive.is_some()
+                || operation
+                    .stream
+                    .as_ref()
+                    .is_some_and(|stream| stream.revive.is_some())
+        };
+        if operations.iter().any(revives) {
             import(&format!("* as {REVIVERS_IMPORT}"), &self.revivers_file);
         }
         out.push('\n');
         out.push_str(&self.local.source);
+        for StreamRender { stream, item, .. } in
+            operations.iter().filter_map(|op| op.stream.as_ref())
+        {
+            let _ = writeln!(
+                out,
+                "export type {} = {};\n",
+                stream.item_name,
+                stream.item_type(item)
+            );
+        }
         out
     }
+
+    fn runtime_types(&self, operations: &[OperationRender<'_, '_>]) -> Vec<&'static str> {
+        let mut types = self.imports.types.clone();
+        if operations
+            .iter()
+            .all(|operation| operation.stream.is_some())
+        {
+            let takes_options = operations
+                .iter()
+                .filter_map(|operation| operation.stream.as_ref())
+                .any(|stream| stream.stream.is_json_lines());
+            types.retain(|name| match *name {
+                "Options" => takes_options,
+                "RequestResult" | "UnwrappedResult" => false,
+                _ => true,
+            });
+        }
+        if self.return_type == ClientReturnType::Data
+            && operations
+                .iter()
+                .any(|operation| operation.stream.is_some())
+        {
+            types.push("Unwrapped");
+        }
+        types
+    }
+}
+
+fn stream_imports(
+    operations: &[OperationRender<'_, '_>],
+) -> (BTreeSet<&'static str>, BTreeSet<&'static str>) {
+    let mut types = BTreeSet::new();
+    let mut values = BTreeSet::new();
+    for operation in operations {
+        let Some(StreamRender { stream, .. }) = &operation.stream else {
+            continue;
+        };
+        types.insert("StreamResult");
+        types.extend(stream.item_import());
+        if !stream.is_json_lines() {
+            types.insert("StreamOptions");
+        }
+        values.extend(["streamMediaTypes", "toStream"]);
+        if operation
+            .validators
+            .as_ref()
+            .is_some_and(|validators| validators.responses)
+        {
+            values.insert(streams::UNCHECKED_BODY);
+        }
+    }
+    (types, values)
 }
 
 fn render_call(
@@ -1954,9 +2231,15 @@ fn render_call(
         " = {}"
     };
     let validators = rendered.validators.as_ref();
+    let stream = rendered.stream.as_ref();
     let checks_responses = validators.is_some_and(|validators| validators.responses);
     let type_arguments = result_type_arguments(types, "ThrowOnError", checks_responses);
-    let result = format!("RequestResult<{type_arguments}>");
+    let result = match stream {
+        Some(StreamRender { stream, .. }) => {
+            format!("StreamResult<{}, {type_arguments}>", stream.item_name)
+        }
+        None => format!("RequestResult<{type_arguments}>"),
+    };
     let call = format!("apiClient<{type_arguments}>({{");
     let throw_on_error = format!("resolveThrowOnError(config.throwOnError, {fallback})");
     let variant = match render.return_type {
@@ -1968,7 +2251,10 @@ fn render_call(
             closing: "    }),\n  );\n",
         },
         ClientReturnType::Data => Variant {
-            return_type: format!("Promise<UnwrappedResult<{type_arguments}>>"),
+            return_type: match stream {
+                Some(_) => format!("Promise<Unwrapped<{result}, ThrowOnError>>"),
+                None => format!("Promise<UnwrappedResult<{type_arguments}>>"),
+            },
             opening: format!(
                 "  const throwOnError = {throw_on_error};\n\n  return unwrapResult(\n    {call}\n"
             ),
@@ -1985,18 +2271,34 @@ fn render_call(
         },
     };
 
+    let reads_events = stream.is_some_and(|stream| !stream.stream.is_json_lines());
     let mut out = String::new();
     let _ = writeln!(out, "{name}<ThrowOnError extends boolean = {fallback}>(");
     let _ = writeln!(
         out,
-        "  options: Options<{options_type}, ThrowOnError>{default},"
+        "  options: {}<{options_type}, ThrowOnError>{default},",
+        if reads_events {
+            "StreamOptions"
+        } else {
+            "Options"
+        }
     );
     let _ = writeln!(out, "): {} {{", variant.return_type);
     let _ = writeln!(
         out,
-        "  const {{ client: apiClient = {default_client}, ...config }} = options;"
+        "  const {{ client: apiClient = {default_client}, {}...config }} = options;",
+        if reads_events { "terminator, " } else { "" }
     );
-    out.push_str(&variant.opening);
+    match stream {
+        Some(StreamRender { stream, .. }) => {
+            let wrapped = format!(
+                "toStream<{}, {type_arguments}>(\n{}  {call}",
+                stream.item_name, variant.indent
+            );
+            out.push_str(&variant.opening.replacen(&call, &wrapped, 1));
+        }
+        None => out.push_str(&variant.opening),
+    }
     let mut fields = vec![
         format!("method: {}", quote(&operation.method.to_ascii_uppercase())),
         format!("url: {}", quote(&operation.code_path())),
@@ -2031,17 +2333,43 @@ fn render_call(
             fields.push(format!("parseJson: {REVIVERS_IMPORT}.parseExact"));
         }
     }
-    if let Some(validators) = validators {
+    if let Some(validators) = validators.filter(|validators| !validators.entries.is_empty()) {
         fields.push(format!(
             "validators: {{ {}, ...config.validators }}",
             validators.entries.join(", ")
         ));
     }
-    fields.push(variant.throw_on_error);
-    for field in fields {
-        let _ = writeln!(out, "{}  {field},", variant.indent);
+    let Some(StreamRender { stream, revive, .. }) = stream else {
+        fields.push(variant.throw_on_error);
+        for field in fields {
+            let _ = writeln!(out, "{}  {field},", variant.indent);
+        }
+        out.push_str(variant.closing);
+        let _ = writeln!(out, "}}");
+        return out;
+    };
+    fields.push("mediaTypes: { ...config.mediaTypes, ...streamMediaTypes }".to_string());
+    if render.transport == ClientTransport::Axios {
+        fields.push("options: { responseType: 'stream', ...config.options }".to_string());
     }
-    out.push_str(variant.closing);
+    fields.push(variant.throw_on_error);
+    let indent = variant.indent;
+    for field in fields {
+        let _ = writeln!(out, "{indent}    {field},");
+    }
+    let mut settings = stream.settings();
+    if let Some(revive) = revive {
+        if revive.exact {
+            settings.push(format!("parseJson: {REVIVERS_IMPORT}.parseExact"));
+        }
+        settings.push(format!("revive: {}", revive.reviver));
+    }
+    if let Some(item) = validators.and_then(|validators| validators.item.as_ref()) {
+        settings.push(format!("schema: {item}"));
+    }
+    let _ = writeln!(out, "{indent}  }}),");
+    let _ = writeln!(out, "{indent}  {{ {} }},", settings.join(", "));
+    out.push_str(&variant.closing.replacen("})", ")", 1));
     let _ = writeln!(out, "}}");
     out
 }

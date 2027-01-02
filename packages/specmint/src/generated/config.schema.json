@@ -1170,6 +1170,10 @@
         },
         "sdk": {
           "$ref": "#/$defs/SdkOptions"
+        },
+        "streaming": {
+          "type": "boolean",
+          "default": false
         }
       }
     },

@@ -2491,7 +2491,41 @@ impl LocalOperationTypes {
     }
 }
 
+pub struct SchemaExpression {
+    pub text: String,
+    pub imports: Vec<(String, Slot)>,
+    pub uses_namespace: bool,
+}
+
 impl TsOptions {
+    pub fn response_expression(
+        &self,
+        naming: &Naming,
+        spec: &ParsedSpec,
+        operation_types: &OperationTypes<'_>,
+        schema: &SchemaNode,
+    ) -> Result<SchemaExpression> {
+        let styles = self.styles()?;
+        let refs = Rc::new(RefCell::new(IndexSet::new()));
+        let schema_types = SchemaTypeNames {
+            used_refs: Some(refs.clone()),
+            ..SchemaTypeNames::new(naming, &styles, &spec.schemas)
+                .in_namespace(operation_types.namespace())
+        };
+        let text = schema_types.type_expression(&schema.without_write_only())?;
+        let used: Vec<(String, Slot)> = refs
+            .take()
+            .into_iter()
+            .map(|name| (schema_types.reference_type_name(&name), Slot::Schema(name)))
+            .collect();
+        let uses_namespace = operation_types.namespace().is_some() && !used.is_empty();
+        Ok(SchemaExpression {
+            text,
+            imports: if uses_namespace { Vec::new() } else { used },
+            uses_namespace,
+        })
+    }
+
     pub fn local_operation_types<'n>(
         &self,
         naming: &Naming,

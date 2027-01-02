@@ -112,6 +112,7 @@ pub struct Revivers<'a> {
     naming: &'a Naming,
     mapping: TypeMapping,
     needed: RefCell<Vec<Needed>>,
+    imported_unions: RefCell<HashSet<usize>>,
     ambiguous: RefCell<IndexSet<String>>,
 }
 
@@ -122,6 +123,7 @@ impl<'a> Revivers<'a> {
             naming,
             mapping,
             needed: RefCell::default(),
+            imported_unions: RefCell::default(),
             ambiguous: RefCell::default(),
         }
     }
@@ -275,6 +277,9 @@ impl<'a> Revivers<'a> {
             .any(|schema| schema.any_node(&|node| matches!(node, SchemaNode::Ref { .. })))
         {
             let index = self.need(Needed::Union(distinct.into_iter().cloned().collect()));
+            if !prefix.is_empty() {
+                self.imported_unions.borrow_mut().insert(index);
+            }
             return Some(format!("{prefix}{}({value})", self.union_name(index)));
         }
         self.merged(&distinct, value, prefix, at)
@@ -451,10 +456,15 @@ impl<'a> Revivers<'a> {
         &self,
         operation: &OperationNode,
         prefix: &str,
+        streams: bool,
     ) -> Option<OperationReviver> {
         let mut branches = Vec::new();
         let mut fallback = None;
+        let is_read = |code: &str| !streams || !code.starts_with('2');
         for (code, schema) in &operation.responses {
+            if !is_read(code) {
+                continue;
+            }
             let at = format!("{} {code}", operation.operation_id);
             let Some(expr) = self.expr(schema, "data", prefix, &at) else {
                 continue;
@@ -467,11 +477,13 @@ impl<'a> Revivers<'a> {
                 branches.push(format!("status === {code} ? {expr}"));
             }
         }
-        let exact = operation.responses.values().any(|schema| {
-            schema.reaches(self.schemas, &|node| {
-                self.mapping.of(node) == Some(Mapped::Bigint)
-            })
-        });
+        if streams && (fallback.is_some() || !branches.is_empty()) {
+            branches.insert(0, "status < 300 ? data".to_string());
+        }
+        let exact = operation
+            .responses
+            .iter()
+            .any(|(code, schema)| is_read(code) && self.holds_bigint(schema));
         let settled = |expr: String| {
             if exact {
                 format!("{prefix}settle({expr})")
@@ -487,6 +499,30 @@ impl<'a> Revivers<'a> {
         };
         Some(OperationReviver {
             reviver: format!("({status}, data) => {expr}"),
+            exact,
+        })
+    }
+
+    fn holds_bigint(&self, schema: &SchemaNode) -> bool {
+        schema.reaches(self.schemas, &|node| {
+            self.mapping.of(node) == Some(Mapped::Bigint)
+        })
+    }
+
+    pub fn item_reviver(
+        &self,
+        schema: &SchemaNode,
+        prefix: &str,
+        at: &str,
+    ) -> Option<OperationReviver> {
+        let expr = self.expr(schema, "item", prefix, at)?;
+        let exact = self.holds_bigint(schema);
+        Some(OperationReviver {
+            reviver: if exact {
+                format!("(item) => {prefix}settle({expr})")
+            } else {
+                format!("(item) => {expr}")
+            },
             exact,
         })
     }
@@ -520,7 +556,11 @@ impl<'a> Revivers<'a> {
                     let alternatives: Vec<&SchemaNode> = alternatives.iter().collect();
                     (
                         self.union_name(written),
-                        "",
+                        if self.imported_unions.borrow().contains(&written) {
+                            "export "
+                        } else {
+                            ""
+                        },
                         self.merged(
                             &alternatives,
                             "value",

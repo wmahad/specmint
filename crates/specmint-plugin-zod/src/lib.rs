@@ -283,7 +283,7 @@ impl ZodOptions {
         apply_affix_rule_with_suffix(base, dedupe, &default_naming().apply_patch(&self.naming))
     }
 
-    fn schema_name_for(&self, naming: &Naming, schema_name: &str) -> String {
+    pub fn schema_name_for(&self, naming: &Naming, schema_name: &str) -> String {
         apply_affix_rule_with_suffix(
             &naming.schema_value_base(schema_name),
             &naming.schema_dedupe_suffix(schema_name),

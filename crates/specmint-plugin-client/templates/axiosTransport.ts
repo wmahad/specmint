@@ -45,7 +45,7 @@ function assertResponse(sent: unknown, target: string): asserts sent is AxiosRes
   if (typeof status !== 'number' || typeof headers !== 'object' || headers === null) {
     throw new TypeError(`axios resolved ${target} without an axios response. ${cause} returned something else, such as response.data.`);
   }
-  const raw = data === undefined || data === null || typeof data === 'string' || data instanceof Blob || (typeof data === 'object' && 'byteLength' in data);
+  const raw = {{rawStream}}data === undefined || data === null || typeof data === 'string' || data instanceof Blob || (typeof data === 'object' && 'byteLength' in data);
   if (!raw) {
     throw new TypeError(`axios resolved ${target} with a body that is already parsed. ${cause} replaced the raw bytes or text the client decodes.`);
   }
@@ -60,7 +60,7 @@ export function createAxiosTransport(instance: AxiosInstance): Transport {
   return async (resolved) => {
     const { body } = resolved;
     const signal = resolved.signal ?? resolved.options?.signal;
-    const contentType = contentTypeOf(resolved.headers);
+{{streams}}    const contentType = contentTypeOf(resolved.headers);
     const headers: Record<string, string | false> = { ...resolved.headers };
     const implied = contentType === undefined ? contentTypeOfBody(body) : undefined;
     if (implied !== undefined) headers['content-type'] = implied;
@@ -75,11 +75,11 @@ export function createAxiosTransport(instance: AxiosInstance): Transport {
       data: toData(body, contentType),
       transformRequest: (data: unknown) => data,
       transformResponse: (data: unknown) => data,
-      responseType: 'arraybuffer',
+      responseType: {{responseType}},
       validateStatus: () => true,
     };
     if (signal) config.signal = signal;
-    if (body instanceof ReadableStream && choosesFetch(config.adapter ?? instance.defaults.adapter)) config.adapter = 'fetch';
+    if ({{needsFetch}} && choosesFetch(config.adapter ?? instance.defaults.adapter)) config.adapter = 'fetch';
     const sent = await instance.request<unknown, unknown>(config).catch((error: unknown) => {
       throw signal instanceof AbortSignal && signal.aborted && axios.isCancel(error) ? signal.reason : error;
     });

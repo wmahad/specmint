@@ -339,6 +339,7 @@ export interface ClientOptions {
   naming?: AffixNamingPatch;
   overrides?: AffixOverride[];
   sdk?: SdkOptions;
+  streaming?: boolean;
 }
 export interface SdkOptions {
   mode?: SdkMode;
