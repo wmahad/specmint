@@ -61,6 +61,7 @@ fn an_integer_keeps_its_type_whatever_numbers_limit_it() {
         ("multipleOf: 1.23456789", "multipleOf: 123456789"),
         ("multipleOf: 0.000000015", "multipleOf: 3"),
         ("multipleOf: 1.00001", "multipleOf: 100001"),
+        ("multipleOf: 100000000000000000000.0", ""),
         ("minimum: 1e20", "minimum: 9223372036854775807"),
     ] {
         let (written, whole) = (
