@@ -1434,7 +1434,9 @@ fn convert_any_schema(
     };
     if let Some(mut union) = union {
         if any_schema.properties.is_empty() {
-            set_root_nullable(&mut union, nullable);
+            if nullable {
+                set_root_nullable(&mut union);
+            }
             return Ok(union);
         }
         return Ok(SchemaNode::AllOf {
@@ -1634,23 +1636,21 @@ fn flatten_single_allof(mut items: Vec<SchemaNode>, nullable: bool) -> SchemaNod
     debug_assert_eq!(items.len(), 1);
     let mut item = items.pop().expect("single-member allOf");
     if nullable {
-        set_root_nullable(&mut item, true);
+        set_root_nullable(&mut item);
     }
     item
 }
 
-fn set_root_nullable(schema: &mut SchemaNode, nullable: bool) {
+fn set_root_nullable(schema: &mut SchemaNode) {
     match schema {
         SchemaNode::Ref { .. } | SchemaNode::Unknown { .. } => {
-            if nullable {
-                *schema = SchemaNode::AllOf {
-                    items: vec![std::mem::replace(
-                        schema,
-                        SchemaNode::Unknown { description: None },
-                    )],
-                    nullable: true,
-                };
-            }
+            *schema = SchemaNode::AllOf {
+                items: vec![std::mem::replace(
+                    schema,
+                    SchemaNode::Unknown { description: None },
+                )],
+                nullable: true,
+            };
         }
         SchemaNode::Object { nullable: flag, .. }
         | SchemaNode::Array { nullable: flag, .. }
